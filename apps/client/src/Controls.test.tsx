@@ -165,3 +165,18 @@ describe("native dashboard", () => {
     });
   });
 });
+
+it("keeps Code Bot drafts separate from saved preview routines and hashes edited source", async () => {
+  const api = previewControls();
+  const draft = await api.compileRoutineCode("research", { language: "python" });
+  expect((await api.routines("research"))[0]?.codeScript).toBeUndefined();
+  const saved = await api.patchRoutine("research", {
+    executionMode: "code",
+    codeScript: { language: draft.language, source: draft.source, synthesizeOutput: true }
+  });
+  expect(saved.codeScript).toMatchObject({ scriptHash: draft.scriptHash, synthesizeOutput: true });
+  const edited = await api.patchRoutine("research", {
+    codeScript: { language: "python", source: "print(42)" }
+  });
+  expect(edited.codeScript?.scriptHash).not.toBe(draft.scriptHash);
+});

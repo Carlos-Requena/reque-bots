@@ -22,7 +22,9 @@ export function Computer(props: ToolProps) {
             </button>
           </div>
           {!runtime.available && (
-            <div className="item">Stopped — start OrbStack / Docker Desktop, then refresh.</div>
+            <div className="item">
+              Wake a zone to start OrbStack automatically on macOS. For Docker Desktop, start it and refresh.
+            </div>
           )}
           {!zones.some((z) => z.zoneId === w.bot.securityZoneId) && (
             <small>No registered zone for {w.bot.name}.</small>
@@ -45,12 +47,15 @@ export function Computer(props: ToolProps) {
                   {z.zoneId}
                   {active ? " · Selected" : ""} · {z.networkPolicy} · Idle {z.idleHibernateSeconds}s
                 </small>
+                {z.networkPolicy === "allowlist_only" && (
+                  <small>Local filtering proxy · DNS pinned · Ports 80/443 · TLS SNI verified</small>
+                )}
                 <p>{z.allowedHosts.join(", ") || "No hosts allowed"}</p>
                 {z.lastError && <small role="alert">{z.lastError}</small>}
                 <div className="actions wrap">
                   <button
                     className="pill"
-                    disabled={!runtime.available || z.status === "running"}
+                    disabled={runtime.available && z.status === "running"}
                     onClick={() => run((api) => api.wake(z.zoneId))}
                   >
                     <Play />
@@ -138,7 +143,7 @@ export function Proactivity(props: ToolProps) {
   const [selected, choose] = useState("");
   const id = w.bot.id;
   const state = w.activity.get(id) ?? w.bot.proactivity;
-  const rejected = "rejectedAtIso" in state ? state.rejectedAtIso : undefined;
+  const rejected = state.rejectedAtIso;
   return (
     <Resource {...props} load={(api) => api.mcpServers()}>
       {(servers, { run, note }) => {
@@ -152,11 +157,7 @@ export function Proactivity(props: ToolProps) {
                 Read-only tools only
               </span>
               <span>
-                {rejected
-                  ? "Rejected on " + stamp(rejected)
-                  : state.enabled
-                    ? "Enabled (read-only)"
-                    : "Off"}
+                {rejected ? "Rejected on " + stamp(rejected) : state.enabled ? "Enabled (read-only)" : "Off"}
               </span>
             </div>
             <small>

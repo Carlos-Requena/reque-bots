@@ -7,10 +7,12 @@ import {
   BotProfileSchema,
   CreateBotMemoryRequestSchema,
   CreateSessionRequestSchema,
-  DaemonStreamEventSchema,
+  ChatStreamEventSchema,
   DEFAULT_OWNER_USER,
   DecideApprovalRequestSchema,
+  describePerActionApproval,
   isApprovalActionAllowed,
+  IsoTimestampSchema,
   McpApprovalParametersSchema,
   PendingApprovalRecordSchema,
   PutAccountMemoryRequestSchema,
@@ -24,7 +26,7 @@ import {
   type BotMemoryCategory,
   type BotPatch,
   type BotProfile,
-  type DaemonStreamEvent,
+  type ChatStreamEvent,
   type PendingApprovalRecord,
   type ProviderHealthStatus,
   type ReviewKnowledgeRequest
@@ -66,12 +68,15 @@ export function canDecide(record: PendingApprovalRecord, action: ApprovalUserAct
     const parsed = McpApprovalParametersSchema.safeParse(record.parameters);
     if (!parsed.success || !parsed.data.target.skillHash || !parsed.data.target.destination) return false;
   }
+  const context = {
+    actionKey: record.actionKey,
+    isGroupChat: record.isGroupChat,
+    isOriginatingUser: record.originatingUser === DEFAULT_OWNER_USER
+  };
   return (
     record.status === "pending" &&
-    isApprovalActionAllowed(action, {
-      isGroupChat: record.isGroupChat,
-      isOriginatingUser: record.originatingUser === DEFAULT_OWNER_USER
-    })
+    !(action === "always_allow" && describePerActionApproval(context.actionKey)) &&
+    isApprovalActionAllowed(action, context)
   );
 }
 
@@ -112,12 +117,81 @@ function field(value: unknown, key: string): unknown {
   throw new Error("Incomplete daemon response. Check the daemon version.");
 }
 
-function parseHealth(value: unknown): ProviderHealthStatus[] {
+function isManagedLoopbackOrigin(value: unknown): value is string {
+  if (typeof value !== "string" || !URL.canParse(value)) return false;
+  const parsed = new URL(value);
+  const port = Number(parsed.port);
+  return (
+    parsed.protocol === "http:" &&
+    parsed.hostname === "127.0.0.1" &&
+    !parsed.username &&
+    !parsed.password &&
+    parsed.pathname === "/" &&
+    !parsed.search &&
+    !parsed.hash &&
+    Number.isInteger(port) &&
+    port >= 1 &&
+    port <= 65535 &&
+    parsed.origin === value
+  );
+}
+
+export async function desktopConnection(connection: Connection): Promise<Connection> {
+  if (connection.token || connection.url !== localDaemon.url) return connection;
+  const bridge: unknown = Reflect.get(globalThis, "__TAURI_INTERNALS__");
+  if (!bridge || typeof bridge !== "object" || !("invoke" in bridge) || typeof bridge.invoke !== "function")
+    return connection;
+  let result: unknown;
+  try {
+    result = await bridge.invoke("get_local_daemon_connection");
+  } catch {
+    return connection;
+  }
+  if (result && typeof result === "object") {
+    const managed = "managed" in result && result.managed === true;
+    const url = "url" in result ? result.url : undefined;
+    const token = "token" in result ? result.token : undefined;
+    if (
+      managed &&
+      isManagedLoopbackOrigin(url) &&
+      typeof token === "string" &&
+      /^[a-f0-9]{64}$/i.test(token)
+    )
+      return { url, token };
+    const error = "error" in result && typeof result.error === "string" ? result.error.trim() : "";
+    if (!managed && error) throw new DaemonError(error);
+  }
+  return connection;
+}
+
+function parseScheduler(value: unknown) {
+  if (!value || typeof value !== "object" || !("scheduler" in value)) return null;
+  const { scheduler } = value;
+  const enabled = field(scheduler, "enabled");
+  const intervalMs = field(scheduler, "intervalMs");
+  const totalTicks = field(scheduler, "totalTicks");
+  const lastTickAtIso = IsoTimestampSchema.nullable().parse(field(scheduler, "lastTickAtIso"));
+  if (
+    typeof enabled !== "boolean" ||
+    typeof intervalMs !== "number" ||
+    !Number.isSafeInteger(intervalMs) ||
+    intervalMs < 0 ||
+    typeof totalTicks !== "number" ||
+    !Number.isSafeInteger(totalTicks) ||
+    totalTicks < 0
+  )
+    throw new Error("Invalid scheduler status.");
+  return { enabled, intervalMs, totalTicks, lastTickAtIso };
+}
+
+export type Scheduler = ReturnType<typeof parseScheduler>;
+
+function parseHealth(value: unknown) {
   if (field(value, "status") !== "ok") throw new Error("Daemon health check failed.");
   if (field(value, "authenticated") !== true) throw new Error("Check the bearer token in Settings.");
   const providers = field(value, "providers");
   if (!Array.isArray(providers)) throw new Error("Missing provider health.");
-  return providers.map((item: unknown) => {
+  const statuses = providers.map((item: unknown): ProviderHealthStatus => {
     const provider = SubscriptionProviderSchema.parse(field(item, "provider"));
     const available = field(item, "available");
     const detail = field(item, "detail");
@@ -126,6 +200,7 @@ function parseHealth(value: unknown): ProviderHealthStatus[] {
       throw new Error("Invalid provider health.");
     return { provider, available, detail, binaryOrSdk };
   });
+  return { providers: statuses, scheduler: parseScheduler(value) };
 }
 
 const streamTimeout = 45_000;
@@ -160,7 +235,7 @@ function deadline(ms: number, ...sources: (AbortSignal | undefined)[]) {
 
 export async function readEvents(
   body: ReadableStream<Uint8Array>,
-  emit: (e: DaemonStreamEvent) => void,
+  emit: (e: ChatStreamEvent) => void,
   requestTimeout?: ReturnType<typeof deadline>
 ) {
   const reader = body.getReader();
@@ -173,7 +248,7 @@ export async function readEvents(
   function line(text: string) {
     if (text.startsWith("data:")) lines.push(text.slice(5).replace(/^ /, ""));
     if (text === "" && lines.length) {
-      const parsed = DaemonStreamEventSchema.safeParse(JSON.parse(lines.join("\n")));
+      const parsed = ChatStreamEventSchema.safeParse(JSON.parse(lines.join("\n")));
       if (!parsed.success) throw new Error("Invalid event from daemon.");
       lines = [];
       emit(parsed.data);
@@ -234,7 +309,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
         const message: Record<number, string> = {
           400: "Check the submitted values.",
           429: rateLimit,
-          503: "Service unavailable. For sandbox actions, start OrbStack or Docker Desktop.",
+          503: "Service unavailable. Check the runtime in Computer.",
           403: "Permission denied. Check the origin and approval owner.",
           404: "Record unavailable. Refresh the connection.",
           409: "The session is busy or this record changed. Refresh and retry.",
@@ -262,7 +337,10 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       BotProfileSchema.parse(await json("bots", "POST", BotProfileSchema.parse(bot))),
     patchBot: async (id: string, patch: BotPatch) =>
       BotProfileSchema.parse(await json("bots/" + segment(id), "PATCH", BotPatchSchema.parse(patch))),
-    sessions: async () => SessionRecordSchema.array().parse(field(await json("sessions"), "sessions")),
+    sessions: async () =>
+      SessionRecordSchema.array()
+        .parse(field(await json("sessions"), "sessions"))
+        .filter((session) => session.sessionKind === "chat"),
     createSession: async (botIds: string[], turn?: AbortSignal, title?: string) =>
       SessionRecordSchema.parse(
         await json("sessions", "POST", CreateSessionRequestSchema.parse({ botIds, title }), turn)
@@ -282,7 +360,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       id: string,
       botId: string,
       content: string,
-      emit: (e: DaemonStreamEvent) => void,
+      emit: (e: ChatStreamEvent) => void,
       turnSignal?: AbortSignal,
       members?: readonly string[]
     ) {
@@ -337,10 +415,19 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
                 if (event.type === "error") failed = true;
                 else if (!turn) throw new Error(interrupted);
                 if (
-                  event.type === "approval_required" &&
+                  (event.type === "approval_required" || event.type === "tool_approval_required") &&
                   (event.approval.sessionId !== id ||
-                    event.approval.turnId !== turn ||
-                    event.approval.botId !== speaker)
+                    (event.type === "approval_required" && event.approval.turnId !== turn) ||
+                    event.approval.botId !== speaker ||
+                    (event.type === "tool_approval_required" &&
+                      event.toolCallId !== event.approval.toolCallId))
+                )
+                  unexpected();
+                if (
+                  event.type === "tool_result" &&
+                  (event.message.role !== "tool" ||
+                    event.message.sessionId !== id ||
+                    event.message.turnId !== turn)
                 )
                   unexpected();
                 if (event.type === "turn_completed") {
@@ -360,7 +447,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
           if (!failed && !completed) throw new Error(interrupted);
         },
         "POST",
-        SendMessageRequestSchema.parse({ content, botId }),
+        SendMessageRequestSchema.parse({ content, botId, acceptToolEvents: true }),
         turnSignal,
         true
       );

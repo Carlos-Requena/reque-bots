@@ -1,3 +1,5 @@
+import { Box3, BoxGeometry, Group, Mesh, MeshStandardMaterial, Texture, Vector3 } from "three";
+import { disposeTree, normalizeModel, sway } from "./scene/glbModel.js";
 import { describe, expect, it } from "vitest";
 import {
   BotProfileSchema,
@@ -58,4 +60,34 @@ describe("companion rig", () => {
     bot.body.updateMatrixWorld();
     bot.body.traverse((part) => expect(part.matrixWorld.elements.every(Number.isFinite)).toBe(true));
   });
+});
+
+it("grounds and centers imported meshes, reacts to six moods and releases shared resources once", () => {
+  const root = new Group();
+  const geometry = new BoxGeometry(2, 4, 2);
+  const texture = new Texture();
+  const material = new MeshStandardMaterial({ map: texture, metalness: 1 });
+  const part = new Mesh(geometry, material);
+  part.position.set(6, -8, 3);
+  root.add(part, part.clone());
+  const { body } = normalizeModel(root);
+  const box = new Box3().setFromObject(body);
+  expect(box.min.y).toBeCloseTo(0);
+  expect(box.max.y).toBeCloseTo(1.68);
+  expect(box.getCenter(new Vector3()).x).toBeCloseTo(0);
+  expect(box.getCenter(new Vector3()).z).toBeCloseTo(0);
+  expect(material.metalness).toBeLessThan(0.1);
+  const poses = BotVisualMoodSchema.options.map((mood) => {
+    const pivot = new Group();
+    sway(pivot, 0.3, 0.04, mood, false);
+    pivot.updateMatrix();
+    return pivot.matrix.elements.join();
+  });
+  expect(new Set(poses).size).toBe(6);
+  const released: string[] = [];
+  geometry.addEventListener("dispose", () => released.push("geometry"));
+  material.addEventListener("dispose", () => released.push("material"));
+  texture.addEventListener("dispose", () => released.push("texture"));
+  disposeTree(body);
+  expect(released).toEqual(["geometry", "material", "texture"]);
 });

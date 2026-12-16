@@ -9,7 +9,14 @@ import {
   type SessionRecord,
   type SubscriptionProvider
 } from "@requena-bots/shared";
-import { canDecide, daemonClient, type Connection, type Daemon } from "./daemonClient.js";
+import {
+  canDecide,
+  daemonClient,
+  desktopConnection,
+  type Scheduler,
+  type Connection,
+  type Daemon
+} from "./daemonClient.js";
 import {
   applyEvent,
   conversation,
@@ -36,17 +43,14 @@ export function describe(error: unknown) {
 
 export function latest(sessions: SessionRecord[], botId: string) {
   return sessions.find(
-    ({ isGroupChat, botIds, title }) =>
-      !isGroupChat &&
-      botIds.includes(botId) &&
-      title !== "Proactive checks" &&
-      !title.startsWith("Routine: ") &&
-      !title.startsWith("Page: ")
+    ({ isGroupChat, botIds, sessionKind }) => sessionKind === "chat" && !isGroupChat && botIds.includes(botId)
   );
 }
 
 interface WorkspaceData {
   api: Daemon | null;
+  scheduler: Scheduler;
+  connected?: Connection;
   bots: BotProfile[];
   variants: Map<string, AvatarStyle>;
   sessions: SessionRecord[];
@@ -73,6 +77,7 @@ function preview(): WorkspaceData {
   const sampleGroup = previewGroup();
   return {
     api: null,
+    scheduler: null,
     ...avatarPreferences(fleet, true),
     sessions: [thread.session, sampleGroup.session],
     sampleGroup,
@@ -85,7 +90,7 @@ function preview(): WorkspaceData {
 }
 
 async function live(api: Daemon, previous: string): Promise<WorkspaceData> {
-  const providers = await api.health();
+  const { providers, scheduler } = await api.health();
   const [bots, sessions, approvals] = await Promise.all([api.bots(), api.sessions(), api.approvals()]);
   const selected = bots.find((b) => b.id === previous)?.id ?? bots[0]?.id;
   if (!selected) throw new Error("No bots registered on this daemon.");
@@ -95,6 +100,7 @@ async function live(api: Daemon, previous: string): Promise<WorkspaceData> {
     api,
     activity: new Map(),
     providers,
+    scheduler,
     ...avatarPreferences(bots, false),
     sessions,
     approvals,
@@ -104,6 +110,7 @@ async function live(api: Daemon, previous: string): Promise<WorkspaceData> {
 }
 
 function replaceSession(sessions: SessionRecord[], session: SessionRecord) {
+  if (session.sessionKind !== "chat") return sessions;
   return [session, ...sessions.filter((s) => s.id !== session.id)];
 }
 
@@ -116,7 +123,8 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   const [turn, setTurn] = useState<AbortController | null>(null);
   const [error, setError] = useState("");
   const [snippets, setSnippets] = useState(new Map<string, string>());
-  const [deciding, setDeciding] = useState(false);
+  const [decidingId, setDeciding] = useState<string | null>(null);
+  const deciding = decidingId !== null;
   const cache = useRef(new Map<string, Conversation>());
   const revision = useRef(0);
   const { api, current, sessions, bots, selected, approvals } = data;
@@ -130,16 +138,17 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
 
   useEffect(() => {
     const controller = new AbortController();
-    const client = daemonClient(connection, controller.signal);
     setConnecting(true);
     setError("");
     setConnectionError("");
-    void live(client, selected)
-      .then((result) => {
+    void desktopConnection(connection)
+      .then(async (connected) => {
+        if (controller.signal.aborted) return;
+        const result = await live(daemonClient(connected, controller.signal), selected);
         if (controller.signal.aborted) return;
         cache.current.clear();
         setSnippets(new Map());
-        setData(result);
+        setData({ ...result, connected });
       })
       .catch((failure: unknown) => {
         if (controller.signal.aborted) return;
@@ -183,6 +192,18 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       window.removeEventListener("focus", poll);
     };
   }, [api, connecting, inspectingApprovals]);
+
+  useEffect(() => {
+    if (!api || connecting) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden)
+        void api
+          .health()
+          .then(({ scheduler }) => setData((d) => (d.api === api ? { ...d, scheduler } : d)))
+          .catch(() => setData((d) => (d.api === api ? { ...d, scheduler: null } : d)));
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [api, connecting]);
 
   useEffect(() => {
     if (!api || connecting || busy) return;
@@ -363,7 +384,8 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
               started = true;
               accepted();
             }
-            if (event.type === "approval_required") revision.current++;
+            if (event.type === "approval_required" || event.type === "tool_approval_required")
+              revision.current++;
             if (event.type === "compaction_triggered") compacted = true;
             if (event.type === "turn_completed")
               setSnippets((old) => new Map(old).set(event.sessionId, event.message.content.slice(0, 200)));
@@ -375,7 +397,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
                 current,
                 selected: current.speaker ?? d.selected,
                 approvals:
-                  event.type === "approval_required"
+                  event.type === "approval_required" || event.type === "tool_approval_required"
                     ? [event.approval, ...d.approvals.filter((a) => a.id !== event.approval.id)]
                     : d.approvals,
                 sessions:
@@ -431,10 +453,11 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   async function decide(record: PendingApprovalRecord, action: ApprovalUserAction) {
     if (deciding || connecting || !canDecide(record, action))
       throw new Error("This approval action is unavailable.");
-    setDeciding(true);
+    setDeciding(record.id);
     setError("");
     try {
       if (api) await api.decide(record, action);
+      const followUp = current?.requests.has(record.id) ? " · Ask the bot to retry in this chat." : "";
       revision.current++;
       setData((d) => ({
         ...d,
@@ -447,14 +470,14 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
                   action === "deny"
                     ? "Request denied"
                     : action === "allow_once"
-                      ? "Allowed once"
-                      : "Always allowed",
+                      ? "Allowed once" + followUp
+                      : "Always allowed" + followUp,
                 mood: d.current.mood === "waiting_approval" ? (busy ? "working" : "idle") : d.current.mood
               }
             : d.current
       }));
     } finally {
-      setDeciding(false);
+      setDeciding(null);
     }
   }
   function chooseAvatar(profile: BotProfile, variant: AvatarStyle) {
@@ -500,7 +523,12 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       ...d,
       activity: new Map(d.activity).set(state.botId, state),
       bots: d.bots.map((b) =>
-        b.id === state.botId ? { ...b, proactivity: { ...b.proactivity, enabled: state.enabled } } : b
+        b.id === state.botId
+          ? {
+              ...b,
+              proactivity: { ...b.proactivity, enabled: state.enabled, rejectedAtIso: state.rejectedAtIso }
+            }
+          : b
       )
     }));
   }
@@ -524,6 +552,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     setError,
     busy: busy || connecting,
     deciding,
+    decidingId,
     select,
     context,
     createGroup,

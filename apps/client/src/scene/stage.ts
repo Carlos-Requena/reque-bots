@@ -3,9 +3,7 @@ import {
   DirectionalLight,
   Group,
   HemisphereLight,
-  type Material,
   MathUtils,
-  Mesh,
   MeshBasicMaterial,
   OrthographicCamera,
   PCFShadowMap,
@@ -16,11 +14,15 @@ import {
   WebGLRenderer
 } from "three";
 import type { RalseiAppearanceConfig, BotVisualMood } from "@requena-bots/shared";
+import { disposeTree, loadModel, studioLight, sway } from "./glbModel.js";
 import { createBot } from "./model.js";
 import { motion } from "./motion.js";
 import { ball, group, mesh } from "./shapes.js";
 
+export type StageStatus = "ready" | "loading" | "offline" | "invalid";
+
 export interface SceneState {
+  source: string | null;
   appearance: RalseiAppearanceConfig;
   mood: BotVisualMood;
   reset: number;
@@ -70,21 +72,32 @@ function atmosphere(scene: Scene) {
 export function mountStage(
   canvas: HTMLCanvasElement,
   initial: SceneState,
-  onStatus: (status: "ready" | "offline") => void
+  onStatus: (status: StageStatus) => void
 ) {
   const context = canvas.getContext("webgl2", { alpha: true, antialias: true });
   if (!context) return null;
   const renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.toneMapping = NeutralToneMapping;
+  renderer.toneMappingExposure = initial.source ? 0.84 : 1;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFShadowMap;
   const scene = new Scene();
   const camera = new OrthographicCamera(-3, 3, 3, -3, 0.1, 60);
   const rig = new Group();
-  const bot = createBot();
+  const bot = initial.source ? null : createBot();
+  const controller = new AbortController();
+  const figure = new Group();
+  const stageScale = 3.95 / 1.68;
+  const light = initial.source ? studioLight(renderer) : null;
+  let loaded: Awaited<ReturnType<typeof loadModel>> | undefined;
   scene.add(rig);
-  rig.add(bot.body);
+  if (bot) rig.add(bot.body);
+  else if (light) {
+    scene.environment = light.texture;
+    scene.environmentIntensity = 0.36;
+    rig.add(figure);
+  }
   const key = new DirectionalLight(0xfff0e2, 2.4);
   key.position.set(4, 7, 5);
   key.castShadow = true;
@@ -94,14 +107,13 @@ export function mountStage(
   key.shadow.bias = -0.00045;
   Object.assign(key.shadow.camera, { left: -3, right: 3, bottom: -2, top: 5, near: 0.1, far: 16 });
   key.shadow.camera.updateProjectionMatrix();
-  const rim = new DirectionalLight(0x9deaff, 3.5);
+  const rim = new DirectionalLight(0x9deaff, initial.source ? 2.45 : 3.5);
   rim.position.set(-4, 4, -3);
   scene.add(key, rim, new HemisphereLight(0xf3f4ff, 0xffd5ec, 1.47));
-  const animate = motion(bot, initial.appearance.wearingHat);
+  const animate = bot && motion(bot, initial.appearance.wearingHat);
   const glow = atmosphere(scene);
   let state = initial;
-  let contextLost = false;
-  bot.paint(state.appearance);
+  bot?.paint(state.appearance);
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   let aspect = 1;
   let dirty = true;
@@ -179,13 +191,17 @@ export function mountStage(
     const { mood, appearance } = state;
     if (!reduced.matches) time += dt;
     const t = reduced.matches ? 0 : time;
-    const hat = animate(t, dt, mood, appearance.wearingHat, lookX, lookY, reduced.matches);
+    const hat = animate?.(t, dt, mood, appearance.wearingHat, lookX, lookY, reduced.matches) ?? 0;
+    if (loaded) sway(figure, t, dt, mood, reduced.matches);
     glow(t, mood, appearance);
     rim.color.lerp(target.set(appearance.accentGlowColor), reduced.matches ? 1 : dt * 8);
     rig.rotation.y = reduced.matches ? yaw : MathUtils.damp(rig.rotation.y, yaw, 15, dt);
     elevation = reduced.matches ? pitch : MathUtils.damp(elevation, pitch, 15, dt);
     const cy = 1.952 + hat * 0.445;
-    const height = Math.max(4.96 + hat * 0.898, 4.4 / aspect);
+    const height = Math.max(
+      4.96 + hat * 0.898,
+      Math.max(4.4, (loaded?.width ?? 0) * stageScale * 1.2) / aspect
+    );
     camera.position.set(0, cy + 12 * Math.sin(elevation), 12 * Math.cos(elevation));
     camera.lookAt(0, cy, 0);
     camera.top = height / 2;
@@ -199,7 +215,7 @@ export function mountStage(
     dirty = true;
   }
   function syncLoop() {
-    if (state.paused || contextLost) {
+    if (state.paused) {
       renderer.setAnimationLoop(null);
       return;
     }
@@ -208,28 +224,32 @@ export function mountStage(
     render(last);
     renderer.setAnimationLoop(render);
   }
-  function loseContext(event: Event) {
-    event.preventDefault();
-    contextLost = true;
-    syncLoop();
-    onStatus("offline");
-  }
-  function restoreContext() {
-    contextLost = false;
-    fit();
-    syncLoop();
-    onStatus("ready");
-  }
   reduced.addEventListener("change", invalidate);
-  canvas.addEventListener("webglcontextlost", loseContext);
-  canvas.addEventListener("webglcontextrestored", restoreContext);
+  if (initial.source) {
+    void loadModel(initial.source, controller.signal)
+      .then((model) => {
+        if (controller.signal.aborted) {
+          model.dispose();
+          return;
+        }
+        loaded = model;
+        const frame = group(figure);
+        frame.scale.setScalar(stageScale);
+        frame.add(model.body);
+        invalidate();
+        onStatus("ready");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) onStatus("invalid");
+      });
+  } else onStatus("ready");
   syncLoop();
   return {
     update(next: SceneState) {
       dirty = true;
       const pauseChanged = state.paused !== next.paused;
       if (state.reset !== next.reset) reset();
-      if (state.appearance !== next.appearance) bot.paint(next.appearance);
+      if (state.appearance !== next.appearance) bot?.paint(next.appearance);
       state = next;
       if (pauseChanged) syncLoop();
     },
@@ -237,25 +257,17 @@ export function mountStage(
       renderer.setAnimationLoop(null);
       resize.disconnect();
       reduced.removeEventListener("change", invalidate);
-      canvas.removeEventListener("webglcontextlost", loseContext);
-      canvas.removeEventListener("webglcontextrestored", restoreContext);
+      controller.abort();
       canvas.removeEventListener("pointerdown", down);
       canvas.removeEventListener("pointermove", move);
       canvas.removeEventListener("lostpointercapture", release);
       canvas.removeEventListener("pointerleave", leave);
       canvas.removeEventListener("dblclick", reset);
       canvas.removeEventListener("keydown", keyboard);
-      const materials = new Set<Material>();
-      scene.traverse((part) => {
-        if (part instanceof Mesh) {
-          part.geometry.dispose();
-          const material: Material | Material[] = part.material;
-          if (Array.isArray(material)) {
-            for (const item of material) materials.add(item);
-          } else materials.add(material);
-        }
-      });
-      for (const material of materials) material.dispose();
+      loaded?.body.removeFromParent();
+      loaded?.dispose();
+      light?.dispose();
+      disposeTree(scene);
       key.shadow.dispose();
       renderer.dispose();
     }

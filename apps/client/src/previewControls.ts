@@ -26,6 +26,20 @@ function collection<T extends { id: string }>(items: T[]) {
   };
 }
 
+async function scriptDigest({ language, source }: S.RoutineCodeScriptInput) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ language, source }));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return "sha256:" + Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function previewRoutine(input: S.RoutineRecord) {
+  const { codeScript } = input;
+  return S.StoredRoutineRecordSchema.parse({
+    ...input,
+    codeScript: codeScript && { ...codeScript, scriptHash: await scriptDigest(codeScript) }
+  });
+}
+
 export function previewControls(): Controls {
   const now = () => new Date().toISOString();
   const uid = () => crypto.randomUUID();
@@ -294,15 +308,44 @@ export function previewControls(): Controls {
     deleteSkill: skills.remove,
     routines: async (botId) => (await routines.list()).filter((r) => !botId || r.botId === botId),
     createRoutine: async (input) =>
-      routines.save({ ...dates(), id: uid(), triggers: [], ...S.CreateRoutineRequestSchema.parse(input) }),
-    patchRoutine: async (id, patch) =>
       routines.save(
-        S.RoutineRecordSchema.parse({
-          ...routines.get(id),
-          ...patch,
-          skillId: patch.skillId === null ? undefined : (patch.skillId ?? routines.get(id).skillId)
+        await previewRoutine({
+          ...dates(),
+          id: uid(),
+          triggers: [],
+          ...S.CreateRoutineRequestSchema.parse(input)
         })
       ),
+    patchRoutine: async (id, input) => {
+      const current = routines.get(id);
+      const patch = S.PatchRoutineRequestSchema.parse(input);
+      return routines.save(
+        await previewRoutine({
+          ...current,
+          name: patch.name ?? current.name,
+          instructions: patch.instructions ?? current.instructions,
+          enabled: patch.enabled ?? current.enabled,
+          executionMode: patch.executionMode ?? current.executionMode,
+          skillId: patch.skillId === null ? undefined : (patch.skillId ?? current.skillId),
+          codeScript: patch.codeScript === null ? undefined : (patch.codeScript ?? current.codeScript)
+        })
+      );
+    },
+    compileRoutineCode: async (id, input) => {
+      routines.get(id);
+      const { language } = S.CompileRoutineCodeRequestSchema.parse(input);
+      const source = {
+        node: 'console.log("Preview output");',
+        python: 'print("Preview output")',
+        sh: 'echo "Preview output"'
+      }[language];
+      return S.RoutineCodeDraftSchema.parse({
+        language,
+        source,
+        scriptHash: await scriptDigest({ language, source }),
+        notes: "Sample only. Connect to draft a script from the saved instructions."
+      });
+    },
     deleteRoutine: routines.remove,
     addTrigger: async (id, input) => {
       const trigger = S.RoutineTriggerRecordSchema.parse({

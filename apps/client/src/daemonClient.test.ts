@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_OWNER_USER, type DaemonStreamEvent } from "@requena-bots/shared";
-import { daemonClient, daemonOrigin, localDaemon, readEvents, canDecide } from "./daemonClient.js";
+import { DEFAULT_OWNER_USER, type ChatStreamEvent } from "@requena-bots/shared";
 import {
-  applyEvent,
-  conversation,
-  localMessage,
-  localSession,
-  sampleConversation
-} from "./conversation.js";
+  daemonClient,
+  daemonOrigin,
+  desktopConnection,
+  localDaemon,
+  readEvents,
+  canDecide
+} from "./daemonClient.js";
+import { applyEvent, conversation, localMessage, localSession, sampleConversation } from "./conversation.js";
 import { readConnection, readTheme, resolveTheme, saveConnection } from "./preferences.js";
 import { research } from "./preview.js";
 
@@ -55,7 +56,7 @@ function mock(...responses: Response[]) {
 
 describe("SSE", () => {
   it("reassembles split UTF-8, CRLF and multi-line data and ignores keep-alives", async () => {
-    const result: DaemonStreamEvent[] = [];
+    const result: ChatStreamEvent[] = [];
     const input =
       ': keep-alive\r\n\r\nevent: text_delta\r\ndata: {"type":"text_delta",\r\ndata: "turnId":"turn","text":"A 🐐"}\r\n\r\n';
     await readEvents(bytes(input + "data:" + JSON.stringify(event) + "\n\n"), (item) => result.push(item));
@@ -204,14 +205,14 @@ describe("SSE", () => {
         headers: streamHeaders
       })
     );
-    const output: DaemonStreamEvent[] = [];
+    const output: ChatStreamEvent[] = [];
     await client.send(session.id, research.id, "Hello", (item) => output.push(item));
     expect(output).toEqual(events);
     expect(transport).toHaveBeenCalledWith(
       "https://bots.example.ts.net/api/sessions/" + session.id + "/messages",
       expect.objectContaining({
         method: "POST",
-        body: JSON.stringify({ content: "Hello", botId: research.id })
+        body: JSON.stringify({ content: "Hello", botId: research.id, acceptToolEvents: true })
       })
     );
   });
@@ -484,9 +485,7 @@ describe("group turn streams", () => {
     expect(thread.messages.filter((m) => m.role === "handoff").map((m) => m.handoff?.depth)).toEqual([
       1, 2, 3, 4
     ]);
-    expect(thread.messages.filter((m) => m.role === "assistant").map((m) => m.authorBotId)).toEqual(
-      members
-    );
+    expect(thread.messages.filter((m) => m.role === "assistant").map((m) => m.authorBotId)).toEqual(members);
     expect(thread.delta).toBe("");
     expect(thread.speaker).toBe("ops");
   });
@@ -626,5 +625,132 @@ describe("governed APIs", () => {
     expect(transport.mock.calls[0]?.[0]).toContain("pages/p%2F1/blocks/total/comment");
     expect(transport.mock.calls[3]?.[0]).toContain("pages/p%2F1/blocks/save/trigger");
     expect(JSON.parse(String(transport.mock.calls[3]?.[1]?.body))).toEqual(ids);
+  });
+});
+
+describe("v1.0 desktop and automation", () => {
+  it("only discovers credentials for the managed default loopback and never saves them implicitly", async () => {
+    const token = "b".repeat(64);
+    const invoke = vi.fn().mockResolvedValue({ ...localDaemon, managed: true, token });
+    const setItem = vi.fn();
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    vi.stubGlobal("localStorage", { setItem });
+    try {
+      for (const manual of [connection, { ...localDaemon, token: "manual" }, { ...connection, token: "" }])
+        expect(await desktopConnection(manual)).toBe(manual);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(await desktopConnection(localDaemon)).toEqual({ ...localDaemon, token });
+      expect(invoke).toHaveBeenCalledWith("get_local_daemon_connection");
+      expect(setItem).not.toHaveBeenCalled();
+      invoke.mockResolvedValue({ url: "http://127.0.0.1:54321", managed: true, token });
+      expect(await desktopConnection(localDaemon)).toEqual({ url: "http://127.0.0.1:54321", token });
+      for (const invalid of [
+        { managed: false },
+        { token: "invalid" },
+        { url: connection.url },
+        { url: "http://127.0.0.1:4781/extra" },
+        { url: "http://127.0.0.1" },
+        { url: "https://127.0.0.1:4781" }
+      ]) {
+        invoke.mockResolvedValue({ ...localDaemon, managed: true, token, ...invalid });
+        expect(await desktopConnection(localDaemon)).toBe(localDaemon);
+      }
+      invoke.mockResolvedValue({
+        url: "",
+        token: "",
+        managed: false,
+        error: "Could not find Node.js 22+ in PATH or standard macOS locations."
+      });
+      await expect(desktopConnection(localDaemon)).rejects.toThrow("Node.js 22+");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("checks scheduler diagnostics, proactivity rejection and session kind on reconnect", async () => {
+    const rejectedAtIso = new Date().toISOString();
+    const scheduler = { enabled: true, intervalMs: 60000, totalTicks: 1, lastTickAtIso: rejectedAtIso };
+    const health = { status: "ok", authenticated: true, providers: [], scheduler };
+    const sessions = ["routine", "page", "proactivity", undefined].map((sessionKind) => ({
+      ...session,
+      sessionKind
+    }));
+    const { client } = mock(
+      Response.json(health),
+      Response.json({ bots: [{ ...research, proactivity: { ...research.proactivity, rejectedAtIso } }] }),
+      Response.json({ sessions: [...sessions, session] }),
+      Response.json({ ...health, scheduler: { ...scheduler, totalTicks: -1 } })
+    );
+    expect((await client.health()).scheduler).toEqual(scheduler);
+    expect((await client.bots())[0]?.proactivity.rejectedAtIso).toBe(rejectedAtIso);
+    expect(await client.sessions()).toEqual([session]);
+    await expect(client.health()).rejects.toThrow("Invalid scheduler");
+  });
+
+  it.each(["sandbox.exec", "SANDBOX.read", "page.update_action"])(
+    "never offers a standing grant for %s",
+    (actionKey) => {
+      const record = { ...sampleConversation().approval, actionKey };
+      expect(canDecide(record, "always_allow")).toBe(false);
+      expect(canDecide(record, "allow_once")).toBe(true);
+      expect(canDecide(record, "deny")).toBe(true);
+    }
+  );
+
+  it("correlates streamed tool output and reused approvals, rejecting foreign calls", async () => {
+    const target = {
+      turnId: "turn",
+      sessionId: session.id,
+      kind: "sandbox_exec",
+      serverId: "sandbox",
+      toolName: "exec",
+      toolCallId: "call"
+    };
+    const approval = {
+      ...sampleConversation().approval,
+      sessionId: session.id,
+      toolCallId: "call",
+      actionKey: "sandbox.exec"
+    };
+    const request = { ...target, type: "tool_approval_required", toolClass: "destructive", approval };
+    const message = { ...reply, turnId: "turn", role: "tool", content: "Scrubbed output" };
+    const result = { ...target, type: "tool_result", status: "blocked", message };
+    const events = (item: unknown) =>
+      new Response([started, item, completed].map((e) => "data: " + JSON.stringify(e) + "\n\n").join(""), {
+        headers: streamHeaders
+      });
+    const { client } = mock(
+      events(result),
+      events(request),
+      events({ ...request, toolCallId: "foreign" }),
+      events({ ...result, message: reply })
+    );
+    let thread = conversation(session);
+    const send = () =>
+      client.send(session.id, research.id, "Hello", (item) => {
+        thread = applyEvent(thread, item);
+      });
+    await send();
+    expect(thread.messages[1]?.result).toMatchObject(result);
+    await send();
+    expect(thread.requests.get(approval.id)).toMatchObject(request);
+    await expect(send()).rejects.toThrow("Unexpected turn event");
+    await expect(send()).rejects.toThrow("Unexpected turn event");
+  });
+
+  it("sends a compile request without saving and validates the returned draft", async () => {
+    const draft = {
+      language: "sh",
+      source: "echo test",
+      scriptHash: "sha256:" + "1".repeat(64),
+      notes: "Review"
+    };
+    const { client, transport } = mock(Response.json(draft), Response.json({ ...draft, scriptHash: "" }));
+    expect(await client.compileRoutineCode("daily", { language: "sh" })).toEqual(draft);
+    expect(transport).toHaveBeenCalledWith(
+      "https://bots.example.ts.net/api/routines/daily/compile-code",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ language: "sh" }) })
+    );
+    await expect(client.compileRoutineCode("daily", {})).rejects.toThrow();
   });
 });

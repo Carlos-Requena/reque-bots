@@ -2,7 +2,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { BotVisualMoodSchema, DEFAULT_RALSEI_APPEARANCE as appearance } from "@requena-bots/shared";
 import { BotMark } from "./Avatar.js";
-import { avatarStyles, readAvatar, saveAvatar } from "./preferences.js";
+import {
+  avatarStyles,
+  readAvatar,
+  saveAvatar,
+  models,
+  isModel,
+  readModel,
+  saveModel,
+  validateGlb
+} from "./preferences.js";
 import { fleet } from "./preview.js";
 
 describe("animated avatar styles", () => {
@@ -15,7 +24,7 @@ describe("animated avatar styles", () => {
       expect(path).toBeDefined();
       return path;
     });
-    expect(new Set(paths).size).toBe(10);
+    expect(new Set(paths).size).toBe(14);
   });
   it.each(avatarStyles)("renders %s with two expressive eyes for each activity", (variant) => {
     for (const mood of BotVisualMoodSchema.options) {
@@ -68,5 +77,35 @@ describe("animated avatar styles", () => {
         appearance: undefined
       });
     }
+  });
+});
+
+describe("3D Studio", () => {
+  it("keeps a validated built-in model per bot, defaulting to Classic", () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value)
+    };
+    expect(Object.keys(models)).toHaveLength(6);
+    for (const id of Object.keys(models)) {
+      if (!isModel(id)) throw new Error("Missing model");
+      saveModel(storage, id, id);
+      expect(readModel(storage, id)).toBe(id);
+    }
+    for (const value of ["constructor", "blob:local", "https://example.org/model.glb", null])
+      expect(readModel({ getItem: () => value }, "research")).toBe("ralsei-classic");
+  });
+
+  it("rejects oversized, truncated and mislabeled GLBs before allocating a URL", async () => {
+    const file = (magic: number, version: number, size: number) =>
+      new File([new Uint32Array([magic, version, size, 4, 0x4e4f534a]), "{}  "], "test.glb");
+    await expect(validateGlb(file(0x46546c67, 2, 24))).resolves.toBeUndefined();
+    await expect(validateGlb(file(0, 2, 24))).rejects.toThrow("Invalid GLB");
+    await expect(validateGlb(file(0x46546c67, 1, 24))).rejects.toThrow("Invalid GLB");
+    await expect(validateGlb(file(0x46546c67, 2, 40))).rejects.toThrow("Invalid GLB");
+    await expect(validateGlb(new File([], "x.gltf"))).rejects.toThrow(".glb");
+    const large = Object.defineProperty(new File([], "x.glb"), "size", { value: 40 * 1024 * 1024 + 1 });
+    await expect(validateGlb(large)).rejects.toThrow("40 MB");
   });
 });

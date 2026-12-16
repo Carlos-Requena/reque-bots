@@ -1,10 +1,11 @@
 {
   "productName": "Requena Bots",
+  "version": "1.0.0",
   "identifier": "com.requena.bots",
   "build": {
-    "beforeDevCommand": "pnpm dev",
+    "beforeDevCommand": "pnpm exec tsc -b ../daemon && pnpm dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "pnpm exec tsc -b ../daemon && pnpm exec vite build --config src-tauri/vite.daemon.mjs && pnpm build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -20,8 +21,13 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* https:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'"
+      "csp": "default-src 'self'; connect-src 'self' blob: ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* https:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'"
     }
   },
-  "bundle": { "active": true, "icon": ["icons/icon.png"] }
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "icon": ["icons/icon.png"],
+    "resources": ["daemon-bundle/"]
+  }
 }

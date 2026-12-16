@@ -86,10 +86,12 @@ function Drawer({
   useLayoutEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
+    dialog?.focus({ preventScroll: true });
     return () => dialog?.close();
   }, []);
   return (
     <dialog
+      tabIndex={-1}
       ref={ref}
       aria-label={label}
       onCancel={close}
@@ -501,7 +503,7 @@ export function App() {
               workspace={w}
               theme={theme}
               setTheme={changeTheme}
-              connection={connection}
+              connection={w.connected ?? connection}
               remember={remember}
               connect={connect}
             />

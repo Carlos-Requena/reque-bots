@@ -3,16 +3,19 @@ import {
   CreateSessionRequestSchema,
   type BotHandoffEvent,
   type BotVisualMood,
-  type DaemonStreamEvent,
+  type ChatStreamEvent,
   type MessageRecord,
   type PendingApprovalRecord,
+  type ToolResultEvent,
+  type ToolApprovalRequiredEvent,
   type SessionRecord
 } from "@requena-bots/shared";
 import { initialTokens, research } from "./preview.js";
 
 export interface Conversation {
   session: SessionRecord;
-  messages: (MessageRecord & { handoff?: BotHandoffEvent | undefined })[];
+  messages: (MessageRecord & { handoff?: BotHandoffEvent | undefined; result?: ToolResultEvent })[];
+  requests: Map<string, ToolApprovalRequiredEvent>;
   speaker?: string | undefined;
   mood: BotVisualMood;
   delta: string;
@@ -25,6 +28,7 @@ export function conversation(session: SessionRecord, messages: MessageRecord[] =
   return {
     session,
     messages,
+    requests: new Map(),
     speaker: messages.findLast((m) => m.role === "assistant")?.authorBotId,
     mood: "idle",
     delta: "",
@@ -34,7 +38,7 @@ export function conversation(session: SessionRecord, messages: MessageRecord[] =
   };
 }
 
-export function applyEvent(current: Conversation, event: DaemonStreamEvent): Conversation {
+export function applyEvent(current: Conversation, event: ChatStreamEvent): Conversation {
   const { session, messages } = current;
   switch (event.type) {
     case "bot_handoff":
@@ -99,6 +103,22 @@ export function applyEvent(current: Conversation, event: DaemonStreamEvent): Con
           event.tokensAfter.toLocaleString() +
           " tokens"
       };
+    case "tool_result":
+      return {
+        ...current,
+        messages: [...messages, { ...event.message, result: event }],
+        mood: "working",
+        status: "Reviewing tool output",
+        delta: ""
+      };
+    case "tool_approval_required":
+      return {
+        ...current,
+        requests: new Map(current.requests).set(event.approval.id, event),
+        mood: "waiting_approval",
+        delta: "",
+        status: ""
+      };
     case "approval_required":
       return { ...current, mood: "waiting_approval" };
     case "turn_completed":
@@ -131,6 +151,7 @@ export function localSession(botId: string, title: string): SessionRecord {
   return {
     id: crypto.randomUUID(),
     botIds: [botId],
+    sessionKind: "chat",
     title,
     isGroupChat: false,
     activeTokens: 0,

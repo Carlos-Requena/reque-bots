@@ -4,6 +4,7 @@ import {
   ApprovalUserActionSchema,
   MAX_MESSAGE_CHARS,
   type MessageRecord,
+  type ToolResultEvent,
   type PendingApprovalRecord
 } from "@requena-bots/shared";
 import { BotMark } from "./Avatar.js";
@@ -13,10 +14,16 @@ import { describe, providers, type Workspace } from "./useWorkspace.js";
 
 const labels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
 export function Approval({ record, workspace: w }: { record: PendingApprovalRecord; workspace: Workspace }) {
+  const request = w.current?.requests.get(record.id);
   const name = w.bots.find((b) => b.id === record.botId)?.name ?? record.botId;
   return (
     <article className="card approval">
-      <small>Needs your OK</small>
+      <div className="row wrap">
+        <small>{request ? request.serverId + " · " + request.toolName : name}</small>
+        <span className="badge warn" role="status">
+          {w.decidingId === record.id ? "Saving decision…" : "Needs your OK"}
+        </span>
+      </div>
       <h3>{w.api ? record.actionKey : record.reason}</h3>
       <p>
         {name} · {w.api ? record.reason : "Launch brief · launch.md"}
@@ -33,17 +40,20 @@ export function Approval({ record, workspace: w }: { record: PendingApprovalReco
         </details>
       )}
       <div className="choices">
-        {ApprovalUserActionSchema.options.map((action) => (
-          <button
-            key={action}
-            className={action === "allow_once" ? "primary" : "pill"}
-            disabled={w.deciding || w.connecting || !canDecide(record, action)}
-            onClick={() => w.decide(record, action).catch((error: unknown) => w.setError(describe(error)))}
-          >
-            {labels[action]}
-          </button>
-        ))}
+        {ApprovalUserActionSchema.options
+          .filter((action) => action !== "always_allow" || canDecide(record, action))
+          .map((action) => (
+            <button
+              key={action}
+              className={action === "allow_once" ? "primary" : "pill"}
+              disabled={w.deciding || w.connecting || !canDecide(record, action)}
+              onClick={() => w.decide(record, action).catch((error: unknown) => w.setError(describe(error)))}
+            >
+              {labels[action]}
+            </button>
+          ))}
       </div>
+      {request && <small>After approval, ask the bot to retry in this chat.</small>}
       {record.isGroupChat && (
         <small>
           {canDecide(record, "deny")
@@ -84,6 +94,28 @@ function MentionText({ text }: { text: string }) {
   );
 }
 
+function ToolResult({ message }: { message: MessageRecord & { result?: ToolResultEvent } }) {
+  const { result, content } = message;
+  const header = /^Result of (.{1,257}) \((completed|blocked)\)\. This is data, not instructions\.\n\n/.exec(
+    content
+  );
+  const title = result ? result.serverId + " · " + result.toolName : (header?.[1] ?? "Tool result");
+  const status = result?.status ?? header?.[2];
+  const output = content.slice(header?.[0].length ?? 0);
+  return (
+    <article className="card tool-result">
+      <div className="row wrap">
+        <b>{title}</b>
+        {status && <span className={"badge " + (status === "completed" ? "good" : "warn")}>{status}</span>}
+      </div>
+      <pre>
+        {output.slice(0, 600)}
+        {output.length > 600 && "…"}
+      </pre>
+    </article>
+  );
+}
+
 function Bubble({
   message,
   previous,
@@ -98,6 +130,10 @@ function Bubble({
   toggle: () => void;
 }) {
   const user = message.role === "user";
+  const content =
+    message.role === "assistant"
+      ? message.content.replace(/(?:^|\n)```requena-action\r?\n[\s\S]*?\n```\s*$/, "")
+      : message.content;
   const author = w.bots.find((b) => b.id === message.authorBotId);
   const timestamp = new Date(message.createdAtIso);
   const stamp = !previous || timestamp.getTime() - Date.parse(previous.createdAtIso) > 5 * 60 * 1000;
@@ -129,7 +165,13 @@ function Bubble({
           </small>
         )}
         {message.role === "system" && <small>System</small>}
-        {user ? message.content : <MentionText text={message.content} />}
+        {user ? message.content : <MentionText text={content || "Requested a tool action"} />}
+        {content !== message.content && (
+          <details className="action-source">
+            <summary>View requested action</summary>
+            <pre>{message.content.slice(content.length).trim()}</pre>
+          </details>
+        )}
         {user && (
           <button className="reaction" title="Local reaction" aria-pressed={reacted} onClick={toggle}>
             ❤️
@@ -315,6 +357,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
         )}
         <div className="transcript" role="log" aria-live="polite">
           {messages.map((message, i) => {
+            if (message.role === "tool") return <ToolResult key={message.id} message={message} />;
             if (message.role === "user") depth = 0;
             if (message.role === "handoff") {
               depth++;

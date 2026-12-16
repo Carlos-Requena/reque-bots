@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Plus, RefreshCw, X } from "lucide-react";
 import type { McpInvocationOutcome } from "@requena-bots/shared";
-import { canDecide, tokenPrompt } from "./daemonClient.js";
+import { canDecide, tokenPrompt, type Scheduler } from "./daemonClient.js";
 import { describe, type Workspace } from "./useWorkspace.js";
 import type { Controls } from "./previewControls.js";
 
@@ -34,6 +34,20 @@ export function args(data: FormData, name = "args"): Record<string, unknown> {
 
 export function stamp(iso?: string) {
   return iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Never";
+}
+
+export function SchedulerStatus({ scheduler }: { scheduler: Scheduler }) {
+  if (!scheduler) return <small>Scheduler status unavailable</small>;
+  return (
+    <div className="row wrap">
+      <span className={"badge " + (scheduler.enabled ? "good" : "")}>
+        Scheduler · {scheduler.enabled ? "Every " + scheduler.intervalMs / 1000 + " s" : "Off"}
+      </span>
+      <small>
+        {scheduler.totalTicks} ticks · Last {stamp(scheduler.lastTickAtIso ?? undefined)}
+      </small>
+    </div>
+  );
 }
 
 export function Tabs<T extends string>({

@@ -46,9 +46,13 @@ class ElementStub extends EventTarget {
   get text(): string {
     return this.textContent + this.children.map((child) => child.text).join("");
   }
-  showModal() {}
+  showModal() {
+    this.find((node) => node.tagName === "button")?.focus();
+  }
   close() {}
-  focus() {}
+  focus() {
+    Object.assign(document, { activeElement: this });
+  }
   scrollIntoView() {}
   querySelector() {
     return null;
@@ -262,6 +266,98 @@ it("closes a saved hook editor and retains the secret when the list reload fails
     expect(get("dialog").text).toContain("Action succeeded. Reload");
     expect(get("code").text).toBe(rotation.signingSecret);
     expect(get("button", "Reload")).toBeDefined();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("opens Settings with focus on the drawer and leaves Close in tab order", async () => {
+  const { root, click, get } = mount(new Map());
+  try {
+    await act(async () => root.render(<App />));
+    await click("Owner");
+    const drawer = get("dialog");
+    const close = drawer.find((node) => node.attributes.get("title") === "Close");
+    expect(close).toBeDefined();
+    expect(close?.attributes.has("tabindex")).toBe(false);
+    expect(document.activeElement).not.toBe(close);
+    expect(document.activeElement).toBe(drawer);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows tool results and one-time approval decisions inline during a chat", async () => {
+  const { session } = previewGroup();
+  const target = {
+    sessionId: session.id,
+    turnId: "turn",
+    serverId: "sandbox",
+    kind: "sandbox_exec",
+    toolName: "exec"
+  };
+  const approval = {
+    ...sampleConversation().approval,
+    sessionId: session.id,
+    turnId: "turn",
+    toolCallId: "pending",
+    actionKey: "sandbox.exec",
+    isGroupChat: true
+  };
+  const stream = [
+    {
+      type: "turn_started",
+      sessionId: session.id,
+      turnId: "turn",
+      botId: research.id,
+      activeTokens: 10,
+      userMessage: localMessage(session.id, "Check")
+    },
+    {
+      ...target,
+      type: "tool_result",
+      toolCallId: "done",
+      status: "completed",
+      message: { ...localMessage(session.id, "Sanitized output"), turnId: "turn", role: "tool" }
+    },
+    { ...target, type: "tool_approval_required", toolCallId: "pending", toolClass: "destructive", approval },
+    {
+      type: "turn_completed",
+      sessionId: session.id,
+      turnId: "turn",
+      activeTokens: 40,
+      providerInputTokens: 10,
+      providerOutputTokens: 5,
+      message: localMessage(session.id, "Please approve", research.id)
+    }
+  ];
+  const responses = new Map<string, unknown>([
+    ["sessions", { sessions: [session] }],
+    ["sessions/" + session.id, { session, messages: [], activeMessageIds: [] }],
+    ["approvals/" + approval.id + "/decide", { ...approval, status: "allow_once" }]
+  ]);
+  const { root, click, dispatch, get } = mount(responses, (path) => {
+    if (path === "sessions/" + session.id + "/messages")
+      return new Response(stream.map((event) => "data: " + JSON.stringify(event) + "\n\n").join(""), {
+        headers: { "Content-Type": "text/event-stream" }
+      });
+  });
+  try {
+    await act(async () => root.render(<App />));
+    await click(session.title);
+    await click("@Research Bot");
+    await dispatch(get("form"), "submit");
+    expect(get("article", "Sanitized output").text).toContain("completed");
+    expect(get("article", "Allow once").text).toContain("sandbox · exec");
+    const standing = get("article", "Allow once").find(
+      (element) => element.tagName === "button" && element.text === "Always allow"
+    );
+    expect(standing).toBeUndefined();
+    await click("Allow once");
+    expect(get("small", "Allowed once").text).toContain("retry in this chat");
+    expect(get("main").text).not.toContain("Needs your OK");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

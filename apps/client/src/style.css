@@ -667,6 +667,7 @@ time:first-child {
   border-color: var(--muted);
 }
 dialog {
+  outline: none;
   padding: 0;
   border: 1px solid var(--line);
   color: var(--ink);
@@ -824,16 +825,17 @@ label {
 }
 .avatar-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
 }
 .avatar-grid button {
+  padding: 0;
   background: var(--card);
   border: 1px solid var(--line);
   aspect-ratio: 1;
   width: 100%;
-  min-height: 42px;
-  border-radius: 15px;
+  min-height: 38px;
+  border-radius: 12px;
 }
 .avatar-grid .mark {
   width: 79%;
@@ -1596,5 +1598,68 @@ dialog:has(.tool-owner) {
 @container (max-width:355px) {
   .utilities .meter {
     display: none;
+  }
+}
+
+.sheet-head .icon:focus:not(:focus-visible) {
+  outline: none;
+}
+.model-picker {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+.model-picker label {
+  min-width: 0;
+}
+.model-picker .pill {
+  font-size: 13px;
+  padding-inline: 12px;
+}
+.model-picker small {
+  grid-column: 1 / -1;
+}
+.fallback span {
+  padding-inline: 20px;
+  text-align: center;
+}
+
+.action-source pre,
+.tool-result pre {
+  font: 13px/1.5 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12em;
+  overflow: auto;
+  margin: 10px 0 0;
+  color: var(--muted);
+}
+.controls .script {
+  font: 14px/1.6 ui-monospace, monospace;
+  min-height: 12em;
+  tab-size: 2;
+  background: var(--side);
+}
+.controls .digest {
+  display: block;
+  user-select: all;
+  border-radius: 10px;
+}
+.model-picker input[hidden] {
+  display: none;
+}
+
+.action-source summary {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 6px;
+}
+@media (max-width: 360px) {
+  .model-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .avatar-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 }

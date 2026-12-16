@@ -1,23 +1,27 @@
-# Literal Grok Bot 1.0 UI (Light & Dark), 9+1 Animated 2D Bots & 3D Ralsei-Bot
+# Grok Bot 1.0 avatars and 3D Studio
 
-## Sub-features
+## Choose a companion
 
-- Faithful Grok Bot 1.0 desktop and iPhone responsive layout with first-class Light, Dark, and System themes.
-- 10 live animated 2D avatars: Animated 2D Ralsei-Bot + 9 exact cloned Grok Bot shapes/animations from `2026-12-16 11-42-20.mp4`.
-- Default-open desktop 3D Companion dock (and 1-tap mobile 3D Bot sheet) rendering the user-approved procedural Three.js Ralsei-Bot (`apps/client/src/scene/model.ts` — fur-only ears, pink-free hands) with 6 animated moods, Light/Shadow fur, toggleable green wizard hat, and WebGL context-loss recovery.
+1. Open the desktop companion dock or tap **3D Bot** in chat on iPhone. **New Bot** has the same selectors. Use the sidebar or Settings to switch between Light, Dark and System.
+2. Select **Ralsei Classic 3D** for the approved procedural model. Under **Customize**, choose Light or Shadow fur, toggle the wizard hat and set six colors. The original `apps/client/src/scene/model.ts` remains untouched. Its SHA-256 is `d609edcdbce3881570a992db724b5987ab45d360095e7b10c0d6160ebcf9be25`.
+3. Choose a bundled GLB for Ralsei 3D, Megumin, Azusa, Mio or Mihari. These five models have fixed materials. Each bot remembers its built-in model and 2D avatar on this device.
+4. Use **Load local .glb…** for a temporary replacement up to 40 MB. Choose a binary glTF 2.0 file with embedded resources. Files stay on the device. Changing models or closing Studio releases the local preview. New bots keep their selected built-in model.
+5. Pick one of 14 animated 2D avatars. Ralsei, Megumin, Azusa, Mio and Mihari join the nine Grok Bot shapes. Every avatar reacts to idle, thinking, working, happy, waiting for approval and error.
 
-## How to get to it (user POV)
+Drag or use the arrow keys to rotate. Double-click or press Home to reset. Use **Customize → Model, context & activity → Preview mood** while idle. The stage respects reduced motion and rebuilds after WebGL context restoration.
 
-1. Launch `pnpm dev:client` (or Tauri macOS desktop shell).
-2. Toggle Light/Dark/System in the sidebar top bar.
-3. Rotate the 3D Ralsei-Bot in the right dock or click `3D Studio` / `+ New Bot` to customize fur, hat, 6 colors, mood, and animated 2D bot variant.
+## Verification
 
-## Driving it with requena-ctl
+Run `pnpm check`, `pnpm --filter @requena-bots/client build` and `pnpm check:tauri`. Check the protected source with `shasum -a 256 apps/client/src/scene/model.ts`. Verify the five packaged models and local file replacement in both themes. Open Settings with a pointer, then press Tab to check keyboard focus on Close.
 
-- Verify clean bundle & Rust Tauri v2 compile: `pnpm --filter @requena-bots/client build && pnpm check:tauri`.
-- Verify all 10 animated 2D avatars and WebGL/rig invariants: `pnpm test apps/client/src/Avatar.test.tsx apps/client/src/preview.test.ts apps/client/src/workspace.test.tsx`.
+Tauri builds package the daemon separately from the web client. macOS requires Node 22+ with built-in SQLite support. The desktop app stores a private `0600` bearer token in its app data directory, shares `~/.requena-bots/requena.sqlite` with the CLI daemon, adds standard macOS tool directories (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.orbstack/bin`) to the daemon `PATH`, and stops only the daemon it starts (with `stdin` EOF shutdown on parent crash). If port 4781 is occupied by another listener, the desktop app binds an ephemeral loopback port rather than sending its token to an unknown listener. Remembering a token stores it in plain text on this device. Native CSV export relies on `.on_download(|_, _| true)`.
 
-## Gotchas
+## Owner-requested backlog
 
-- `apps/client/src/scene/model.ts` is user-approved geometry; never alter ears or hands unless explicitly requested by the owner.
-- Native macOS Tauri CSV export relies on `WebviewWindowBuilder::from_config(...).on_download(|_, _| true)` in `apps/client/src-tauri/src/lib.rs`.
+Improve all five v1.0 GLBs in a `v1.1` macro-QA and surgical retouch pass (plus in-app 3D Studio close-up inspection/retouch tools):
+- **Ralsei (`ralsei.glb`)**: hallucinated tail removed and emerald robe back rebuilt for v1.0; clean remaining white bleed on pink horns in `v1.1`.
+- **Mihari (`mihari.glb`)**: fix pink head ribbon color consistency on the back and remove skin texture bleeding onto the center forehead hair strand.
+- **Mio (`mio.glb`)**: fix wide eye spacing and remove skin color mixed into the forehead bangs.
+- **Azusa (`azusa.glb`)**: refine odd/warped eyes.
+- **Megumin (`megumin.glb`)**: rebuild malformed legs and fingers.
+Keep **Ralsei Classic 3D** (`apps/client/src/scene/model.ts`) unchanged.

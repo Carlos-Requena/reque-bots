@@ -8,6 +8,7 @@ import {
 import { daemonOrigin, type Connection, type Daemon } from "./daemonClient.js";
 import { themes, type Theme } from "./preferences.js";
 import { describe, providers, type Workspace } from "./useWorkspace.js";
+import { SchedulerStatus } from "./Controls.js";
 import { tokenLabel } from "./preview.js";
 
 export interface SettingsProps {
@@ -90,6 +91,7 @@ export function Settings({ workspace: w, connection, remember, connect, theme, s
               : "Save and connect"}
         </button>
       </form>
+      {w.api && <SchedulerStatus scheduler={w.scheduler} />}
       <h3>Providers</h3>
       {w.providers.map((p) => (
         <div key={p.provider} className="item">

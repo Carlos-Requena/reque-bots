@@ -92,6 +92,10 @@ export function governed(json: JsonRequest, segment: (id: string) => string) {
       S.RoutineRecordSchema.parse(await json("routines", "POST", S.CreateRoutineRequestSchema.parse(input))),
     patchRoutine: async (id: string, input: S.PatchRoutineRequest) =>
       S.RoutineRecordSchema.parse(await json(routine(id), "PATCH", S.PatchRoutineRequestSchema.parse(input))),
+    compileRoutineCode: async (id: string, input: S.CompileRoutineCodeRequest) =>
+      S.RoutineCodeDraftSchema.parse(
+        await json(routine(id) + "/compile-code", "POST", S.CompileRoutineCodeRequestSchema.parse(input))
+      ),
     deleteRoutine: (id: string) => remove(routine(id)),
     addTrigger: async (id: string, input: S.CreateRoutineTriggerRequest) =>
       S.RoutineTriggerWithSecretSchema.parse(

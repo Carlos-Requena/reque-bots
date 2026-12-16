@@ -62,11 +62,11 @@ describe("workspace controls", () => {
     }
   }
 
-  it.each(["Proactive checks", "Routine: Daily", "Page: Ops"])(
+  it.each(["proactivity", "routine", "page"] as const)(
     "skips newer %s sessions in direct chat",
-    (title) => {
-      const chat = localSession("research", "Planning");
-      const automation = localSession("research", title);
+    (sessionKind) => {
+      const chat = localSession("research", "Routine: Planning");
+      const automation = { ...localSession("research", "Planning"), sessionKind };
       const sessions = [automation, previewGroup().session, localSession("copy", "Notes")];
       expect(latest(sessions, "research")).toBeUndefined();
       expect(latest([...sessions, chat], "research")).toBe(chat);
@@ -88,9 +88,9 @@ describe("workspace controls", () => {
     expect(markup.match(/class="speaker"/g)).toHaveLength(2);
     expect(markup).toContain("Research Bot → Copy Bot · Handoff 1");
     expect(markup).toContain("@Design Bot");
-    expect(render("approval")).toMatch(/disabled=""[^>]*>Always allow/);
+    expect(render("approval")).not.toContain(">Always allow</button>");
   });
-  it.each(["create", "customize"] as const)("offers all ten avatars in %s", (panel) => {
+  it.each(["create", "customize"] as const)("offers all fourteen avatars in %s", (panel) => {
     const markup = render(panel);
     for (const style of avatarStyles) expect(markup).toContain(`class="mark ${style}"`);
     expect(markup).toContain('aria-label="2D avatar"');

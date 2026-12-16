@@ -1,6 +1,9 @@
 import { useState } from "react";
 import {
   MAX_TRIGGERS_PER_ROUTINE,
+  MAX_CODE_SCRIPT_CHARS,
+  RoutineExecutionModeSchema,
+  RoutineCodeLanguageSchema,
   RoutineEventSourceSchema,
   SkillContentSchema,
   SkillScopeSchema,
@@ -13,6 +16,7 @@ import {
   Confirm,
   Editor,
   Resource,
+  SchedulerStatus,
   stamp,
   Tabs,
   text,
@@ -163,6 +167,88 @@ function Skills(props: ToolProps) {
   );
 }
 
+function ExecutionFields({ routine, run }: { routine: RoutineRecord | undefined; run: Actions["run"] }) {
+  const script = routine?.codeScript;
+  const [mode, setMode] = useState(routine?.executionMode ?? "llm");
+  const [language, setLanguage] = useState(script?.language ?? "node");
+  const [source, setSource] = useState(script?.source ?? "");
+  const [notes, setNotes] = useState("");
+  return (
+    <>
+      <label>
+        Execution mode
+        <select
+          name="executionMode"
+          value={mode}
+          onChange={(e) => setMode(RoutineExecutionModeSchema.parse(e.target.value))}
+        >
+          <option value="llm">LLM</option>
+          <option value="code">Code Mode</option>
+        </select>
+      </label>
+      {mode === "code" && (
+        <>
+          <label>
+            Language
+            <select
+              name="language"
+              value={language}
+              onChange={(e) => setLanguage(RoutineCodeLanguageSchema.parse(e.target.value))}
+            >
+              {RoutineCodeLanguageSchema.options.map((value) => (
+                <option key={value}>{value}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Script
+            <textarea
+              name="source"
+              className="script"
+              required
+              spellCheck={false}
+              autoCapitalize="off"
+              maxLength={MAX_CODE_SCRIPT_CHARS}
+              value={source}
+              onChange={(e) => setSource(e.target.value)}
+            />
+          </label>
+          <label className="switch">
+            Synthesize output with bot
+            <input name="synthesizeOutput" type="checkbox" defaultChecked={script?.synthesizeOutput} />
+          </label>
+          <button
+            type="button"
+            className="pill"
+            disabled={!routine}
+            onClick={() =>
+              routine &&
+              run(async (api) => {
+                const draft = await api.compileRoutineCode(routine.id, { language });
+                setLanguage(draft.language);
+                setSource(draft.source);
+                setNotes(draft.notes || "Draft ready. Review the script before saving.");
+              }, false)
+            }
+          >
+            Draft script with Code Bot
+          </button>
+          <small>
+            {routine
+              ? "Drafting uses saved instructions and replaces the editor text. Review before saving."
+              : "To use Code Bot, first save as a disabled LLM routine, then edit it in Code Mode."}
+          </small>
+          {notes && (
+            <p className="item" role="status">
+              {notes}
+            </p>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 function RoutineEditor({
   botId,
   skills,
@@ -180,7 +266,21 @@ function RoutineEditor({
       primary={!routine}
       submit={(data) =>
         run((api) => {
-          const fields = { name: text(data, "name"), instructions: text(data, "instructions") };
+          const executionMode = RoutineExecutionModeSchema.parse(data.get("executionMode"));
+          const fields = {
+            name: text(data, "name"),
+            instructions: text(data, "instructions"),
+            executionMode,
+            ...(executionMode === "code"
+              ? {
+                  codeScript: {
+                    language: RoutineCodeLanguageSchema.parse(data.get("language")),
+                    source: text(data, "source"),
+                    synthesizeOutput: data.has("synthesizeOutput")
+                  }
+                }
+              : {})
+          };
           const skillId = text(data, "skill");
           return routine
             ? api.patchRoutine(routine.id, { ...fields, skillId: skillId || null })
@@ -214,6 +314,7 @@ function RoutineEditor({
             ))}
         </select>
       </label>
+      <ExecutionFields routine={routine} run={run} />
       {!routine && (
         <label className="switch">
           Enabled
@@ -334,6 +435,7 @@ function Routines(props: ToolProps) {
         const { run, note, reveal } = actions;
         return (
           <>
+            {props.w.api && <SchedulerStatus scheduler={props.w.scheduler} />}
             <small>50/bot · 8 triggers · 200/hr per routine · 300/hr per account</small>
             <div className="row wrap">
               <RoutineEditor botId={bot.id} skills={skills} run={run} />
@@ -368,6 +470,18 @@ function Routines(props: ToolProps) {
                   />
                 </div>
                 <p>{r.instructions}</p>
+                <span className="badge">
+                  {r.executionMode === "code"
+                    ? "Code Mode · " +
+                      r.codeScript?.language +
+                      (r.codeScript?.synthesizeOutput ? " · Synthesis on" : "")
+                    : "LLM"}
+                </span>
+                {r.codeScript?.scriptHash && (
+                  <code className="badge digest" aria-label="Saved script SHA-256">
+                    {r.codeScript.scriptHash}
+                  </code>
+                )}
                 {r.skillId && (
                   <span className="badge">
                     Skill · {skills.find((s) => s.id === r.skillId)?.title ?? r.skillId}

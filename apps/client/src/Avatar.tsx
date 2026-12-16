@@ -6,6 +6,22 @@ import {
 } from "@requena-bots/shared";
 import type { AvatarStyle } from "./preferences.js";
 
+const portraits = {
+  megumin: ["#542c3c", "#e53c45", "M11 23Q32 8 53 23L55 43L50 40L49 51L14 51L9 39L6 42Z"],
+  azusa: [
+    "#29233f",
+    "#ef3451",
+    "M17 20C-4 9 10 42 1 54Q8 52 11 34L14 48H50L53 34Q56 52 63 54C54 42 68 9 47 20Z"
+  ],
+  mio: ["#202339", "#53baf5", "M10 28C9 -1 55 -1 54 28L59 56L53 52L53 59L13 59L10 53L5 56Z"],
+  mihari: [
+    "#87554e",
+    "#ff5985",
+    "M20 17C2 -3 8 34 1 46L7 43L9 50L15 34V46H49V34L55 50L57 43L63 46C56 34 62 -3 44 17Z"
+  ]
+} as const;
+type Portrait = keyof typeof portraits;
+
 const shapes = {
   "circle-pop": ["#93663a", "M32 5a27 27 0 1 1 0 54 27 27 0 1 1 0-54"],
   "squircle-hop": ["#e73e43", "M32 5C53 5 59 11 59 32S53 59 32 59 5 53 5 32 11 5 32 5Z"],
@@ -16,7 +32,7 @@ const shapes = {
   "bean-grin": ["#3b7ff4", "M9 16C9 1 55 1 55 16V48C55 63 9 63 9 48Z"],
   "oval-blink": ["#855af3", "M4 34C4 19 17 7 32 7S60 19 60 34C60 48 48 58 32 58S4 48 4 34Z"],
   "berry-pulse": ["#e84397", "M5 32C5 17 17 5 32 5S59 17 59 32 47 59 32 59 5 47 5 32Z"]
-} satisfies Record<Exclude<AvatarStyle, "ralsei">, [string, string]>;
+} satisfies Record<Exclude<AvatarStyle, "ralsei" | Portrait>, [string, string]>;
 
 function Eyes({ spacing = 8 }: { spacing?: number }) {
   return (
@@ -75,6 +91,81 @@ function Ralsei({ appearance: a }: { appearance: RalseiAppearanceConfig }) {
   );
 }
 
+function Chibi({ variant }: { variant: Portrait }) {
+  const [hair, ribbon, silhouette] = portraits[variant];
+  const wizard = variant === "megumin";
+  return (
+    <g className="portrait" color="#342033">
+      <path d={silhouette} fill={hair} />
+      <path d="M17 59Q19 47 32 47T47 59Q32 64 17 59" fill={wizard ? "#9e2439" : "#364468"} />
+      <path d="M32 54Q18 45 21 59L32 56Q46 64 43 50Z" fill={ribbon} />
+      <circle cx="32" cy="55" r="3" fill={wizard ? "#ffcd56" : ribbon} />
+      <path d="M11 30C9 0 55 0 53 30L50 46Q32 55 14 46Z" fill={hair} />
+      <ellipse cx="32" cy="34" rx="18.5" ry="17" fill="#ffe0cc" />
+      <path d="M16 40h4m24 0h4" stroke="#f59d9c" strokeWidth="3" strokeLinecap="round" />
+      <g transform="translate(0 11) scale(1 .76)">
+        <Eyes spacing={8.5} />
+      </g>
+      <path d="M29 44Q32 47 35 44" fill="none" stroke="#9e5153" strokeWidth="1.8" strokeLinecap="round" />
+      <path
+        d={
+          variant === "mio"
+            ? "M12 41Q6 10 32 10T52 41Q46 23 34 15L37 26L30 17L25 27L25 21Q17 34 12 41"
+            : "M13 44Q5 9 31 9Q58 9 51 45Q48 25 40 20L40 27L35 23L34 32Q26 26 25 20L22 28L21 23Q16 28 13 44"
+        }
+        fill={hair}
+      />
+      <path
+        d="M18 18Q22 14 25 14M29 13h1"
+        fill="none"
+        stroke="white"
+        opacity=".24"
+        strokeWidth="3"
+        strokeLinecap="round"
+      />
+      {wizard && (
+        <>
+          <path
+            d="M2 25L14 19L23 10L11 12L33 2Q40 0 51 19L62 25Q32 21 2 25"
+            fill="#472844"
+            stroke="#ffc452"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M15 19L20 13L26 18L32 12L38 18L44 13L50 19"
+            fill="#be3043"
+            stroke="#ffcb58"
+            strokeWidth="2.5"
+          />
+          <path d="M34 28H48V37L41 43L34 37Z" fill="#aa3041" stroke="#ffa940" strokeWidth="1.5" />
+          <path d="M41 30V39M37 33H45" stroke="#fff3cd" strokeWidth="2" />
+        </>
+      )}
+      {variant === "mihari" && (
+        <>
+          <path d="M6 17L15 12L12 24ZM58 17L49 12L52 24Z" fill={ribbon} />
+          <rect
+            x="32"
+            y="13"
+            width="12"
+            height="6"
+            rx="3"
+            transform="rotate(-16 38 16)"
+            stroke="#ffcc58"
+            strokeWidth="2.6"
+            fill="none"
+          />
+        </>
+      )}
+    </g>
+  );
+}
+
+function isPortrait(variant: AvatarStyle): variant is Portrait {
+  return Object.hasOwn(portraits, variant);
+}
+
 interface MarkProps {
   appearance: RalseiAppearanceConfig;
   variant?: AvatarStyle | undefined;
@@ -85,7 +176,7 @@ interface MarkProps {
 export function BotMark({ appearance, variant = "ralsei", botId, mood = "idle" }: MarkProps) {
   const preset =
     DEFAULT_SPECIALIST_FLEET.find((b) => b.id === botId)?.appearance ?? DEFAULT_RALSEI_APPEARANCE;
-  const shape = variant === "ralsei" ? null : shapes[variant];
+  const shape = variant === "ralsei" || isPortrait(variant) ? null : shapes[variant];
   const color = shape && appearance.robeColor === preset.robeColor ? shape[0] : appearance.robeColor;
   const light =
     parseInt(color.slice(1, 3), 16) * 0.299 +
@@ -95,7 +186,9 @@ export function BotMark({ appearance, variant = "ralsei", botId, mood = "idle" }
     <svg viewBox="0 0 64 64" aria-hidden="true" className={`mark ${variant}`} data-mood={mood}>
       <g className="temper">
         <g className="motion" style={{ animationName: variant }}>
-          {shape ? (
+          {isPortrait(variant) ? (
+            <Chibi variant={variant} />
+          ) : shape ? (
             <g color={light < 88 ? "white" : "#1f1c20"}>
               <path d={shape[1]} fill={color} />
               <Eyes />

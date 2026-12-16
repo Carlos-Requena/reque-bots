@@ -36,6 +36,10 @@ export function saveConnection(storage: Pick<Storage, "setItem">, connection: Co
 
 export const avatarStyles = [
   "ralsei",
+  "megumin",
+  "azusa",
+  "mio",
+  "mihari",
   "circle-pop",
   "squircle-hop",
   "teardrop-peek",
@@ -74,4 +78,48 @@ export function readAvatar(storage: Pick<Storage, "getItem">, id: string) {
 
 export function saveAvatar(storage: Pick<Storage, "setItem">, id: string, value: AvatarPreference) {
   storage.setItem("requena.avatar." + id, JSON.stringify(value));
+}
+
+export const models = {
+  "ralsei-classic": "Ralsei Classic 3D",
+  "ralsei-3d": "Ralsei 3D",
+  megumin: "Megumin",
+  azusa: "Azusa",
+  mio: "Mio",
+  mihari: "Mihari"
+} as const;
+
+export type Model = keyof typeof models;
+
+export function isModel(value: string): value is Model {
+  return Object.hasOwn(models, value);
+}
+
+export function readModel(storage: Pick<Storage, "getItem">, id: string): Model {
+  try {
+    const value = storage.getItem("requena.model." + id);
+    return value && isModel(value) ? value : "ralsei-classic";
+  } catch {
+    return "ralsei-classic";
+  }
+}
+
+export function saveModel(storage: Pick<Storage, "setItem">, id: string, model: Model) {
+  storage.setItem("requena.model." + id, model);
+}
+
+export async function validateGlb(file: File) {
+  if (!/\.glb$/i.test(file.name)) throw new Error("Choose a .glb file.");
+  if (file.size > 40 * 1024 * 1024) throw new Error("Choose a GLB up to 40 MB.");
+  const header = new DataView(await file.slice(0, 20).arrayBuffer());
+  if (
+    header.byteLength !== 20 ||
+    header.getUint32(0, true) !== 0x46546c67 ||
+    header.getUint32(4, true) !== 2 ||
+    header.getUint32(8, true) !== file.size ||
+    header.getUint32(16, true) !== 0x4e4f534a ||
+    header.getUint32(12, true) < 2 ||
+    header.getUint32(12, true) > file.size - 20
+  )
+    throw new Error("Invalid GLB. Choose a complete binary glTF 2.0 file.");
 }
