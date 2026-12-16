@@ -740,8 +740,9 @@ impl LocalDaemon {
             ready: Condvar::new(),
         });
         let Ok(app_data_dir) = app.path().app_data_dir() else {
-            *shared.state.lock().unwrap_or_else(|e| e.into_inner()) =
-                LaunchState::Failed("Could not resolve app data directory.".to_owned());
+            let message = "Could not resolve app data directory.".to_owned();
+            eprintln!("requena-bots: {message}");
+            *shared.state.lock().unwrap_or_else(|e| e.into_inner()) = LaunchState::Failed(message);
             return Self { shared };
         };
         let home = home_dir();
@@ -772,6 +773,7 @@ impl LocalDaemon {
                         }
                         Err(SpawnError::Cancelled) => {}
                         Err(SpawnError::Failed { message, .. }) => {
+                            eprintln!("requena-bots: {message}");
                             if !matches!(*guard, LaunchState::Stopped) {
                                 *guard = LaunchState::Failed(message);
                             }

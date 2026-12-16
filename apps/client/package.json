@@ -18,6 +18,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.187.0",
@@ -26,6 +27,8 @@
   },
   "scripts": {
     "dev": "tsc -b ../../packages/shared && vite",
-    "build": "tsc -b && vite build"
+    "build": "tsc -b && vite build",
+    "tauri": "tauri",
+    "build:mac": "tauri build"
   }
 }

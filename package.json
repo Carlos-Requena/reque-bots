@@ -17,7 +17,8 @@
     "verify:e2e": "node scripts/requena-ctl.mjs verify",
     "dev:client": "pnpm --filter @requena-bots/client dev",
     "dev:daemon": "tsc -b apps/daemon && node apps/daemon/dist/server.js",
-    "build:client": "pnpm --filter @requena-bots/client build"
+    "build:client": "pnpm --filter @requena-bots/client build",
+    "build:mac": "pnpm --filter @requena-bots/client build:mac"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
