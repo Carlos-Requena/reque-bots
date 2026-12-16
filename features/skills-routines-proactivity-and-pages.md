@@ -4,6 +4,8 @@
 - **Multi-bot handoffs**: `packages/control-plane/src/handoff.ts`, `packages/control-plane/src/durable.ts`
 - **Declarative Skills**: `packages/shared/src/skills.ts`, `packages/control-plane/src/skills.ts`
 - **Routines & Triggers**: `packages/shared/src/routines.ts`, `packages/control-plane/src/routines.ts`
+- **Code Mode**: `packages/control-plane/src/code-mode.ts`
+- **Scheduler**: `apps/daemon/src/scheduler.ts`
 - **Opt-In Proactivity Runner**: `packages/shared/src/proactivity.ts`, `packages/control-plane/src/proactivity.ts`
 - **Interactive Pages**: `packages/shared/src/pages.ts`, `packages/control-plane/src/pages.ts`
 - **Governed HTTP & Webhook routes**: `apps/daemon/src/automation-routes.ts`
@@ -12,9 +14,11 @@
 - **Group chats (2–6 bots)**: `@botId` / `@Bot Name` routing, visible `bot_handoff` SSE events, bounded chain depth (`MAX_HANDOFF_DEPTH = 4`), isolated private Level-2 `bot_memory` per bot, and `always_allow` blocked in group threads.
 - **Declarative Skills (6 required fields)**: `whenToApply`, `inputsAndAccess`, `stepsAndDecisionRules`, `validation`, `deliveryFormat`, `approvalActions`; server-computed SHA-256 `contentHash` integrated into MCP Gateway so editing or deleting a skill atomically revokes old standing grants and expires pending approvals.
 - **Routines & 6 Global Quotas**: max 50 routines/bot, max 8 triggers/routine, schedule `>= 5 min`, web `watch >= 15 min` (max 5 account-wide), last 20 runs retained per routine while rolling hourly quotas (`200/hr` per routine, `300/hr` account-wide) are counted in `routine_run_ledger` and return HTTP `429` `"Automation run rate limit exceeded"` (`retry: false`). Webhooks authenticate via per-trigger `whrt_...` secrets verified in constant time and return `200 OK` immediately.
+- **Code Mode**: `executionMode: "code"` runs a stored script (`node`, `python`, `sh`) in the bot's own sandbox zone with no model call, or one summary turn with `synthesizeOutput`. The control plane computes `scriptHash` and checks it before every run. A queued run whose routine changed mode or script fails without running. Same quotas as any run, and `POST /api/routines/:id/compile-code` only drafts.
+- **Scheduler**: `GET /api/health` reports `scheduler` only to a verified Bearer token, so never on a daemon without one. Ticks never overlap.
 - **NewCore Proactivity Guarantee**: off by default; disabled bots execute zero tool/MCP/provider calls across 48h ticks; opted-in bots are technically restricted to `readOnlyHint: true` tools only; explicit rejection persists in SQLite (`proactivity_rejected_at`) and generic `/api/bots` routes require governed Bearer auth to touch proactivity.
 - **Interactive Pages**: local-only declarative blocks (`markdown`, `metric`, `table`, `action_button`) rejecting HTML, images, scripts, control-char URL obfuscations, and remote URLs; surgical block-level comments/edits; page buttons can only run routines belonging to the page's own bot and never bypass MCP approvals.
 
 ## Verification
-- Unit/integration suites: `packages/shared/src/automation.test.ts`, `packages/control-plane/src/automation.test.ts`, `apps/daemon/src/automation-routes.test.ts`.
+- Unit/integration suites: `packages/shared/src/automation.test.ts`, `packages/control-plane/src/automation.test.ts`, `packages/control-plane/src/code-mode.test.ts`, `apps/daemon/src/scheduler.test.ts`, `apps/daemon/src/automation-routes.test.ts`.
 - End-to-end verification: `pnpm verify:e2e -- --json`.

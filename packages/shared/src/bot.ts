@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { RalseiAppearanceSchema } from "./ralsei.js";
+import { IsoTimestampSchema } from "./time.js";
 
 export const SubscriptionProviderSchema = z.enum(["codex", "claude", "antigravity"]);
 export type SubscriptionProvider = z.infer<typeof SubscriptionProviderSchema>;
@@ -23,11 +24,13 @@ export const ContextCompactionPolicySchema = z
 
 export type ContextCompactionPolicy = z.infer<typeof ContextCompactionPolicySchema>;
 
+/** `rejectedAtIso` is when the owner turned proactivity down. Only the control plane sets it. */
 export const ProactivityPolicySchema = z
   .object({
     enabled: z.boolean().default(false),
     allowedToolAccess: z.literal("read_only").default("read_only"),
-    logAllBackgroundCalls: z.literal(true).default(true)
+    logAllBackgroundCalls: z.literal(true).default(true),
+    rejectedAtIso: IsoTimestampSchema.optional()
   })
   .strict();
 

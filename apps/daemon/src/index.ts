@@ -7,8 +7,16 @@ export { DEFAULT_DAEMON_CONFIG, type DaemonConfig, type TlsCredentials } from ".
 export {
   DockerCliTransport,
   type DockerCliTransportOptions,
-  type DockerRunner
+  type DockerRunner,
+  type OrbStackStarter
 } from "./docker-transport.js";
+export {
+  SandboxEgressProxy,
+  type BlockedEgress,
+  type SandboxEgressProxyOptions,
+  type ZonePolicy
+} from "./sandbox-egress-proxy.js";
+export { DaemonScheduler, type DaemonSchedulerOptions } from "./scheduler.js";
 export {
   createDaemonServer,
   type DaemonAddress,

@@ -3,7 +3,7 @@ import { parseDaemonArguments } from "./config.js";
 import { createDaemonServer } from "./http-server.js";
 
 const options = parseDaemonArguments(process.argv.slice(2), process.env, homedir());
-const daemon = createDaemonServer(options);
+const daemon = createDaemonServer({ ...options, autoStartOrbStack: true });
 const { url } = await daemon.listen();
 console.log(
   `Requena_Bots daemon listening on ${url} (bind ${options.config.bindHost}, db ${options.databasePath})`

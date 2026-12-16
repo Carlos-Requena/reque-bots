@@ -129,11 +129,8 @@ export class ZoneContainerDriver implements SandboxDriver {
         await this.stopContainer(zone);
       }
       zone.spec = spec;
-      if (zone.state.status === "running" && (await this.isAlive(zone))) {
-        this.touch(zone);
-      } else {
-        await this.startContainer(zone);
-      }
+      const wasRunning = zone.state.status === "running" && (await this.isAlive(zone));
+      await this.startContainer(zone, wasRunning);
       return zone.state;
     });
   }
@@ -277,13 +274,17 @@ export class ZoneContainerDriver implements SandboxDriver {
     return run;
   }
 
-  private async startContainer(zone: ZoneEntry): Promise<void> {
+  private async startContainer(zone: ZoneEntry, wasRunning = false): Promise<void> {
     const { containerId } = await this.withDeadline(
       this.transport.ensureContainer(zone.spec, {
         containerName: containerNameForZone(zone.spec.zoneId)
       })
     );
     this.assertExclusive(zone, containerId);
+    if (wasRunning && zone.state.containerId === containerId) {
+      this.touch(zone);
+      return;
+    }
     zone.state = { ...zone.state, containerId };
     const locks = await this.withDeadline(this.transport.clearZoneLocks(containerId));
     zone.generation += 1;

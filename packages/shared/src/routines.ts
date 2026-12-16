@@ -10,6 +10,7 @@ export const MAX_WATCH_TRIGGERS_ACCOUNT = 5;
 export const MIN_SCHEDULE_INTERVAL_MINUTES = 5;
 export const MIN_WATCH_INTERVAL_MINUTES = 15;
 export const MAX_TRIGGER_INTERVAL_MINUTES = 43_200;
+export const MAX_CODE_SCRIPT_CHARS = 32_768;
 export const AUTOMATION_RATE_LIMIT_MESSAGE = "Automation run rate limit exceeded";
 
 const RoutineNameSchema = z.string().trim().min(1).max(120);
@@ -106,20 +107,89 @@ export const RoutineTriggerWithSecretSchema = z
   .strict();
 export type RoutineTriggerWithSecret = z.infer<typeof RoutineTriggerWithSecretSchema>;
 
-export const RoutineRecordSchema = z
+/** `code` runs a fixed script in the sandbox zone of the bot, and `llm` runs a bot turn. */
+export const RoutineExecutionModeSchema = z.enum(["llm", "code"]);
+export type RoutineExecutionMode = z.infer<typeof RoutineExecutionModeSchema>;
+
+export const RoutineCodeLanguageSchema = z.enum(["node", "python", "sh"]);
+export type RoutineCodeLanguage = z.infer<typeof RoutineCodeLanguageSchema>;
+
+export const RoutineScriptHashSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+
+const CodeScriptSourceSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_CODE_SCRIPT_CHARS)
+  .refine((value) => !value.includes("\0"), { message: "No NUL bytes." });
+
+/**
+ * The script of a routine. `scriptHash` is the digest of the canonical `{ language, source }`, and
+ * the control plane computes it. With `synthesizeOutput`, one bot turn summarizes a successful run.
+ */
+export const RoutineCodeScriptSchema = z
+  .object({
+    language: RoutineCodeLanguageSchema,
+    source: CodeScriptSourceSchema,
+    scriptHash: RoutineScriptHashSchema,
+    synthesizeOutput: z.boolean()
+  })
+  .strict();
+export type RoutineCodeScript = z.infer<typeof RoutineCodeScriptSchema>;
+
+/** A `scriptHash` from a client is only a claim, which must match the digest of its source. */
+export const RoutineCodeScriptInputSchema = RoutineCodeScriptSchema.extend({
+  scriptHash: RoutineScriptHashSchema.optional(),
+  synthesizeOutput: z.boolean().default(false)
+}).strict();
+export type RoutineCodeScriptInput = z.input<typeof RoutineCodeScriptInputSchema>;
+
+function checkExecutionMode(
+  routine: {
+    readonly executionMode: RoutineExecutionMode;
+    readonly codeScript?: RoutineCodeScriptInput | undefined;
+  },
+  context: z.RefinementCtx
+): void {
+  if (routine.executionMode === "code" && routine.codeScript === undefined) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["codeScript"],
+      message: "A 'code' routine needs a codeScript."
+    });
+  }
+}
+
+/** An `llm` routine may hold a `codeScript` as a draft, which does not run. */
+export const StoredRoutineRecordSchema = z
   .object({
     id: IdSchema,
     botId: IdSchema,
     name: RoutineNameSchema,
     instructions: RoutineInstructionsSchema,
     skillId: IdSchema.optional(),
+    executionMode: RoutineExecutionModeSchema.default("llm"),
+    codeScript: RoutineCodeScriptSchema.optional(),
     enabled: z.boolean(),
     triggers: z.array(RoutineTriggerRecordSchema),
     createdAtIso: IsoTimestampSchema,
     updatedAtIso: IsoTimestampSchema
   })
-  .strict();
-export type RoutineRecord = z.infer<typeof RoutineRecordSchema>;
+  .strict()
+  .superRefine(checkExecutionMode);
+
+/** A routine as the control plane returns it, with its execution mode and script digest. */
+export type StoredRoutineRecord = z.output<typeof StoredRoutineRecordSchema>;
+
+/** The control plane always sends `executionMode`. A record built elsewhere may leave it out. */
+export type RoutineRecord = Omit<StoredRoutineRecord, "executionMode" | "codeScript"> & {
+  executionMode?: RoutineExecutionMode | undefined;
+  codeScript?: RoutineCodeScriptInput | undefined;
+};
+
+/** `StoredRoutineRecordSchema`, typed for clients that know neither execution modes nor scripts. */
+export const RoutineRecordSchema: z.ZodType<RoutineRecord, z.ZodTypeDef, unknown> =
+  StoredRoutineRecordSchema;
 
 export const CreateRoutineRequestSchema = z
   .object({
@@ -127,17 +197,25 @@ export const CreateRoutineRequestSchema = z
     name: RoutineNameSchema,
     instructions: RoutineInstructionsSchema,
     skillId: IdSchema.optional(),
+    executionMode: RoutineExecutionModeSchema.default("llm"),
+    codeScript: RoutineCodeScriptInputSchema.optional(),
     enabled: z.boolean().default(true)
   })
-  .strict();
+  .strict()
+  .superRefine(checkExecutionMode);
 export type CreateRoutineRequest = z.input<typeof CreateRoutineRequestSchema>;
 
-/** `skillId: null` detaches the skill. The bot of a routine is fixed. */
+/**
+ * `skillId: null` detaches the skill, and `codeScript: null` deletes the script, which a `code`
+ * routine cannot do without. The bot of a routine is fixed.
+ */
 export const PatchRoutineRequestSchema = z
   .object({
     name: RoutineNameSchema,
     instructions: RoutineInstructionsSchema,
     skillId: IdSchema.nullable(),
+    executionMode: RoutineExecutionModeSchema,
+    codeScript: RoutineCodeScriptInputSchema.nullable(),
     enabled: z.boolean()
   })
   .partial()
@@ -145,7 +223,23 @@ export const PatchRoutineRequestSchema = z
   .refine((patch) => Object.values(patch).some((value) => value !== undefined), {
     message: "A routine patch must change at least one field."
   });
-export type PatchRoutineRequest = z.infer<typeof PatchRoutineRequestSchema>;
+export type PatchRoutineRequest = z.input<typeof PatchRoutineRequestSchema>;
+
+export const CompileRoutineCodeRequestSchema = z
+  .object({ language: RoutineCodeLanguageSchema.default("node") })
+  .strict();
+export type CompileRoutineCodeRequest = z.input<typeof CompileRoutineCodeRequestSchema>;
+
+/** A script that a bot drafted. Nothing runs or stores it until the owner saves it in a routine. */
+export const RoutineCodeDraftSchema = z
+  .object({
+    language: RoutineCodeLanguageSchema,
+    source: CodeScriptSourceSchema,
+    scriptHash: RoutineScriptHashSchema,
+    notes: z.string()
+  })
+  .strict();
+export type RoutineCodeDraft = z.infer<typeof RoutineCodeDraftSchema>;
 
 export const RoutineRunOriginSchema = z.enum(["test", "schedule", "webhook", "watch", "page"]);
 export type RoutineRunOrigin = z.infer<typeof RoutineRunOriginSchema>;

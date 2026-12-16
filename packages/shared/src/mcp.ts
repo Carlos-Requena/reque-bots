@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { IdSchema, IsoTimestampSchema, PendingApprovalRecordSchema, UserSchema } from "./api.js";
-import { McpDestinationSchema } from "./governance.js";
+import { McpDestinationSchema, McpToolClassSchema, type McpToolClass } from "./governance.js";
 
 export const McpServerIdSchema = z
   .string()
@@ -20,9 +20,6 @@ const TraceparentSchema = z
 
 export const McpNetworkPolicySchema = z.enum(["allow_all", "allowlist", "deny_all"]);
 export type McpNetworkPolicy = z.infer<typeof McpNetworkPolicySchema>;
-
-export const McpToolClassSchema = z.enum(["read", "write", "destructive"]);
-export type McpToolClass = z.infer<typeof McpToolClassSchema>;
 
 /** As in the MCP specification, a tool that is not read-only counts as destructive unless stated. */
 export const McpToolDescriptorSchema = z

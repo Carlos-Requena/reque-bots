@@ -1,6 +1,7 @@
 import { parseInput, type DurableControlPlane } from "@requena-bots/control-plane";
 import {
   CommentOnPageBlockRequestSchema,
+  CompileRoutineCodeRequestSchema,
   CreatePageRequestSchema,
   CreateRoutineRequestSchema,
   CreateRoutineTriggerRequestSchema,
@@ -120,6 +121,14 @@ export function createRoutineRoutes(controlPlane: DurableControlPlane): readonly
     ),
     route("POST", "/api/routines/:id/test", async (context) =>
       json(await controlPlane.testRoutine(param(context, "id")))
+    ),
+    route("POST", "/api/routines/:id/compile-code", async (context) =>
+      json(
+        await controlPlane.compileRoutineCode(
+          param(context, "id"),
+          parseInput(CompileRoutineCodeRequestSchema, await context.readOptionalBody())
+        )
+      )
     ),
     route("POST", "/api/webhooks/:routineId", (context) =>
       json(controlPlane.triggerRoutineWebhook(param(context, "routineId"), context.presentedBearer))

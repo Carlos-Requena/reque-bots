@@ -4,7 +4,12 @@ import {
   CreateRoutineTriggerRequestSchema,
   CreateSessionRequestSchema,
   CreateSkillRequestSchema,
+  ChatStreamEventSchema,
+  CreateRoutineRequestSchema,
   DaemonSseEventSchema,
+  DaemonStreamEventSchema,
+  MAX_CODE_SCRIPT_CHARS,
+  RoutineRecordSchema,
   InvokeMcpToolRequestSchema,
   isInertPageText,
   PatchSkillRequestSchema
@@ -158,5 +163,69 @@ describe("automation contracts", () => {
     expect(accepts({ skillId: "skill" })).toBe(true);
     expect(accepts({ skillContent: "x" })).toBe(true);
     expect(accepts({ skillId: "skill", skillContent: "x" })).toBe(false);
+  });
+
+  it("ties code mode to a script, whose digest clients may leave out", () => {
+    const base = { botId: "ops", name: "Digest", instructions: "Count." };
+    const codeScript = { language: "node", source: "  console.log(1)  " };
+    expect(CreateRoutineRequestSchema.parse(base)).toMatchObject({ executionMode: "llm" });
+    expect(
+      CreateRoutineRequestSchema.parse({ ...base, executionMode: "code", codeScript })
+    ).toMatchObject({ codeScript: { source: "console.log(1)", synthesizeOutput: false } });
+    expect(CreateRoutineRequestSchema.safeParse({ ...base, executionMode: "code" }).success).toBe(
+      false
+    );
+    for (const invalid of [
+      { ...codeScript, language: "ruby" },
+      { ...codeScript, source: "  " },
+      { ...codeScript, source: "x".repeat(MAX_CODE_SCRIPT_CHARS + 1) },
+      { ...codeScript, source: "a\0b" },
+      { ...codeScript, scriptHash: "md5:1" },
+      { ...codeScript, env: {} }
+    ]) {
+      expect(
+        CreateRoutineRequestSchema.safeParse({ ...base, codeScript: invalid }).success
+      ).toBe(false);
+    }
+    const record = {
+      ...base,
+      id: "r",
+      enabled: true,
+      triggers: [],
+      createdAtIso: "2026-12-16T12:00:00Z",
+      updatedAtIso: "2026-12-16T12:00:00Z"
+    };
+    expect(RoutineRecordSchema.parse(record).executionMode).toBe("llm");
+    expect(RoutineRecordSchema.safeParse({ ...record, executionMode: "code" }).success).toBe(false);
+    expect(RoutineRecordSchema.safeParse({ ...record, codeScript }).success).toBe(false);
+  });
+
+  it("accepts tool events in every stream schema", () => {
+    const at = "2026-12-16T12:00:00.000Z";
+    const target = {
+      sessionId: "s",
+      turnId: "t",
+      toolCallId: "c",
+      kind: "mcp",
+      serverId: "linear",
+      toolName: "list"
+    };
+    const message = {
+      id: "m",
+      sessionId: "s",
+      turnId: "t",
+      role: "tool",
+      content: "x",
+      estimatedTokens: 1,
+      createdAtIso: at
+    };
+    const result = { ...target, type: "tool_result", status: "blocked", message };
+    for (const schema of [ChatStreamEventSchema, DaemonStreamEventSchema, DaemonSseEventSchema]) {
+      expect(schema.parse(result)).toEqual(result);
+      expect(schema.safeParse({ ...result, arguments: {} }).success).toBe(false);
+      expect(
+        schema.safeParse({ ...target, type: "tool_approval_required", toolClass: "write" }).success
+      ).toBe(false);
+    }
   });
 });

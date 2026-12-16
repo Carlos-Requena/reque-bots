@@ -42,6 +42,7 @@ const SECRET_PATTERNS: readonly (readonly [RegExp, string])[] = [
 const SECRET_KEY_PART_RE =
   /token|secret|passw(?:or)?d|passphrase|passcode|pincode|credential|cookie|authorization|bearer|(?:api|access|private|signing|encryption)key/;
 const SECRET_KEY_WORD_RE = /^(?:key|pin|auth|oauth|otp|pwd|jwt|pat)s?\d*$/;
+const SAVED_TOKENS_KEY = "tokensSaved";
 const TOKEN_COUNT_KEY_RE = /(?:^|[._])(?:input|output|cached|reasoning|active|total|max)_tokens$/;
 
 export function redactSecrets(text: string): string {
@@ -69,16 +70,18 @@ export function isSecretKey(key: string): boolean {
 }
 
 /**
- * Redacts every value under a secret-looking key, whatever its type. The only exception is a
- * numeric model usage count such as `gen_ai.usage.input_tokens`.
+ * Redacts every value under a secret-looking key, whatever its type. The only exceptions are a
+ * numeric model usage count, such as `gen_ai.usage.input_tokens`, and the flag `tokensSaved`.
  */
 export function sanitizeMetadata(
   metadata: ActionRecordingEvent["metadata"]
 ): ActionRecordingEvent["metadata"] {
   return Object.fromEntries(
     Object.entries(metadata).map(([key, value]) => {
-      const isUsageCount = typeof value === "number" && TOKEN_COUNT_KEY_RE.test(key);
-      if (isSecretKey(key) && !isUsageCount) {
+      const isUsage =
+        (typeof value === "number" && TOKEN_COUNT_KEY_RE.test(key)) ||
+        (typeof value === "boolean" && key === SAVED_TOKENS_KEY);
+      if (isSecretKey(key) && !isUsage) {
         return [key, REDACTED];
       }
       return [key, typeof value === "string" ? sanitizeShellExcerpt(value) : value];

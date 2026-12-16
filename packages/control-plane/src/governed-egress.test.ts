@@ -10,7 +10,7 @@ import { DEFAULT_SANDBOX_ZONES, DEFAULT_SPECIALIST_FLEET } from "@requena-bots/s
 import type {
   CreateInferenceHookRequest,
   CreateMcpServerRequest,
-  DaemonStreamEvent,
+  ChatStreamEvent,
   InferenceHookWithSecret,
   InvokeMcpToolRequest,
   PendingApprovalRecord,
@@ -1450,8 +1450,8 @@ describe("inference hooks", () => {
     });
   }
 
-  async function turn(): Promise<readonly DaemonStreamEvent[]> {
-    const events: DaemonStreamEvent[] = [];
+  async function turn(): Promise<readonly ChatStreamEvent[]> {
+    const events: ChatStreamEvent[] = [];
     for await (const event of controlPlane.sendMessage(sessionId, { content: "Hello" })) {
       events.push(event);
     }
@@ -1664,7 +1664,7 @@ describe("inference hooks", () => {
     );
     const second = open();
     const send = async (plane: DurableControlPlane, id: string): Promise<string | undefined> => {
-      let last: DaemonStreamEvent | undefined;
+      let last: ChatStreamEvent | undefined;
       for await (const event of plane.sendMessage(id, { content: "Hello" })) {
         last = event;
       }
@@ -1886,7 +1886,7 @@ describe("schema migration", () => {
     });
   }
 
-  it.each([3, 4, 5])("upgrades a real v%i database to v6", async (version) => {
+  it.each([3, 4, 5, 6])("upgrades a real v%i database to v7", async (version) => {
     createLegacyDatabase(
       version,
       version < 5
@@ -1942,7 +1942,7 @@ describe("schema migration", () => {
     await upgraded.close();
     expect(
       rawDatabase((database) => database.prepare("PRAGMA user_version").get())
-    ).toEqual({ user_version: 6 });
+    ).toEqual({ user_version: 7 });
     rawDatabase((database) => database.exec("PRAGMA user_version = 3"));
     const replayed = open();
     expect(replayed.listMcpServers()).toHaveLength(1);

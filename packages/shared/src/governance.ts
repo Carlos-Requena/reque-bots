@@ -1,6 +1,9 @@
 import { z } from "zod";
 import type { ConversationId, DecisionId, ToolCallId, TurnId } from "./ids.js";
 
+export const McpToolClassSchema = z.enum(["read", "write", "destructive"]);
+export type McpToolClass = z.infer<typeof McpToolClassSchema>;
+
 export const MAX_RULES_PER_KIND = 20;
 export const MAX_RULE_PATTERN_CHARS = 1000;
 
@@ -88,6 +91,38 @@ export type PolicyEvaluationResult =
   | { readonly verdict: "ask"; readonly reason: string }
   | { readonly verdict: "deny"; readonly reason: string };
 
+const PER_ACTION_APPROVALS: readonly {
+  readonly covers: RegExp;
+  readonly isTargetedBy: RegExp;
+  readonly reason: string;
+}[] = [
+  {
+    covers: /^sandbox\./,
+    isTargetedBy: /^sandbox[.*]/,
+    reason: "Sandbox commands require explicit per-action approval (allow_once only)."
+  },
+  {
+    covers: /^page\.update_action$/,
+    isTargetedBy: /^page\.update_action\*?$/,
+    reason: "Page buttons require explicit per-action approval (allow_once only)."
+  }
+];
+
+/**
+ * Why an action needs the owner every single time, or undefined if a standing grant may cover it.
+ * No rule ever allows such an action, not even `*`, and nobody can choose `always_allow` for it.
+ */
+export function describePerActionApproval(actionKey: string): string | undefined {
+  const key = actionKey.trim().toLowerCase();
+  return PER_ACTION_APPROVALS.find(({ covers }) => covers.test(key))?.reason;
+}
+
+/** Why an allow rule for `actionPattern` is refused: it targets actions that no rule can allow. */
+export function describeRefusedAllowPattern(actionPattern: string): string | undefined {
+  const pattern = actionPattern.trim().toLowerCase();
+  return PER_ACTION_APPROVALS.find(({ isTargetedBy }) => isTargetedBy.test(pattern))?.reason;
+}
+
 function matchesActionPattern(pattern: string, actionKey: string): boolean {
   const normalizedPattern = pattern.trim().toLowerCase();
   const normalizedAction = actionKey.trim().toLowerCase();
@@ -138,7 +173,8 @@ function matchesRule(rule: ApprovalRule, action: ToolActionDescriptor): boolean 
 /**
  * Evaluates deterministic governance rules before executing a tool call.
  * Enforces opt-in read-only proactivity limits and Grok Bot's Ask-First precedence. A standing
- * allow rule applies only if its skill hash and destination bindings equal those of the action.
+ * allow rule applies only if its skill hash and destination bindings equal those of the action, and
+ * never to a sandbox command or a page button.
  */
 export function evaluateApprovalRules(
   rules: readonly ApprovalRule[],
@@ -177,6 +213,11 @@ export function evaluateApprovalRules(
       verdict: "ask",
       reason: `Matched ask_first rule (${askFirstMatch.id}); ask_first always overrides allow.`
     };
+  }
+
+  const perActionReason = describePerActionApproval(normalizedAction);
+  if (perActionReason !== undefined) {
+    return { verdict: "ask", reason: perActionReason };
   }
 
   const allowMatch = parsedRules.find(

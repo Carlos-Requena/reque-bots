@@ -1,0 +1,858 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { ProviderRegistry } from "@requena-bots/providers";
+import {
+  ChatStreamEventSchema,
+  type BotAction,
+  type ChatStreamEvent,
+  type CreateMcpServerRequest,
+  type CreatePageRequest,
+  type PendingApprovalRecord,
+  type ProviderStreamChunk,
+  type ProviderTurnRequest,
+  type SandboxExecCommandInput,
+  type SendMessageRequest,
+  type SubscriptionProvider,
+  type ToolApprovalRequiredEvent,
+  type ToolResultEvent
+} from "@requena-bots/shared";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseBotAction } from "./chat-bridge.js";
+import { DurableControlPlane, SqliteStore, type McpTransportRequest } from "./index.js";
+
+const LINEAR: CreateMcpServerRequest = {
+  id: "linear",
+  name: "Linear",
+  transport: "streamable_http",
+  endpointUrl: "https://mcp.linear.app/mcp",
+  networkPolicy: "allowlist",
+  allowedHosts: ["mcp.linear.app"],
+  tools: [
+    { name: "list_issues", description: "Lists issues", readOnlyHint: true },
+    { name: "create_issue", destructiveHint: false }
+  ]
+};
+const READ = { kind: "mcp", serverId: "linear", toolName: "list_issues", arguments: { limit: 2 } };
+const WRITE = { kind: "mcp", serverId: "linear", toolName: "create_issue", arguments: { a: 1, b: 2 } };
+const COMMAND = { kind: "sandbox_exec", argv: ["ls", "-la"] };
+
+let directory = "";
+let clock: Date;
+let opened: DurableControlPlane[] = [];
+let turns: ProviderTurnRequest[] = [];
+let toolCalls: McpTransportRequest[] = [];
+let commands: { readonly botId: string; readonly zoneId: string; readonly command: SandboxExecCommandInput }[] = [];
+let replies: string[] = [];
+let toolResult: () => Readonly<Record<string, unknown>>;
+let runCommand: () => { readonly exitCode: number; readonly stdout: string };
+let hookAnswer: (body: Readonly<Record<string, unknown>>) => object;
+
+function ask(action: object, text = "On it."): string {
+  return `${text}\n\n\`\`\`requena-action\n${JSON.stringify(action)}\n\`\`\``;
+}
+
+function open(options: { readonly withSandbox?: boolean } = {}): DurableControlPlane {
+  const providers = new ProviderRegistry();
+  const names: readonly SubscriptionProvider[] = ["codex", "claude", "antigravity"];
+  for (const provider of names) {
+    providers.register({
+      provider,
+      async checkHealth() {
+        return { provider, available: true, binaryOrSdk: "fake", detail: "fake" };
+      },
+      async *runTurn(request): AsyncGenerator<ProviderStreamChunk> {
+        turns.push(request);
+        yield { type: "text_delta", text: replies.shift() ?? "Done." };
+        yield { type: "completed", estimatedInputTokens: 10, estimatedOutputTokens: 1 };
+      }
+    });
+  }
+  const controlPlane = new DurableControlPlane({
+    databasePath: join(directory, "state.sqlite"),
+    providers,
+    now: () => clock,
+    egressResolver: async () => ["93.184.216.34"],
+    egressTransport: async ({ body }) =>
+      Response.json(hookAnswer(JSON.parse(body ?? "{}") as Record<string, unknown>)),
+    mcpTransport: {
+      async callTool(request) {
+        toolCalls.push(request);
+        return toolResult();
+      }
+    },
+    ...(options.withSandbox === false
+      ? {}
+      : {
+          sandboxExecutor: async (botId, zoneId, command) => {
+            commands.push({ botId, zoneId, command });
+            return { stderr: "", isTruncated: false, ...runCommand() };
+          }
+        })
+  });
+  controlPlane.loadSandboxZones();
+  opened.push(controlPlane);
+  return controlPlane;
+}
+
+async function send(
+  controlPlane: DurableControlPlane,
+  sessionId: string,
+  request: Partial<SendMessageRequest> = {}
+): Promise<readonly ChatStreamEvent[]> {
+  const events: ChatStreamEvent[] = [];
+  const message = { content: "Go", acceptToolEvents: true, ...request };
+  for await (const event of controlPlane.sendMessage(sessionId, message)) {
+    events.push(ChatStreamEventSchema.parse(event));
+  }
+  return events;
+}
+
+const types = (events: readonly ChatStreamEvent[]) => events.map(({ type }) => type);
+const results = (events: readonly ChatStreamEvent[]): readonly ToolResultEvent[] =>
+  events.filter((event) => event.type === "tool_result");
+const pending = (events: readonly ChatStreamEvent[]): ToolApprovalRequiredEvent => {
+  const event = events.find((candidate) => candidate.type === "tool_approval_required");
+  if (event === undefined) {
+    throw new Error(`No approval in ${types(events).join(", ")}`);
+  }
+  return event;
+};
+const roles = (controlPlane: DurableControlPlane, id: string) =>
+  controlPlane.getSession(id).messages.map(({ role }) => role);
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "requena-bridge-"));
+  clock = new Date("2026-12-16T12:00:00.000Z");
+  opened = [];
+  turns = [];
+  toolCalls = [];
+  commands = [];
+  replies = [];
+  toolResult = () => ({ content: [{ type: "text", text: "ENG-1 Login bug" }] });
+  runCommand = () => ({ exitCode: 0, stdout: "file.txt" });
+  hookAnswer = () => ({ decision: "allow" });
+});
+
+afterEach(async () => {
+  await Promise.allSettled(opened.map((controlPlane) => controlPlane.close()));
+  rmSync(directory, { recursive: true });
+});
+
+describe("parseBotAction", () => {
+  it("takes the first valid top-level block and nothing else", () => {
+    expect(parseBotAction("No block.")).toEqual({ kind: "none" });
+    expect(parseBotAction('{"kind":"sandbox_exec","argv":["id"]}')).toEqual({ kind: "none" });
+    expect(parseBotAction(`\`\`\`\`md\n${ask(COMMAND)}\n\`\`\`\``)).toEqual({ kind: "none" });
+    expect(parseBotAction("```json\n{}\n```")).toEqual({ kind: "none" });
+    for (const broken of [
+      { kind: "shell", argv: ["id"] },
+      { ...COMMAND, env: { A: "b" } },
+      { ...COMMAND, zoneId: "zone-code" },
+      { ...COMMAND, argv: [] },
+      { ...WRITE, originatingUser: "owner" }
+    ]) {
+      expect(parseBotAction(ask(broken)), JSON.stringify(broken)).toEqual({ kind: "invalid" });
+    }
+    expect(parseBotAction(`${ask({ kind: "x" })}\n${ask(READ)}\n${ask(WRITE)}`)).toEqual({
+      kind: "action",
+      action: READ as BotAction
+    });
+  });
+});
+
+describe("MCP actions in a chat", () => {
+  it("runs a read tool and answers again with its scrubbed result in view", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    toolResult = () => ({
+      content: [{ type: "text", text: "ENG-1 Login bug, api_key=hunter2hunter2" }]
+    });
+    replies = [ask(READ), "One open issue: ENG-1."];
+    const events = await send(controlPlane, id, { user: "ana" });
+    expect(types(events)).toEqual([
+      "turn_started",
+      "text_delta",
+      "tool_result",
+      "text_delta",
+      "turn_completed"
+    ]);
+    const [started, , result, , completed] = events;
+    expect(result).toMatchObject({
+      sessionId: id,
+      turnId: started?.turnId,
+      kind: "mcp",
+      serverId: "linear",
+      toolName: "list_issues",
+      toolClass: "read",
+      status: "completed",
+      message: { role: "tool", content: expect.stringContaining("ENG-1 Login bug") }
+    });
+    expect(completed).toMatchObject({
+      message: { role: "assistant", content: "One open issue: ENG-1." },
+      providerInputTokens: 20,
+      providerOutputTokens: 2
+    });
+    expect(toolCalls).toMatchObject([{ toolName: "list_issues", arguments: { limit: 2 } }]);
+    expect(roles(controlPlane, id)).toEqual(["user", "assistant", "tool", "assistant"]);
+    expect(turns).toHaveLength(2);
+    expect(turns[1]?.prompt).toContain('<message from="tool">');
+    expect(turns[1]?.prompt).toContain("ENG-1 Login bug");
+    const visible = JSON.stringify([events, controlPlane.getSession(id), turns.map((t) => t.prompt)]);
+    expect(visible).not.toContain("hunter2");
+  });
+
+  it("pauses a write for the owner, then runs the same action once it is allowed", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    replies = [ask(WRITE)];
+    const asked = await send(controlPlane, id);
+    expect(types(asked)).toEqual([
+      "turn_started",
+      "text_delta",
+      "approval_required",
+      "tool_approval_required",
+      "turn_completed"
+    ]);
+    const { approval, ...event } = pending(asked);
+    expect(event).toMatchObject({ serverId: "linear", toolName: "create_issue", toolClass: "write" });
+    expect(approval).toMatchObject({ status: "pending", actionKey: "mcp.linear.create_issue" });
+    expect([turns.length, toolCalls.length]).toEqual([1, 0]);
+
+    replies = [ask({ ...WRITE, arguments: { b: 2, a: 1 } })];
+    expect(pending(await send(controlPlane, id)).approval.id).toBe(approval.id);
+    expect(controlPlane.listApprovals()).toHaveLength(1);
+
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    replies = [ask({ ...WRITE, arguments: { a: 1, b: 3 } })];
+    expect(pending(await send(controlPlane, id)).approval.id).not.toBe(approval.id);
+    expect(toolCalls).toEqual([]);
+
+    replies = [ask(WRITE), "Created."];
+    const ran = await send(controlPlane, id);
+    expect(results(ran)).toMatchObject([
+      { status: "completed", toolCallId: approval.toolCallId, toolClass: "write" }
+    ]);
+    expect(toolCalls).toMatchObject([{ toolName: "create_issue", arguments: { a: 1, b: 2 } }]);
+
+    replies = [ask(WRITE)];
+    expect(pending(await send(controlPlane, id)).approval.status).toBe("pending");
+    expect(toolCalls).toHaveLength(1);
+  });
+
+  it("never reuses an approval of another bot, user, or session, or an old one", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["ops", "code"] });
+    const askAs = async (request: Partial<SendMessageRequest>, sessionId = id) => {
+      replies = [ask(WRITE)];
+      return pending(await send(controlPlane, sessionId, request)).approval;
+    };
+    const approval = await askAs({ botId: "ops", user: "ana" });
+    controlPlane.decideApproval(approval.id, "allow_once", "ana");
+    const others: PendingApprovalRecord[] = [
+      await askAs({ botId: "code", user: "ana" }),
+      await askAs({ botId: "ops", user: "ben" }),
+      await askAs({ user: "ana" }, controlPlane.createSession({ botIds: ["ops"] }).id)
+    ];
+    clock = new Date(clock.getTime() + 30 * 60_000);
+    others.push(await askAs({ botId: "ops", user: "ana" }));
+    expect(new Set([approval, ...others].map((record) => record.id)).size).toBe(5);
+    expect(toolCalls).toEqual([]);
+  });
+
+  it("reports refusals and upstream failures without their details", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    toolResult = () => {
+      throw new Error("ECONNRESET /Users/owner/.ssh sk_live_abcdefghijklmnop");
+    };
+    replies = [ask(READ), ask({ ...READ, serverId: "ghost" }), ask({ ...READ, toolName: "nope" })];
+    const events = await send(controlPlane, id);
+    expect(results(events).map(({ status }) => status)).toEqual(["blocked", "blocked", "blocked"]);
+    const texts = results(events).map(({ message }) => message.content);
+    expect(texts[0]).toContain("The MCP server could not complete this call.");
+    expect(texts[1]).toContain("Unknown MCP server: ghost");
+    expect(texts[2]).toContain("is not registered");
+    expect(JSON.stringify(events)).not.toMatch(/Users\/owner|sk_live/);
+    expect(events.at(-1)?.type).toBe("turn_completed");
+  });
+});
+
+describe("limits of a turn", () => {
+  it("runs at most three actions and one per reply", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    replies = Array.from({ length: 6 }, () => `${ask(READ)}\n${ask(READ)}`);
+    const events = await send(controlPlane, id);
+    expect(results(events)).toHaveLength(3);
+    expect(toolCalls).toHaveLength(3);
+    expect(turns).toHaveLength(4);
+    expect(turns.map(({ prompt }) => prompt.includes("<available_actions>"))).toEqual([
+      true,
+      true,
+      true,
+      false
+    ]);
+    expect(events.at(-2)).toMatchObject({
+      type: "status",
+      message: expect.stringContaining("at most 3 actions")
+    });
+    expect(events.at(-1)?.type).toBe("turn_completed");
+  });
+
+  it("ignores an invalid action and actions that are switched off", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    replies = [ask({ kind: "shell", command: "id" })];
+    expect(types(await send(controlPlane, id))).toEqual([
+      "turn_started",
+      "text_delta",
+      "status",
+      "turn_completed"
+    ]);
+    replies = [ask(READ)];
+    const events: ChatStreamEvent[] = [];
+    for await (const event of controlPlane.sendMessage(
+      id,
+      { content: "Go", acceptToolEvents: true },
+      { allowActions: false }
+    )) {
+      events.push(event);
+    }
+    expect(types(events)).toEqual(["turn_started", "text_delta", "turn_completed"]);
+    expect(turns.at(-1)?.prompt).not.toContain("<available_actions>");
+    expect(toolCalls).toEqual([]);
+  });
+
+  it("never acts or sends a tool event unless the message accepts tool events", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const block = { id: "users", kind: "metric", label: "Users", value: "42" } as const;
+    const page = controlPlane.createPage({ botId: "ops", title: "Ops", blocks: [block] });
+    const update = { kind: "page_update", pageId: page.id, blockId: "users", comment: "Hi" };
+    for (const request of [{ content: "Go" }, { content: "Go", acceptToolEvents: false }]) {
+      for (const action of [READ, WRITE, COMMAND, update, { kind: "shell" }]) {
+        replies = [ask(action)];
+        const events: ChatStreamEvent[] = [];
+        for await (const event of controlPlane.sendMessage(id, request)) {
+          events.push(event);
+        }
+        expect(types(events)).toEqual(["turn_started", "text_delta", "turn_completed"]);
+        expect(turns.at(-1)?.prompt).not.toContain("<available_actions>");
+      }
+    }
+    expect([toolCalls, commands, controlPlane.listApprovals()]).toEqual([[], [], []]);
+    expect(controlPlane.getPage(page.id)).toEqual(page);
+    expect(roles(controlPlane, id)).not.toContain("tool");
+  });
+
+  it("does not run the action of a turn that was cancelled", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    replies = [ask(READ)];
+    for await (const event of controlPlane.sendMessage(id, {
+      content: "Go",
+      acceptToolEvents: true
+    })) {
+      if (event.type === "text_delta") {
+        break;
+      }
+    }
+    expect(toolCalls).toEqual([]);
+    expect(controlPlane.listSessions()).toHaveLength(1);
+  });
+
+  it("checks post_response hooks before it reads an action", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    controlPlane.createInferenceHook({
+      name: "dlp",
+      stage: "post_response",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    hookAnswer = (body) =>
+      JSON.stringify(body).includes("requena-action")
+        ? { decision: "block", reason: "No actions." }
+        : { decision: "allow" };
+    replies = [ask(READ)];
+    const blocked = await send(controlPlane, id);
+    expect(blocked.at(-1)).toMatchObject({ type: "error", code: "policy_blocked" });
+    expect(JSON.stringify(blocked)).not.toContain("list_issues");
+    expect(toolCalls).toEqual([]);
+
+    hookAnswer = () => ({ decision: "redact", redactedText: "Removed.", reason: "No actions." });
+    replies = [ask(WRITE)];
+    expect((await send(controlPlane, id)).at(-1)).toMatchObject({
+      type: "turn_completed",
+      message: { content: "Removed." }
+    });
+    expect(controlPlane.listApprovals()).toEqual([]);
+  });
+});
+
+describe("sandbox commands in a chat", () => {
+  it("always asks first, then runs the exact command once in the zone of the bot", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    replies = [ask(COMMAND)];
+    const { approval, ...event } = pending(await send(controlPlane, id));
+    expect(event).toMatchObject({ kind: "sandbox_exec", toolClass: "destructive" });
+    expect(approval).toMatchObject({
+      status: "pending",
+      actionKey: "sandbox.exec",
+      botId: "ops",
+      parameters: { argv: ["ls", "-la"], timeoutSeconds: 60, zoneId: "zone-ops" }
+    });
+    expect(commands).toEqual([]);
+    expect(controlPlane.isGovernedApproval(approval.id)).toBe(true);
+
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    replies = [ask({ ...COMMAND, argv: ["rm", "-rf", "/workspace"] })];
+    expect(pending(await send(controlPlane, id)).approval.id).not.toBe(approval.id);
+    expect(commands).toEqual([]);
+
+    runCommand = () => ({ exitCode: 1, stdout: "token=abcdef123456 file.txt" });
+    replies = [ask(COMMAND), "There is one file."];
+    const [result] = results(await send(controlPlane, id));
+    expect(result).toMatchObject({ status: "completed", toolCallId: approval.toolCallId });
+    expect(result?.message.content).toContain("Exit code: 1");
+    expect(result?.message.content).not.toContain("abcdef123456");
+    expect(commands).toEqual([
+      { botId: "ops", zoneId: "zone-ops", command: { argv: ["ls", "-la"], timeoutSeconds: 60 } }
+    ]);
+    replies = [ask(COMMAND)];
+    pending(await send(controlPlane, id));
+    expect(commands).toHaveLength(1);
+  });
+
+  it("refuses every standing grant, and no wildcard rule lets a command through", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    replies = [ask(COMMAND)];
+    const { approval } = pending(await send(controlPlane, id));
+    const forbidden = expect.objectContaining({
+      code: "forbidden",
+      message: "Sandbox commands require explicit per-action approval (allow_once only)."
+    });
+    expect(() => controlPlane.decideApproval(approval.id, "always_allow", "owner")).toThrow(
+      forbidden
+    );
+    expect(controlPlane.getApproval(approval.id).status).toBe("pending");
+    for (const actionPattern of ["sandbox.exec", " Sandbox.EXEC ", "sandbox.*", "sandbox*"]) {
+      expect(() =>
+        controlPlane.addApprovalRule({ kind: "allow_automatically", actionPattern })
+      ).toThrow(forbidden);
+    }
+    expect(controlPlane.listApprovalRules()).toEqual([]);
+
+    for (const actionPattern of ["*", "s*"]) {
+      controlPlane.addApprovalRule({ kind: "allow_automatically", actionPattern });
+    }
+    const database = new DatabaseSync(join(directory, "state.sqlite"));
+    database.exec(
+      "UPDATE approval_rules SET action_pattern = 'sandbox.exec' WHERE action_pattern = 's*'"
+    );
+    database.close();
+    expect(controlPlane.listApprovalRules()).toMatchObject([
+      { actionPattern: "*" },
+      { actionPattern: "sandbox.exec" }
+    ]);
+    replies = [ask(COMMAND)];
+    expect(pending(await send(controlPlane, id)).approval.id).toBe(approval.id);
+    replies = [ask({ ...COMMAND, argv: ["id"] })];
+    expect(pending(await send(controlPlane, id)).approval.status).toBe("pending");
+    expect(commands).toEqual([]);
+  });
+
+  it("asks again for another bot, zone, session, or command, and keeps bots in their zones", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["ops", "code"] });
+    const askFor = async (botId: string, action: object = COMMAND, sessionId = id) => {
+      replies = [ask(action)];
+      return pending(await send(controlPlane, sessionId, { botId })).approval;
+    };
+    const granted = await askFor("ops");
+    controlPlane.decideApproval(granted.id, "allow_once", "owner");
+    const others = [
+      await askFor("code"),
+      await askFor("ops", { ...COMMAND, argv: ["ls", "-l"] }),
+      await askFor("ops", { ...COMMAND, timeoutSeconds: 61 }),
+      await askFor("ops", COMMAND, controlPlane.createSession({ botIds: ["ops"] }).id)
+    ];
+    const moveOps = (zoneId: string) => {
+      const database = new DatabaseSync(join(directory, "state.sqlite"));
+      database.prepare("UPDATE bots SET security_zone_id = ? WHERE id = 'ops'").run(zoneId);
+      database.close();
+    };
+    moveOps("zone-research");
+    others.push(await askFor("ops"));
+    expect(others.at(-1)?.parameters).toMatchObject({ zoneId: "zone-research" });
+    expect(new Set([granted, ...others].map((approval) => approval.id)).size).toBe(6);
+    expect(commands).toEqual([]);
+
+    moveOps("zone-ops");
+    controlPlane.decideApproval(others[0]?.id ?? "", "allow_once", "owner");
+    for (const botId of ["ops", "code"]) {
+      replies = [ask(COMMAND)];
+      expect(results(await send(controlPlane, id, { botId }))).toHaveLength(1);
+    }
+    expect(commands.map(({ botId, zoneId }) => [botId, zoneId])).toEqual([
+      ["ops", "zone-ops"],
+      ["code", "zone-code"]
+    ]);
+  });
+
+  it("does not let anyone else request the approval of a chat action", () => {
+    const controlPlane = open();
+    const { id: sessionId } = controlPlane.createSession({ botIds: ["ops"] });
+    for (const actionKey of [
+      "sandbox.exec",
+      " Sandbox.EXEC ",
+      "sandbox.other",
+      "page.update",
+      "page.update_action"
+    ]) {
+      expect(() =>
+        controlPlane.requestApproval({
+          sessionId,
+          turnId: "t",
+          toolCallId: "c",
+          botId: "ops",
+          actionKey
+        })
+      ).toThrow("Only a bot in a chat");
+    }
+  });
+
+  it("obeys pre_tool hooks without spending the approval", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    replies = [ask(COMMAND)];
+    const { approval } = pending(await send(controlPlane, id));
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    controlPlane.createInferenceHook({
+      name: "guard",
+      stage: "pre_tool",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    hookAnswer = () => ({ decision: "block", reason: "Not now." });
+    replies = [ask(COMMAND)];
+    expect(results(await send(controlPlane, id))[0]?.message.content).toContain("Not now.");
+    expect(commands).toEqual([]);
+    hookAnswer = () => ({ decision: "allow" });
+    replies = [ask(COMMAND)];
+    expect(results(await send(controlPlane, id))).toMatchObject([{ status: "completed" }]);
+    expect(commands).toHaveLength(1);
+  });
+
+  it("spends an approval once even when two daemons race for it", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    replies = [ask(COMMAND)];
+    const { approval } = pending(await send(controlPlane, id));
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    controlPlane.createInferenceHook({
+      name: "slow",
+      stage: "pre_tool",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    hookAnswer = () => {
+      const rival = new SqliteStore(join(directory, "state.sqlite"));
+      const binding = {
+        approvalId: approval.id,
+        botId: "ops",
+        toolCallId: approval.toolCallId,
+        actionKey: approval.actionKey,
+        paramsHash: "",
+        targetHost: "zone-ops",
+        targetPath: "/",
+        httpMethod: "EXEC",
+        skillHash: ""
+      };
+      expect(rival.spendApproval("rival", binding, clock.toISOString())).toBe(true);
+      expect(rival.spendApproval("again", binding, clock.toISOString())).toBe(false);
+      rival.close();
+      return { decision: "allow" };
+    };
+    replies = [ask(COMMAND)];
+    const [result] = results(await send(controlPlane, id));
+    expect(result?.message.content).toContain("already used");
+    expect(commands).toEqual([]);
+  });
+
+  it("is blocked without a sandbox, with a safe message", async () => {
+    const controlPlane = open({ withSandbox: false });
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    replies = [ask(COMMAND)];
+    const [result] = results(await send(controlPlane, id));
+    expect(result).toMatchObject({ status: "blocked", serverId: "sandbox", toolName: "exec" });
+    expect(result?.message.content).toContain("not available");
+    expect(turns[0]?.prompt).not.toContain("sandbox_exec");
+    expect(controlPlane.listApprovals()).toEqual([]);
+  });
+});
+
+describe("page updates in a chat", () => {
+  const block = { id: "users", kind: "metric", label: "Users", value: "42" } as const;
+
+  const button = {
+    id: "go",
+    kind: "action_button",
+    label: "Refresh",
+    action: { kind: "invoke_mcp", serverId: "linear", toolName: "list_issues" }
+  } as const;
+
+  function openWithPage(blocks: CreatePageRequest["blocks"] = [block, button]) {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const page = controlPlane.createPage({ botId: "ops", title: "Ops", blocks });
+    const update = (blockId: string, updatedBlock?: object, comment = "Recounted.") => ({
+      kind: "page_update",
+      pageId: page.id,
+      blockId,
+      comment,
+      updatedBlock
+    });
+    const request = async (action: object) => {
+      replies = [ask(action)];
+      return send(controlPlane, id);
+    };
+    return { controlPlane, page, update, request };
+  }
+
+  it("asks before it updates a block, then applies exactly what was allowed, once", async () => {
+    const { controlPlane, page, update, request } = openWithPage();
+    const change = update("users", { ...block, value: "43" });
+    const { approval, ...event } = pending(await request(change));
+    expect(event).toMatchObject({ kind: "page_update", serverId: "pages", toolClass: "write" });
+    expect(approval).toMatchObject({
+      actionKey: "page.update",
+      parameters: {
+        pageId: page.id,
+        blockId: "users",
+        comment: "Recounted.",
+        currentBlock: block,
+        updatedBlock: { ...block, value: "43" }
+      }
+    });
+    expect(controlPlane.isGovernedApproval(approval.id)).toBe(true);
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    for (const other of [
+      update("users", { ...block, value: "44" }),
+      update("users", { ...block, value: "43" }, "Other."),
+      update("users")
+    ]) {
+      expect(pending(await request(other)).approval.id).not.toBe(approval.id);
+    }
+    expect(controlPlane.getPage(page.id)).toEqual(page);
+
+    expect(results(await request(change))).toMatchObject([
+      { status: "completed", toolCallId: approval.toolCallId, toolClass: "write" }
+    ]);
+    expect(controlPlane.getPage(page.id)).toMatchObject({
+      version: 2,
+      blocks: [{ value: "43" }, button],
+      comments: [{ author: "Ops Bot", comment: "Recounted.", replacedBlock: true }]
+    });
+    expect(pending(await request(change)).approval.id).not.toBe(approval.id);
+    expect(controlPlane.getPage(page.id).version).toBe(2);
+  });
+
+  it("spends the approval of a comment that leaves the block as it was", async () => {
+    const { controlPlane, page, update, request } = openWithPage();
+    for (const blockId of ["users", "go"]) {
+      const { approval } = pending(await request(update(blockId)));
+      controlPlane.decideApproval(approval.id, "allow_once", "owner");
+      expect(results(await request(update(blockId)))).toMatchObject([{ status: "completed" }]);
+      expect(pending(await request(update(blockId))).approval.id).not.toBe(approval.id);
+    }
+    expect(controlPlane.getPage(page.id)).toMatchObject({ version: 1, comments: [{}, {}] });
+  });
+
+  it("updates plain blocks at once under a standing rule, which ask_first overrides", async () => {
+    const { controlPlane, page, update, request } = openWithPage();
+    const { approval } = pending(await request(update("users", { ...block, value: "43" })));
+    controlPlane.decideApproval(approval.id, "always_allow", "owner");
+    expect(results(await request(update("users", { ...block, value: "44" })))).toMatchObject([
+      { status: "completed" }
+    ]);
+    expect(controlPlane.getPage(page.id).blocks[0]).toMatchObject({ value: "44" });
+    const { id: ruleId } = controlPlane.addApprovalRule({
+      kind: "ask_first",
+      actionPattern: "page.*"
+    });
+    expect(pending(await request(update("users"))).approval.reason).toContain(ruleId);
+    expect(controlPlane.getPage(page.id).version).toBe(2);
+  });
+
+  it("never installs, retargets, removes, or comments on a button without allow_once", async () => {
+    const { controlPlane, page, update, request } = openWithPage();
+    for (const actionPattern of ["page.update", "page.*", "*"]) {
+      controlPlane.addApprovalRule({ kind: "allow_automatically", actionPattern });
+    }
+    const forbidden = expect.objectContaining({ code: "forbidden" });
+    for (const actionPattern of ["page.update_action", " Page.Update_Action* "]) {
+      expect(() =>
+        controlPlane.addApprovalRule({ kind: "allow_automatically", actionPattern })
+      ).toThrow(forbidden);
+    }
+    const retarget = update("go", {
+      ...button,
+      action: { kind: "invoke_mcp", serverId: "linear", toolName: "delete_everything" }
+    });
+    for (const action of [
+      update("users", { ...button, id: "users" }),
+      update("go", { ...block, id: "go" }),
+      update("go"),
+      retarget
+    ]) {
+      const events = await request(action);
+      expect(types(events)).toContain("tool_approval_required");
+      const { approval } = pending(events);
+      expect(approval).toMatchObject({ status: "pending", actionKey: "page.update_action" });
+      expect(() => controlPlane.decideApproval(approval.id, "always_allow", "owner")).toThrow(
+        forbidden
+      );
+      expect(controlPlane.getPage(page.id)).toEqual(page);
+    }
+
+    const { approval } = pending(await request(retarget));
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    expect(results(await request(retarget))).toMatchObject([{ status: "completed" }]);
+    expect(controlPlane.getPage(page.id).blocks[1]).toMatchObject({
+      action: { toolName: "delete_everything" }
+    });
+    expect(pending(await request(retarget)).approval.id).not.toBe(approval.id);
+  });
+
+  it("voids an approval when the block becomes a button, even during the hooks", async () => {
+    const { controlPlane, page, update, request } = openWithPage([block]);
+    const change = update("users", { ...block, value: "43" });
+    const { approval } = pending(await request(change));
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    const live = { ...button, id: "users" };
+    controlPlane.createInferenceHook({
+      name: "slow",
+      stage: "pre_tool",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    hookAnswer = () => {
+      controlPlane.updatePage(page.id, { blocks: [live] });
+      return { decision: "allow" };
+    };
+    const [result] = results(await request(change));
+    expect(result).toMatchObject({ status: "blocked" });
+    expect(result?.message.content).toContain("changed in the meantime");
+    expect(controlPlane.getPage(page.id).blocks).toEqual([live]);
+    expect(pending(await request(change)).approval).toMatchObject({
+      actionKey: "page.update_action",
+      status: "pending"
+    });
+  });
+
+  it("never revives an approval after a block is edited and restored to its old contents", async () => {
+    const { controlPlane, page, update, request } = openWithPage([block]);
+    const change = update("users", { ...block, value: "43" });
+    const { approval } = pending(await request(change));
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    controlPlane.updatePage(page.id, { blocks: [{ ...block, value: "99" }] });
+    controlPlane.updatePage(page.id, { blocks: [block] });
+    expect(controlPlane.getPage(page.id)).toMatchObject({ version: 3, blocks: [block] });
+    const second = pending(await request(change)).approval;
+    expect(second.id).not.toBe(approval.id);
+    expect(second.parameters).toMatchObject({ pageVersion: 3 });
+
+    controlPlane.decideApproval(second.id, "allow_once", "owner");
+    controlPlane.createInferenceHook({
+      name: "bounce",
+      stage: "pre_tool",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    hookAnswer = () => {
+      controlPlane.updatePage(page.id, { blocks: [{ ...block, value: "77" }] });
+      controlPlane.updatePage(page.id, { blocks: [block] });
+      return { decision: "allow" };
+    };
+    const [result] = results(await request(change));
+    expect(result).toMatchObject({ status: "blocked" });
+    expect(result?.message.content).toContain("changed in the meantime");
+    expect(controlPlane.getPage(page.id)).toMatchObject({ version: 5, blocks: [block] });
+  });
+
+  it("refuses foreign pages and unsafe text without asking the owner", async () => {
+    const { controlPlane, page, update, request } = openWithPage();
+    const foreign = controlPlane.createPage({ botId: "code", title: "Code", blocks: [block] });
+    const valid = update("users", { ...block, value: "43" });
+    for (const unsafe of [
+      { ...valid, pageId: foreign.id },
+      { ...valid, pageId: "ghost" },
+      { ...valid, blockId: "ghost", updatedBlock: undefined },
+      { ...valid, updatedBlock: { ...block, id: "other" } },
+      { ...valid, updatedBlock: { ...block, value: "<img src=x onerror=alert(1)>" } },
+      { ...valid, updatedBlock: { ...block, html: "x" } },
+      { ...valid, comment: "See https://evil.example.com/" },
+      { ...valid, comment: "<script>alert(1)</script>" },
+      { ...valid, comment: " " }
+    ]) {
+      expect(results(await request(unsafe)), JSON.stringify(unsafe)).toMatchObject([
+        { status: "blocked" }
+      ]);
+    }
+    expect(controlPlane.listApprovals()).toEqual([]);
+    expect(controlPlane.getPage(page.id)).toEqual(page);
+    expect(controlPlane.getPage(foreign.id)).toEqual(foreign);
+  });
+});
+
+describe("available actions", () => {
+  it("lists only what this bot can reach right now", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    controlPlane.registerMcpServer({ ...LINEAR, id: "off", enabled: false });
+    controlPlane.registerMcpServer({
+      ...LINEAR,
+      id: "denied",
+      networkPolicy: "deny_all",
+      allowedHosts: []
+    });
+    const own = controlPlane.createPage({ botId: "ops", title: "Ops", blocks: [] });
+    const foreign = controlPlane.createPage({ botId: "code", title: "Code", blocks: [] });
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    await send(controlPlane, id);
+    const prompt = turns[0]?.prompt ?? "";
+    expect(prompt).toContain("<available_actions>");
+    expect(prompt).toContain("```requena-action");
+    expect(prompt).toMatch(/\[read, readOnlyHint: true\].+"list_issues".+Lists issues/);
+    expect(prompt).toMatch(/\[write, readOnlyHint: false\].+"create_issue"/);
+    expect(prompt).toContain(own.id);
+    expect(prompt).toContain('"kind":"sandbox_exec"');
+    for (const hidden of [foreign.id, '"off"', '"denied"', "mcp.linear.app"]) {
+      expect(prompt).not.toContain(hidden);
+    }
+  });
+
+  it("stays small however many tools are registered", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer({
+      ...LINEAR,
+      tools: Array.from({ length: 400 }, (_, index) => ({
+        name: `tool_${index}`,
+        description: "d".repeat(4000)
+      }))
+    });
+    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    await send(controlPlane, id);
+    expect(turns[0]?.prompt.length).toBeLessThan(16_000);
+    expect(turns[0]?.prompt).toMatch(/\(\d+ more actions omitted\)/);
+  });
+});

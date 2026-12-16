@@ -17,6 +17,7 @@ export interface TurnPromptInput {
   readonly messages: readonly MessageRecord[];
   readonly currentMessageId: string;
   readonly maxTokens: number;
+  readonly availableActions?: string | undefined;
 }
 
 export type TurnPrompt =
@@ -99,6 +100,9 @@ function assemblePrompt(input: TurnPromptInput, currentContent: string): string 
       input.approvedKnowledge.toReversed().map((proposal) => `- ${proposal.content}`),
       KNOWLEDGE_BUDGET_TOKENS
     ),
+    ...(input.availableActions === undefined
+      ? []
+      : [wrap("available_actions", input.availableActions)]),
     ...(input.compactedSummary === null
       ? []
       : [wrap("conversation_summary", input.compactedSummary)]),
@@ -115,9 +119,10 @@ function assemblePrompt(input: TurnPromptInput, currentContent: string): string 
 }
 
 /**
- * Assembles identity, the three memory levels, the compacted summary, and the active window into at
- * most `maxTokens`. Only the current message may be cut, in its middle; if everything else leaves
- * no room for it, the prompt does not fit and the window must be compacted first.
+ * Assembles identity, the three memory levels, the actions that the bot may ask for, the compacted
+ * summary, and the active window into at most `maxTokens`. Only the current message may be cut, in
+ * its middle; if everything else leaves no room for it, the prompt does not fit and the window must
+ * be compacted first.
  */
 export function buildTurnPrompt(input: TurnPromptInput): TurnPrompt {
   const current = input.messages.find((message) => message.id === input.currentMessageId);

@@ -20,7 +20,9 @@ export interface TlsCredentials {
 }
 
 /**
- * `bearerToken` comes from `REQUENA_DAEMON_TOKEN`. Without one, every governed route answers 401. `--allow-stdio-mcp` permits MCP servers that run local commands.
+ * `bearerToken` comes from `REQUENA_DAEMON_TOKEN`. Without one, every governed route answers 401.
+ * `--allow-stdio-mcp` permits MCP servers that run local commands. `schedulerIntervalMs` comes from
+ * `--scheduler-interval-ms`, then `REQUENA_SCHEDULER_INTERVAL_MS`, and 0 turns the scheduler off.
  */
 export interface DaemonLaunchOptions {
   readonly databasePath: string;
@@ -28,6 +30,20 @@ export interface DaemonLaunchOptions {
   readonly bearerToken: string | undefined;
   readonly allowInsecureLanForTests: boolean;
   readonly allowStdioMcpServers: boolean;
+  readonly schedulerIntervalMs: number;
+}
+
+export const DEFAULT_SCHEDULER_INTERVAL_MS = 60_000;
+const MAX_SCHEDULER_INTERVAL_MS = 24 * 60 * 60_000;
+
+/** Accepts whole milliseconds from 0, which means off, to one day. */
+export function assertSchedulerInterval(intervalMs: number): number {
+  if (!Number.isInteger(intervalMs) || intervalMs < 0 || intervalMs > MAX_SCHEDULER_INTERVAL_MS) {
+    throw new Error(
+      `The scheduler interval must be an integer between 0 and ${MAX_SCHEDULER_INTERVAL_MS} ms.`
+    );
+  }
+  return intervalMs;
 }
 
 export const DEFAULT_DAEMON_CONFIG: DaemonConfig = {
@@ -69,7 +85,12 @@ export function parseDaemonArguments(
       "tls-cert": { type: "string" },
       "tls-key": { type: "string" },
       "allow-insecure-lan": { type: "boolean", default: false },
-      "allow-stdio-mcp": { type: "boolean", default: false }
+      "allow-stdio-mcp": { type: "boolean", default: false },
+      "scheduler-interval-ms": {
+        type: "string",
+        default:
+          environment["REQUENA_SCHEDULER_INTERVAL_MS"] ?? String(DEFAULT_SCHEDULER_INTERVAL_MS)
+      }
     }
   });
   const bindHost = values.host;
@@ -80,6 +101,10 @@ export function parseDaemonArguments(
   if (!Number.isInteger(port) || port < 0 || port > 65_535) {
     throw new Error("--port must be an integer between 0 and 65535");
   }
+  const schedulerInterval = values["scheduler-interval-ms"].trim();
+  const schedulerIntervalMs = assertSchedulerInterval(
+    schedulerInterval.length === 0 ? Number.NaN : Number(schedulerInterval)
+  );
   const bearerToken = environment["REQUENA_DAEMON_TOKEN"];
   const tlsCertPath = values["tls-cert"];
   const tlsKeyPath = values["tls-key"];
@@ -95,6 +120,7 @@ export function parseDaemonArguments(
     },
     bearerToken,
     allowInsecureLanForTests: values["allow-insecure-lan"],
-    allowStdioMcpServers: values["allow-stdio-mcp"]
+    allowStdioMcpServers: values["allow-stdio-mcp"],
+    schedulerIntervalMs
   };
 }

@@ -64,7 +64,19 @@ class FakeDocker {
         return target === undefined
           ? { exitCode: 1, stderr: "Error: No such container: x" }
           : {
-              stdout: `${target.id}|${target.status}|${target.isManaged ? "true" : ""}|${target.policy}\n`
+              stdout: `${JSON.stringify({
+                Id: target.id,
+                State: { Status: target.status },
+                Config: {
+                  Labels: {
+                    ...(target.isManaged ? { "requena.managed": "true" } : {}),
+                    "requena.policy": target.policy
+                  }
+                },
+                NetworkSettings: {
+                  Networks: { none: {} }
+                }
+              })}\n`
             };
       case "run": {
         const name = args[args.indexOf("--name") + 1] ?? "";

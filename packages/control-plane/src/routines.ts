@@ -9,19 +9,22 @@ import {
   MAX_TRIGGERS_PER_ROUTINE,
   MAX_WATCH_TRIGGERS_ACCOUNT,
   PatchRoutineRequestSchema,
+  StoredRoutineRecordSchema,
   type CreateRoutineRequest,
   type CreateRoutineTriggerRequest,
   type PatchRoutineRequest,
-  type RoutineRecord,
+  type RoutineCodeScript,
   type RoutineRunOrigin,
   type RoutineRunRecord,
   type RoutineTickResult,
   type RoutineTriggerRecord,
   type RoutineTriggerWithSecret,
   type SkillRecord,
+  type StoredRoutineRecord,
   type WebhookAccepted
 } from "@requena-bots/shared";
 import { canonicalJson } from "./canonical.js";
+import { sealCodeScript } from "./code-mode.js";
 import { controlPlaneCorrelation, newId, type GovernanceContext } from "./context.js";
 import { parseEgressUrl } from "./egress.js";
 import { ControlPlaneError, parseInput } from "./errors.js";
@@ -36,6 +39,7 @@ const LEDGER_RETENTION_MS = 24 * QUOTA_WINDOW_MS;
 const WEBHOOK_SECRET_BYTES = 16;
 const INTERRUPTED = "The daemon stopped before this run finished.";
 const WITHDRAWN = "The routine was disabled or deleted before this run started.";
+const SUPERSEDED = "The routine mode or script changed before this run started.";
 
 /** `error` is a fixed message, because details of a provider failure may name paths or secrets. */
 export interface RoutineTurnOutcome {
@@ -48,8 +52,13 @@ export interface RoutineEngineDeps {
   readonly cipher: VaultCipher;
   readonly lease: RuntimeLease;
   readonly assertBot: (botId: string) => void;
-  readonly openSession: (routine: RoutineRecord) => string;
+  readonly openSession: (routine: StoredRoutineRecord) => string;
   readonly runTurn: (sessionId: string, content: string) => Promise<RoutineTurnOutcome>;
+  readonly runScript: (
+    routine: StoredRoutineRecord,
+    sessionId: string,
+    script: RoutineCodeScript
+  ) => Promise<RoutineTurnOutcome>;
   readonly track: <T>(work: Promise<T>) => Promise<T>;
 }
 
@@ -58,10 +67,20 @@ interface RunCause {
   readonly trigger?: RoutineTriggerRecord;
 }
 
-interface ReservedRun {
+type ReservedRun = {
   readonly run: RoutineRunRecord;
-  readonly content: string;
-}
+  readonly wasEnabled: boolean;
+  readonly withdrawEpoch: number;
+  readonly supersedeEpoch: number;
+} & (
+  | { readonly executionMode: "llm"; readonly content: string }
+  | {
+      readonly executionMode: "code";
+      readonly scriptHash: string;
+      readonly routine: StoredRoutineRecord;
+      readonly script: RoutineCodeScript;
+    }
+);
 
 function secretBinding(routineId: string, triggerId: string): string {
   return canonicalJson({ purpose: "routine_webhook", routineId, triggerId });
@@ -75,7 +94,8 @@ function addMinutes(from: Date, minutes: number): string {
   return new Date(from.getTime() + minutes * MINUTE_MS).toISOString();
 }
 
-function describeSkill(skill: SkillRecord): string {
+/** Renders a skill as instructions for a prompt. */
+export function describeSkill(skill: SkillRecord): string {
   return [
     `Follow the skill '${skill.title}'.`,
     `When to apply: ${skill.whenToApply}`,
@@ -87,6 +107,10 @@ function describeSkill(skill: SkillRecord): string {
   ].join("\n");
 }
 
+function describeMode({ executionMode, codeScript }: StoredRoutineRecord): string {
+  return executionMode === "code" ? ` with script ${codeScript?.scriptHash ?? ""}` : "";
+}
+
 function rateLimited(): ControlPlaneError {
   return new ControlPlaneError("rate_limited", AUTOMATION_RATE_LIMIT_MESSAGE);
 }
@@ -96,7 +120,11 @@ function rateLimited(): ControlPlaneError {
  *
  * - All quotas are checked and reserved in one `BEGIN IMMEDIATE` transaction. The hourly quotas
  *   count `routine_run_ledger`, which neither the 20-run history nor deleting a routine shortens.
- *   A refused run is audited, fails with `rate_limited`, and is never retried.
+ *   A refused run is audited, fails with `rate_limited`, and is never retried. They cover `code`
+ *   runs too.
+ * - A queued run keeps the instructions that it was started with. If the mode or the script of its
+ *   routine changes before it starts, it fails without running either version. The digest of a script
+ *   is computed here, never taken from a client.
  * - The runs of one routine execute one after another in the session of that routine. Disabling or
  *   deleting it fails the queued runs. `close` also cancels the turn in progress. A run whose
  *   daemon died, or whose outcome could not be saved, is failed when the next daemon starts.
@@ -108,14 +136,16 @@ function rateLimited(): ControlPlaneError {
  */
 export class RoutineEngine {
   private readonly tails = new Map<string, Promise<RoutineRunRecord>>();
+  private readonly withdrawEpochs = new Map<string, number>();
+  private readonly supersedeEpochs = new Map<string, number>();
 
   constructor(private readonly deps: RoutineEngineDeps) {}
 
-  list(botId?: string): readonly RoutineRecord[] {
+  list(botId?: string): readonly StoredRoutineRecord[] {
     return this.deps.context.store.listRoutines(botId);
   }
 
-  get(id: string): RoutineRecord {
+  get(id: string): StoredRoutineRecord {
     const routine = this.deps.context.store.getRoutine(id);
     if (routine === undefined) {
       throw new ControlPlaneError("not_found", `Unknown routine: ${id}`);
@@ -123,9 +153,10 @@ export class RoutineEngine {
     return routine;
   }
 
-  create(input: CreateRoutineRequest): RoutineRecord {
-    const request = parseInput(CreateRoutineRequestSchema, input);
+  create(input: CreateRoutineRequest): StoredRoutineRecord {
+    const { codeScript, ...request } = parseInput(CreateRoutineRequestSchema, input);
     const { store } = this.deps.context;
+    const script = codeScript === undefined ? {} : { codeScript: sealCodeScript(codeScript) };
     return store.transaction(() => {
       this.deps.assertBot(request.botId);
       this.assertSkill(request.skillId, request.botId);
@@ -136,20 +167,23 @@ export class RoutineEngine {
         );
       }
       const createdAtIso = this.nowIso();
-      const routine: RoutineRecord = {
+      const routine: StoredRoutineRecord = {
         ...request,
+        ...script,
         id: newId("routine"),
         triggers: [],
         createdAtIso,
         updatedAtIso: createdAtIso
       };
       store.insertRoutine(routine);
-      this.auditChange(`Created routine '${routine.id}' for bot '${routine.botId}'.`);
+      this.auditChange(
+        `Created routine '${routine.id}' for bot '${routine.botId}'${describeMode(routine)}.`
+      );
       return routine;
     });
   }
 
-  update(id: string, input: PatchRoutineRequest): RoutineRecord {
+  update(id: string, input: PatchRoutineRequest): StoredRoutineRecord {
     const patch = parseInput(PatchRoutineRequestSchema, input);
     const { store } = this.deps.context;
     return store.transaction(() => {
@@ -158,16 +192,37 @@ export class RoutineEngine {
       if (patch.skillId !== undefined) {
         this.assertSkill(skillId, current.botId);
       }
-      const next: RoutineRecord = {
-        ...current,
+      const { codeScript: currentScript, ...rest } = current;
+      const codeScript =
+        patch.codeScript === undefined
+          ? currentScript
+          : patch.codeScript === null
+            ? undefined
+            : sealCodeScript(patch.codeScript);
+      const next: StoredRoutineRecord = parseInput(StoredRoutineRecordSchema, {
+        ...rest,
+        executionMode: patch.executionMode ?? current.executionMode,
+        ...(codeScript === undefined ? {} : { codeScript }),
         name: patch.name ?? current.name,
         instructions: patch.instructions ?? current.instructions,
         enabled: patch.enabled ?? current.enabled,
         skillId,
         updatedAtIso: this.nowIso()
-      };
+      });
       store.updateRoutine(next);
-      this.auditChange(`Updated routine '${id}': ${Object.keys(patch).join(", ")}.`);
+      if (!next.enabled) {
+        this.bump(this.withdrawEpochs, id);
+      }
+      if (
+        next.executionMode !== current.executionMode ||
+        next.codeScript?.scriptHash !== currentScript?.scriptHash ||
+        next.codeScript?.synthesizeOutput !== currentScript?.synthesizeOutput
+      ) {
+        this.bump(this.supersedeEpochs, id);
+      }
+      this.auditChange(
+        `Updated routine '${id}'${describeMode(next)}: ${Object.keys(patch).join(", ")}.`
+      );
       return next;
     });
   }
@@ -178,6 +233,8 @@ export class RoutineEngine {
       this.get(id);
       store.deleteRoutine(id);
       store.deleteAutomationSession("routine", id);
+      this.bump(this.withdrawEpochs, id);
+      this.bump(this.supersedeEpochs, id);
       this.auditChange(`Deleted routine '${id}'.`);
     });
   }
@@ -396,7 +453,10 @@ export class RoutineEngine {
     };
     store.pruneRunLedger(new Date(now - LEDGER_RETENTION_MS).toISOString());
     store.insertRoutineRun(run, lease.id);
-    this.auditRun(run, `Started ${origin} run '${run.id}' of routine '${routineId}'.`);
+    this.auditRun(
+      run,
+      `Started ${origin} run '${run.id}' of routine '${routineId}'${describeMode(routine)}.`
+    );
     if (skill !== undefined) {
       context.recordAction({
         eventKind: "skill_activated",
@@ -409,9 +469,28 @@ export class RoutineEngine {
         }
       });
     }
+    const withdrawEpoch = this.withdrawEpochs.get(routineId) ?? 0;
+    const supersedeEpoch = this.supersedeEpochs.get(routineId) ?? 0;
+    if (routine.executionMode === "code" && routine.codeScript !== undefined) {
+      const { codeScript: script } = routine;
+      return {
+        run,
+        wasEnabled: routine.enabled,
+        withdrawEpoch,
+        supersedeEpoch,
+        executionMode: "code",
+        scriptHash: script.scriptHash,
+        routine,
+        script
+      };
+    }
     const watchUrl = trigger?.kind === "event" ? trigger.watchUrl : undefined;
     return {
       run,
+      wasEnabled: routine.enabled,
+      withdrawEpoch,
+      supersedeEpoch,
+      executionMode: "llm",
       content: [
         `Run the routine '${routine.name}' (${origin}).`,
         routine.instructions,
@@ -450,16 +529,39 @@ export class RoutineEngine {
     return reserved.run;
   }
 
-  private async execute({ run, content }: ReservedRun): Promise<RoutineRunRecord> {
-    const { context, runTurn } = this.deps;
+  private async execute(reserved: ReservedRun): Promise<RoutineRunRecord> {
+    const { context, runTurn, runScript } = this.deps;
+    const { run } = reserved;
     if (context.shutdown.aborted) {
       return this.finish(run, { error: INTERRUPTED });
     }
     const routine = context.store.getRoutine(run.routineId);
-    if (routine === undefined || (!routine.enabled && run.origin !== "test")) {
+    if (
+      routine === undefined ||
+      (!routine.enabled && (run.origin !== "test" || reserved.wasEnabled)) ||
+      (this.withdrawEpochs.get(run.routineId) ?? 0) !== reserved.withdrawEpoch
+    ) {
       return this.finish(run, { error: WITHDRAWN });
     }
-    return this.finish(run, await runTurn(run.sessionId, content));
+    const isSuperseded =
+      routine.executionMode !== reserved.executionMode ||
+      (reserved.executionMode === "code" &&
+        (routine.codeScript?.scriptHash !== reserved.scriptHash ||
+          routine.codeScript?.synthesizeOutput !== reserved.script.synthesizeOutput)) ||
+      (this.supersedeEpochs.get(run.routineId) ?? 0) !== reserved.supersedeEpoch;
+    if (isSuperseded) {
+      return this.finish(run, { error: SUPERSEDED });
+    }
+    return this.finish(
+      run,
+      reserved.executionMode === "code"
+        ? await runScript(reserved.routine, run.sessionId, reserved.script)
+        : await runTurn(run.sessionId, reserved.content)
+    );
+  }
+
+  private bump(epochs: Map<string, number>, id: string): void {
+    epochs.set(id, (epochs.get(id) ?? 0) + 1);
   }
 
   private finish(run: RoutineRunRecord, outcome: RoutineTurnOutcome): RoutineRunRecord {

@@ -217,6 +217,24 @@ describe("Deterministic governance and approval precedence", () => {
     expect(verdict({ ...bound, boundSkillHash: "a" }, { destination, skillHash: "a" })).toBe("allow");
   });
 
+  it("never lets a rule or a read-only hint allow a sandbox command or a page button", () => {
+    const allow = (actionPattern: string) => ({
+      id: actionPattern,
+      kind: "allow_automatically" as const,
+      actionPattern,
+      lockedByOwner: true
+    });
+    const verdict = (actionKey: string, readOnlyHint: boolean): string =>
+      evaluateApprovalRules(
+        ["*", "s*", "sandbox.*", "sandbox.exec", "page.*", "page.update_action"].map(allow),
+        { actionKey, readOnlyHint, isProactiveBackground: false }
+      ).verdict;
+    for (const actionKey of ["sandbox.exec", " SANDBOX.Exec ", "sandbox.x", "page.update_action"]) {
+      expect([verdict(actionKey, false), verdict(actionKey, true)]).toEqual(["ask", "ask"]);
+    }
+    expect([verdict("page.update", false), verdict("sandboxes", false)]).toEqual(["allow", "allow"]);
+  });
+
   it("blocks always_allow and non-originating approvers in group chats", () => {
     expect(
       isApprovalActionAllowed("always_allow", {

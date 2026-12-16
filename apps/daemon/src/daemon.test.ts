@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
-  DaemonStreamEventSchema,
+  ChatStreamEventSchema,
   DEFAULT_SPECIALIST_FLEET,
   SessionDetailSchema,
   SessionRecordSchema,
-  type DaemonStreamEvent,
+  type ChatStreamEvent,
   type ProviderStreamChunk,
   type ProviderTurnRequest,
   type SubscriptionProvider
@@ -114,13 +114,13 @@ async function createSession(
   return SessionRecordSchema.parse(await readJson(response)).id;
 }
 
-function parseSse(text: string): readonly DaemonStreamEvent[] {
+function parseSse(text: string): readonly ChatStreamEvent[] {
   return text
     .split("\n\n")
     .filter((block) => block.startsWith("event: "))
     .map((block) => {
       const [eventLine = "", dataLine = ""] = block.split("\n");
-      const event = DaemonStreamEventSchema.parse(JSON.parse(dataLine.slice("data: ".length)));
+      const event = ChatStreamEventSchema.parse(JSON.parse(dataLine.slice("data: ".length)));
       expect(eventLine).toBe(`event: ${event.type}`);
       return event;
     });
@@ -130,7 +130,7 @@ async function sendMessage(
   url: string,
   sessionId: string,
   content: string
-): Promise<readonly DaemonStreamEvent[]> {
+): Promise<readonly ChatStreamEvent[]> {
   const response = await send(`${url}/api/sessions/${sessionId}/messages`, "POST", { content });
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toContain("text/event-stream");
@@ -634,7 +634,8 @@ describe("network security", () => {
       config: { bindHost: "127.0.0.1", port: 4781, allowPrivateNetworkClients: false },
       bearerToken: undefined,
       allowInsecureLanForTests: false,
-      allowStdioMcpServers: false
+      allowStdioMcpServers: false,
+      schedulerIntervalMs: 60_000
     });
     expect(parse(["--allow-stdio-mcp"]).allowStdioMcpServers).toBe(true);
     expect(parse(["--host", "0.0.0.0"], TOKEN).allowInsecureLanForTests).toBe(false);
@@ -646,6 +647,17 @@ describe("network security", () => {
     });
     expect(() => parse(["--host", "192.168.1.5"])).toThrow("--host");
     expect(() => parse(["--port", "x"])).toThrow("--port");
+  });
+
+  it("reads the scheduler interval from the flag, then the environment", () => {
+    const parse = (args: readonly string[], interval?: string): number =>
+      parseDaemonArguments(args, { REQUENA_SCHEDULER_INTERVAL_MS: interval }, "/home/me")
+        .schedulerIntervalMs;
+    expect(parse([], "5000")).toBe(5000);
+    expect(parse(["--scheduler-interval-ms", "0"], "5000")).toBe(0);
+    for (const invalid of ["-1", "1.5", "x", "", "86400001"]) {
+      expect(() => parse([`--scheduler-interval-ms=${invalid}`]), invalid).toThrow("interval");
+    }
   });
 
   it("requires the bearer token on every route except health when bound to 0.0.0.0", async () => {

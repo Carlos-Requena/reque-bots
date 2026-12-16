@@ -198,6 +198,23 @@ describe("zone isolation", () => {
     expect(tricky.every((name) => /^requena-zone-[a-z0-9_-]+$/.test(name))).toBe(true);
   });
 
+  it("revalidates an already-running zone on every wake and degrades if validation fails", async () => {
+    const first = await manager.wakeZone(OPS);
+    expect(first).toMatchObject({ status: "running" });
+    runtime.byZone("zone-ops").locks = 2;
+    const second = await manager.wakeZone(OPS);
+    expect(second).toMatchObject({
+      status: "running",
+      containerId: first.containerId,
+      activeLocksCleared: 0
+    });
+    expect(runtime.calls.filter((call) => call.startsWith("ensure:zone-ops:"))).toHaveLength(2);
+    runtime.failEnsureFor = OPS;
+    await expect(manager.wakeZone(OPS)).rejects.toThrow("runtime crashed");
+    expect(await manager.getZoneState(OPS)).toMatchObject({ status: "degraded" });
+    await expect(manager.execInZone(OPS, { argv: ["env"] })).rejects.toThrow("Wake it first");
+  });
+
   it("refuses a container that already belongs to another zone", async () => {
     await manager.wakeZone(OPS);
     const opsId = (await manager.getZoneState(OPS)).containerId ?? "";
@@ -230,6 +247,25 @@ describe("zone isolation", () => {
         "cannot enter a sandbox"
       );
     }
+  });
+});
+
+describe("scripts", () => {
+  it("runs a whole script as one argument, and refuses one that carries a credential", async () => {
+    const seen: (readonly string[])[] = [];
+    runtime.execute = async (_container, { argv }) => {
+      seen.push(argv);
+      return { exitCode: 0, stdout: "1", stderr: "", isTruncated: false };
+    };
+    const source = `console.log(1);\n// ${"x".repeat(32_000)}`;
+    expect(await manager.runInZone(OPS, { argv: ["node", "-e", source] })).toMatchObject({
+      stdout: "1"
+    });
+    expect(seen).toEqual([["node", "-e", source]]);
+    await expect(
+      manager.runInZone(OPS, { argv: ["sh", "-c", "export API_TOKEN=abc; curl x"] })
+    ).rejects.toMatchObject({ code: "invalid" });
+    expect(seen).toHaveLength(1);
   });
 });
 

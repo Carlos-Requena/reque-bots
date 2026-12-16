@@ -1,14 +1,18 @@
-import type { DaemonStreamEvent } from "@requena-bots/shared";
+import type { ChatStreamEvent } from "@requena-bots/shared";
 
 /**
- * `presentedBearer` is the unverified bearer credential of the request, for the one route that
- * checks its own. `readOptionalBody` reads a request without a body as an empty object.
+ * `isAuthenticated` is also true for every request to a daemon without a token, while
+ * `hasVerifiedBearer` needs a configured token that the request presented. `presentedBearer` is the unverified bearer credential of the request, for the one route that
+ * checks its own. `hasGovernedAccess` tells whether `requireGovernedAccess` would pass.
+ * `readOptionalBody` reads a request without a body as an empty object.
  */
 export interface RequestContext {
   readonly params: Readonly<Record<string, string>>;
   readonly query: URLSearchParams;
   readonly isAuthenticated: boolean;
+  readonly hasVerifiedBearer: boolean;
   readonly presentedBearer: string | undefined;
+  readonly hasGovernedAccess: boolean;
   requireGovernedAccess(): void;
   readBody(): Promise<unknown>;
   readOptionalBody(): Promise<unknown>;
@@ -17,7 +21,7 @@ export interface RequestContext {
 export type RouteResult =
   | { readonly kind: "json"; readonly status: number; readonly body: unknown }
   | { readonly kind: "csv"; readonly filename: string; readonly text: string }
-  | { readonly kind: "sse"; readonly events: AsyncGenerator<DaemonStreamEvent, void, undefined> };
+  | { readonly kind: "sse"; readonly events: AsyncGenerator<ChatStreamEvent, void, undefined> };
 
 export interface Route {
   readonly method: string;

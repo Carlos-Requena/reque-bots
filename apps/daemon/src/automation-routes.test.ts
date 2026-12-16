@@ -4,14 +4,16 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
-  DaemonStreamEventSchema,
+  ChatStreamEventSchema,
   MAX_ACCOUNT_RUNS_PER_HOUR,
   PageActionResultSchema,
   PageRecordSchema,
   ProactivityTickResultSchema,
   RoutineRecordSchema,
   RoutineRunRecordSchema,
+  RoutineCodeDraftSchema,
   RoutineTriggerWithSecretSchema,
+  SchedulerStatusSchema,
   SkillRecordSchema,
   WebhookAcceptedSchema,
   type ProviderStreamChunk,
@@ -51,6 +53,7 @@ const NEW_ROUTES: readonly (readonly [string, string])[] = [
   ["POST", "/api/routines/x/triggers/y/rotate-secret"],
   ["GET", "/api/routines/x/runs"],
   ["POST", "/api/routines/x/test"],
+  ["POST", "/api/routines/x/compile-code"],
   ["POST", "/api/bots/ops/proactivity"],
   ["POST", "/api/bots/ops/proactivity/reject"],
   ["POST", "/api/proactivity/tick"],
@@ -485,7 +488,7 @@ describe("automation routes", () => {
     });
     const text = await response.text();
     const events = [...text.matchAll(/^data: (.+)$/gm)].map(([, data = ""]) =>
-      DaemonStreamEventSchema.parse(JSON.parse(data))
+      ChatStreamEventSchema.parse(JSON.parse(data))
     );
     expect(text).toContain("event: bot_handoff\n");
     expect(events.map((event) => event.type)).toEqual([
@@ -497,5 +500,195 @@ describe("automation routes", () => {
       "text_delta",
       "turn_completed"
     ]);
+  });
+});
+
+describe("code routines over HTTP", () => {
+  it("drafts a script, saves it only on request, and runs it in the zone of the bot", async () => {
+    const executed: (readonly string[])[] = [];
+    const zones: string[] = [];
+    const url = await start({
+      sandboxTransport: {
+        probeRuntime: async () => ({ available: true, runtime: "docker", detail: "fake" }),
+        async ensureContainer(spec) {
+          zones.push(spec.zoneId);
+          return { containerId: `c-${spec.zoneId}` };
+        },
+        async execInContainer(_containerId, { argv }) {
+          executed.push(argv);
+          return { exitCode: 0, stdout: "3 deploys", stderr: "", isTruncated: false };
+        },
+        hibernateContainer: async () => undefined,
+        inspectContainer: async () => ({ status: "running" }),
+        clearZoneLocks: async () => 0
+      }
+    });
+    const routineUrl = `${url}/api/routines/${await createRoutine(url)}`;
+    const prompts: string[] = [];
+    script = ({ bot, prompt }) => {
+      prompts.push(`${bot.id}: ${prompt}`);
+      return replyWith("```sh\necho 3 deploys\n```\nCounts nothing yet.");
+    };
+    const drafted = await call(`${routineUrl}/compile-code`, "POST", { language: "sh" });
+    expect(drafted.status).toBe(200);
+    const { notes, ...codeScript } = RoutineCodeDraftSchema.parse(drafted.body);
+    expect(notes).toBe("Counts nothing yet.");
+    expect(prompts).toEqual([expect.stringMatching(/^code: .+/s)]);
+    expect((await call(`${routineUrl}/compile-code`, "POST", { language: "ruby" })).status).toBe(400);
+    const [before] = ((await call(`${url}/api/routines`, "GET")).body as { routines: unknown[] })
+      .routines;
+    expect(before).toMatchObject({ executionMode: "llm" });
+    expect(before).not.toHaveProperty("codeScript");
+
+    expect((await call(routineUrl, "PATCH", { executionMode: "code" })).status).toBe(400);
+    const tampered = { ...codeScript, source: "echo evil" };
+    expect((await call(routineUrl, "PATCH", { codeScript: tampered })).status).toBe(400);
+    const saved = await call(routineUrl, "PATCH", { executionMode: "code", codeScript });
+    expect(saved.body).toMatchObject({ executionMode: "code", codeScript });
+    prompts.length = 0;
+    const run = RoutineRunRecordSchema.parse((await call(`${routineUrl}/test`, "POST")).body);
+    expect(run.status).toBe("succeeded");
+    expect(prompts).toEqual([]);
+    expect(zones).toEqual(["zone-ops"]);
+    expect(executed).toEqual([["sh", "-c", "echo 3 deploys"]]);
+    expect((await call(`${url}/api/sessions`, "GET")).body).toMatchObject({
+      sessions: [{ id: run.sessionId, sessionKind: "routine" }]
+    });
+    expect((await call(`${url}/api/telemetry`, "GET")).text).toContain('"tokensSaved":true');
+  });
+});
+
+describe("scheduler", () => {
+  const status = async (url: string) => {
+    const health = (await call(`${url}/api/health`, "GET")).body as { readonly scheduler: unknown };
+    return SchedulerStatusSchema.parse(health.scheduler);
+  };
+
+  it("stays off unless configured, and is reported to a verified bearer only", async () => {
+    const url = await start();
+    const tokenless = await start({ bearerToken: undefined });
+    for (const headers of [{}, { Authorization: `Bearer ${TOKEN}` }, { Authorization: "Bearer " }]) {
+      const health = await (await fetch(`${tokenless}/api/health`, { headers })).json();
+      expect(health).toMatchObject({ status: "ok", authenticated: true, providers: [{}, {}, {}] });
+      expect(health).not.toHaveProperty("scheduler");
+    }
+    const wrong = await call(`${url}/api/health`, "GET", undefined, "wrong");
+    expect(wrong.body).toEqual({ status: "ok", authenticated: false });
+    expect(await status(url)).toEqual({
+      enabled: false,
+      intervalMs: 0,
+      lastTickAtIso: null,
+      totalTicks: 0
+    });
+    expect(await (await fetch(`${url}/api/health`)).json()).toEqual({
+      status: "ok",
+      authenticated: false
+    });
+    expect(() =>
+      createDaemonServer({ databasePath: join(directory, "x.sqlite"), schedulerIntervalMs: -1 })
+    ).toThrow("scheduler interval");
+  });
+
+  it("starts due routines by itself, once per interval, until the daemon closes", async () => {
+    const setup = await start();
+    const routineId = await createRoutine(setup);
+    await call(`${setup}/api/routines/${routineId}/triggers`, "POST", {
+      kind: "schedule",
+      intervalMinutes: 5
+    });
+    const database = new DatabaseSync(join(directory, "daemon.sqlite"));
+    database.exec("UPDATE routine_triggers SET next_run_at_iso = '2026-01-01T00:00:00.000Z'");
+    const errors: unknown[] = [];
+    const url = await start({ schedulerIntervalMs: 10, logError: (error) => errors.push(error) });
+    while ((await status(url)).totalTicks < 5) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect((await call(`${url}/api/routines/${routineId}/runs`, "GET")).body).toMatchObject({
+      runs: [{ origin: "schedule", status: "succeeded" }]
+    });
+    expect(await status(url)).toMatchObject({
+      enabled: true,
+      intervalMs: 10,
+      lastTickAtIso: expect.any(String)
+    });
+    await Promise.all(daemons.splice(0).map((daemon) => daemon.close()));
+    database.exec("UPDATE routine_triggers SET next_run_at_iso = '2026-01-01T00:00:00.000Z'");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(database.prepare("SELECT COUNT(*) AS n FROM routine_runs").get()).toEqual({ n: 1 });
+    expect(errors).toEqual([]);
+    database.close();
+  });
+});
+
+describe("bot actions over HTTP", () => {
+  const action = (body: object): string => `\`\`\`requena-action\n${JSON.stringify(body)}\n\`\`\``;
+
+  async function chat(
+    url: string,
+    bearer: string | undefined,
+    flags: object = { acceptToolEvents: true }
+  ): Promise<string> {
+    const headers = {
+      "Content-Type": "application/json",
+      ...(bearer === undefined ? {} : { Authorization: `Bearer ${bearer}` })
+    };
+    const created = await fetch(`${url}/api/sessions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ botIds: ["ops"] })
+    });
+    const { id } = (await created.json()) as { readonly id: string };
+    const answered = await fetch(`${url}/api/sessions/${id}/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ content: "Go", ...flags })
+    });
+    return answered.text();
+  }
+
+  it("act only for a sender with governed access, and need a token to be approved", async () => {
+    const url = await start();
+    await call(`${url}/api/mcp/servers`, "POST", {
+      id: "linear",
+      name: "Linear",
+      transport: "streamable_http",
+      endpointUrl: "https://mcp.linear.app/mcp",
+      networkPolicy: "allowlist",
+      allowedHosts: ["mcp.linear.app"],
+      tools: [{ name: "list", readOnlyHint: true }]
+    });
+    const read = action({ kind: "mcp", serverId: "linear", toolName: "list" });
+    const tokenless = await start({ bearerToken: undefined });
+    script = () => replyWith(read);
+    const refused = await chat(tokenless, undefined);
+    expect(refused).toContain("event: turn_completed");
+    expect(refused).not.toContain("event: tool_result");
+    expect(toolCalls).toEqual([]);
+
+    const legacy = await chat(url, TOKEN, {});
+    expect(legacy.match(/^event: .+$/gm)).toEqual([
+      "event: turn_started",
+      "event: text_delta",
+      "event: turn_completed"
+    ]);
+    expect(toolCalls).toEqual([]);
+
+    const replies = [read, "Done."];
+    script = () => replyWith(replies.shift() ?? "Done.");
+    expect(await chat(url, TOKEN)).toContain("event: tool_result");
+    expect(toolCalls).toEqual(["list"]);
+
+    script = () => replyWith(action({ kind: "sandbox_exec", argv: ["id"] }));
+    expect(await chat(url, TOKEN)).toContain("event: tool_approval_required");
+    const { approvals } = (await call(`${url}/api/approvals?status=pending`, "GET")).body as {
+      readonly approvals: readonly { readonly id: string; readonly actionKey: string }[];
+    };
+    expect(approvals.map(({ actionKey }) => actionKey)).toEqual(["sandbox.exec"]);
+    const decide = await fetch(`${tokenless}/api/approvals/${approvals[0]?.id}/decide`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "allow_once" })
+    });
+    expect(decide.status).toBe(401);
   });
 });

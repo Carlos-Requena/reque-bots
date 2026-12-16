@@ -26,6 +26,7 @@ import {
   type SandboxErrorCode
 } from "@requena-bots/sandbox";
 import {
+  asSecurityZoneId,
   BotPatchSchema,
   BotProfileSchema,
   CreateApprovalRequestSchema,
@@ -39,8 +40,9 @@ import {
   ReviewKnowledgeRequestSchema,
   SendMessageRequestSchema,
   type BotProfile,
-  type DaemonStreamEvent,
-  type ProviderHealthStatus
+  type ChatStreamEvent,
+  type ProviderHealthStatus,
+  type SchedulerStatus
 } from "@requena-bots/shared";
 import {
   createPageRoutes,
@@ -50,6 +52,7 @@ import {
   isWebhookDelivery
 } from "./automation-routes.js";
 import {
+  assertSchedulerInterval,
   DEFAULT_DAEMON_CONFIG,
   isLoopbackBind,
   loadTlsCredentials,
@@ -72,6 +75,8 @@ import {
   parseBearer
 } from "./network.js";
 import { json, param, route, type Route, type RouteResult } from "./routing.js";
+import { SandboxEgressProxy } from "./sandbox-egress-proxy.js";
+import { DaemonScheduler } from "./scheduler.js";
 import { SseWriter } from "./sse.js";
 
 /**
@@ -85,6 +90,11 @@ import { SseWriter } from "./sse.js";
  * instead. `dangerouslyAllowUnauthenticatedGovernedRoutesForTests` opens them on a daemon without
  * a token, for unit tests only. `allowStdioMcpServers` is an administrative switch, off by default:
  * a stdio MCP server runs a local command with the rights of the daemon.
+ *
+ * `schedulerIntervalMs` starts due routines on that interval while the daemon listens, and 0, the
+ * default, leaves that to `POST /api/routines/tick`. `GET /api/health` reports the scheduler only to a
+ * verified `bearerToken`, so a daemon without one never does. `autoStartOrbStack` lets a zone that
+ * wakes start a stopped OrbStack, and is off by default.
  *
  * `sandboxTransport`, `mcpTransport`, `egressTransport`, and `egressResolver` replace the real
  * Docker, MCP, network, and DNS access, and `allowLoopbackEgressForTests` permits plain HTTP egress
@@ -101,6 +111,8 @@ export interface DaemonServerOptions {
   readonly providers?: ProviderRegistry;
   readonly captureShellExcerpts?: boolean;
   readonly logError?: (error: unknown) => void;
+  readonly schedulerIntervalMs?: number;
+  readonly autoStartOrbStack?: boolean;
   readonly sandboxTransport?: ContainerRuntimeTransport;
   readonly vaultMasterKey?: Uint8Array;
   readonly allowStdioMcpServers?: boolean;
@@ -229,14 +241,16 @@ function toHttpError(error: unknown): HttpError | undefined {
 
 function createRoutes(
   controlPlane: DurableControlPlane,
-  checkProviders: () => Promise<readonly ProviderHealthStatus[]>
+  checkProviders: () => Promise<readonly ProviderHealthStatus[]>,
+  getSchedulerStatus: () => SchedulerStatus
 ): readonly Route[] {
   return [
-    route("GET", HEALTH_PATH, async ({ isAuthenticated }) =>
+    route("GET", HEALTH_PATH, async ({ isAuthenticated, hasVerifiedBearer }) =>
       json({
         status: "ok",
         authenticated: isAuthenticated,
-        ...(isAuthenticated ? { providers: await checkProviders() } : {})
+        ...(isAuthenticated ? { providers: await checkProviders() } : {}),
+        ...(hasVerifiedBearer ? { scheduler: getSchedulerStatus() } : {})
       })
     ),
 
@@ -272,7 +286,8 @@ function createRoutes(
       kind: "sse",
       events: controlPlane.sendMessage(
         param(context, "id"),
-        parseInput(SendMessageRequestSchema, await context.readBody())
+        parseInput(SendMessageRequestSchema, await context.readBody()),
+        { allowActions: context.hasGovernedAccess }
       )
     })),
     route("POST", "/api/sessions/:id/compact", async (context) =>
@@ -407,6 +422,10 @@ function createProviderHealthCache(
  * they need the subscription logins of the owner, which must never enter a container. Commands run
  * through `SandboxZoneManager.runInZone`, inside the container of the bot's security zone, with no
  * environment, mounts, or credentials of the host, and never fall back to the host.
+ *
+ * The bots of a message may act through MCP, their pages, and their sandbox only if its sender set
+ * `acceptToolEvents` and has governed access, because those are the same actions that the governed
+ * routes protect.
  */
 export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
   const config: DaemonConfig = { ...DEFAULT_DAEMON_CONFIG, ...options.config };
@@ -428,6 +447,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
       `Binding to ${config.bindHost} requires TLS, because bearer tokens must not cross the network in plaintext. Set --tls-cert and --tls-key, or keep 127.0.0.1 behind an HTTPS proxy such as 'tailscale serve'.`
     );
   }
+  const schedulerIntervalMs = assertSchedulerInterval(options.schedulerIntervalMs ?? 0);
   const server =
     tls === undefined ? createHttpServer() : createHttpsServer({ cert: tls.cert, key: tls.key });
 
@@ -443,17 +463,39 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     allowStdioMcpServers: options.allowStdioMcpServers ?? false,
     ...(options.egressTransport === undefined ? {} : { egressTransport: options.egressTransport }),
     ...(options.egressResolver === undefined ? {} : { egressResolver: options.egressResolver }),
-    ...(options.mcpTransport === undefined ? {} : { mcpTransport: options.mcpTransport })
+    ...(options.mcpTransport === undefined ? {} : { mcpTransport: options.mcpTransport }),
+    sandboxExecutor: (_botId, zoneId, command) =>
+      sandboxes.runInZone(asSecurityZoneId(zoneId), command)
   });
-  const sandboxTransport = options.sandboxTransport ?? new DockerCliTransport();
-  const sandboxes = new SandboxZoneManager(new ZoneContainerDriver(sandboxTransport), {
+  const egressProxy: SandboxEgressProxy = new SandboxEgressProxy({
+    ...(options.egressResolver === undefined ? {} : { resolveHost: options.egressResolver }),
+    readPolicy: (zoneId) => sandboxes.getRegisteredZone(asSecurityZoneId(zoneId)),
+    onBlocked: ({ zoneId, destination, reason }) =>
+      controlPlane.auditSandbox(
+        `Blocked egress of sandbox zone '${zoneId}' to '${destination}'. ${reason}`
+      )
+  });
+  const sandboxTransport =
+    options.sandboxTransport ??
+    new DockerCliTransport({
+      egressProxy,
+      autoStartOrbStack: options.autoStartOrbStack ?? false
+    });
+  const sandboxes: SandboxZoneManager = new SandboxZoneManager(new ZoneContainerDriver(sandboxTransport), {
     persistPolicy: (spec) => controlPlane.saveSandboxPolicy(spec)
   });
   for (const zone of controlPlane.loadSandboxZones()) {
     sandboxes.registerZone(zone);
   }
+  const scheduler = new DaemonScheduler({
+    intervalMs: schedulerIntervalMs,
+    tick: () => controlPlane.tickRoutines(),
+    logError
+  });
   const routes = [
-    ...createRoutes(controlPlane, createProviderHealthCache(providers)),
+    ...createRoutes(controlPlane, createProviderHealthCache(providers), () =>
+      scheduler.getSchedulerStatus()
+    ),
     ...createSandboxRoutes(controlPlane, { zones: sandboxes, transport: sandboxTransport }),
     ...createMcpRoutes(controlPlane),
     ...createVaultRoutes(controlPlane),
@@ -495,12 +537,14 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     response.writeHead(204).end();
   }
 
+  function hasGovernedAccess(request: IncomingMessage): boolean {
+    return token.length === 0
+      ? options.dangerouslyAllowUnauthenticatedGovernedRoutesForTests === true
+      : isAuthorized(request.headers.authorization, token);
+  }
+
   function assertGovernedAccess(request: IncomingMessage): void {
-    const isAllowed =
-      token.length === 0
-        ? options.dangerouslyAllowUnauthenticatedGovernedRoutesForTests === true
-        : isAuthorized(request.headers.authorization, token);
-    if (!isAllowed) {
+    if (!hasGovernedAccess(request)) {
       throw new HttpError(
         401,
         "unauthorized",
@@ -531,7 +575,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
 
   async function writeEventStream(
     response: ServerResponse,
-    events: AsyncGenerator<DaemonStreamEvent, void, undefined>
+    events: AsyncGenerator<ChatStreamEvent, void, undefined>
   ): Promise<void> {
     const first = await events.next();
     response.writeHead(200, {
@@ -543,7 +587,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
       response,
       options.maxSseQueueBytes ?? DEFAULT_MAX_SSE_QUEUE_BYTES
     );
-    const sendEvent = (event: DaemonStreamEvent): void =>
+    const sendEvent = (event: ChatStreamEvent): void =>
       writer.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     const heartbeat = setInterval(() => writer.write(": keep-alive\n\n"), SSE_HEARTBEAT_MS);
     try {
@@ -596,8 +640,9 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     }
 
     const [pathname = "/", search = ""] = (request.url ?? "/").split("?", 2);
-    const isAuthenticated =
-      token.length === 0 || isAuthorized(request.headers.authorization, token);
+    const hasVerifiedBearer =
+      token.length > 0 && isAuthorized(request.headers.authorization, token);
+    const isAuthenticated = token.length === 0 || hasVerifiedBearer;
     const isOpen =
       (method === "GET" && pathname === HEALTH_PATH) || isWebhookDelivery(method, pathname);
     if (!isAuthenticated && !isOpen) {
@@ -615,7 +660,9 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
         params: match.params,
         query: new URLSearchParams(search),
         isAuthenticated,
+        hasVerifiedBearer,
         presentedBearer: parseBearer(request.headers.authorization),
+        hasGovernedAccess: hasGovernedAccess(request),
         requireGovernedAccess: () => assertGovernedAccess(request),
         readBody: () => readJsonBody(request),
         readOptionalBody: async () => (hasBody(request) ? readJsonBody(request) : {})
@@ -668,6 +715,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
       if (address === null || typeof address === "string") {
         throw new Error("The daemon did not bind to a TCP port.");
       }
+      scheduler.start();
       return {
         host: address.address,
         port: address.port,
@@ -677,6 +725,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     async close() {
       const closed = server.listening ? once(server, "close") : undefined;
       server.close();
+      await Promise.all([scheduler.stop(), egressProxy.close()]);
       await Promise.all([controlPlane.close(), sandboxes.dispose()]);
       await Promise.allSettled(streams);
       server.closeAllConnections();

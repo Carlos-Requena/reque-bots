@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { IdSchema, IsoTimestampSchema } from "./api.js";
-import { McpServerIdSchema, McpToolClassSchema, McpToolNameSchema } from "./mcp.js";
+import { McpToolClassSchema } from "./governance.js";
+import { McpServerIdSchema, McpToolNameSchema } from "./mcp.js";
 
 const ReasonSchema = z.string().trim().min(1).max(500);
 

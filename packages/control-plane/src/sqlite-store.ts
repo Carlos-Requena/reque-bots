@@ -18,12 +18,12 @@ import {
   PageRecordSchema,
   PendingApprovalRecordSchema,
   ProactivityStateSchema,
-  RoutineRecordSchema,
   RoutineRunRecordSchema,
   RoutineTriggerRecordSchema,
   SandboxZoneSpecSchema,
   SessionRecordSchema,
   SkillRecordSchema,
+  StoredRoutineRecordSchema,
   TeamKnowledgeProposalSchema,
   VaultSecretMetadataSchema,
   type AccountMemoryFact,
@@ -42,13 +42,13 @@ import {
   type PendingApprovalRecord,
   type PendingApprovalStatus,
   type ProactivityState,
-  type RoutineRecord,
   type RoutineRunRecord,
   type RoutineTriggerRecord,
   type SandboxZoneSpec,
   type SessionRecord,
   type SkillFilter,
   type SkillRecord,
+  type StoredRoutineRecord,
   type TeamKnowledgeProposal,
   type VaultSecretMetadata
 } from "@requena-bots/shared";
@@ -438,6 +438,11 @@ CREATE TABLE IF NOT EXISTS automation_sessions (
 ) STRICT;
 `;
 
+const BACKFILL_SESSION_KIND_SQL = `
+UPDATE sessions SET session_kind = automation_sessions.owner_kind
+FROM automation_sessions WHERE automation_sessions.session_id = sessions.id;
+`;
+
 const AUDIT_FIX_COLUMNS = [
   ["approval_rules", "bound_destination"],
   ["mcp_servers", "vault_secret_id"],
@@ -448,10 +453,15 @@ function applySql(sql: string): (database: DatabaseSync) => void {
   return (database) => database.exec(sql);
 }
 
-function addTextColumn(database: DatabaseSync, table: string, column: string): void {
+function addTextColumn(
+  database: DatabaseSync,
+  table: string,
+  column: string,
+  constraint = ""
+): void {
   const columns = database.prepare(`PRAGMA table_info(${table})`).all();
   if (!columns.some((info) => info["name"] === column)) {
-    database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT ${constraint}`);
   }
 }
 
@@ -467,6 +477,24 @@ function applyAutomation(database: DatabaseSync): void {
   database.exec(AUTOMATION_SCHEMA_SQL);
 }
 
+function applyCodeMode(database: DatabaseSync): void {
+  addTextColumn(
+    database,
+    "sessions",
+    "session_kind",
+    "NOT NULL DEFAULT 'chat' CHECK (session_kind IN ('chat', 'routine', 'proactivity', 'page'))"
+  );
+  database.exec(BACKFILL_SESSION_KIND_SQL);
+  addTextColumn(database, "routines", "code_script_json");
+  addTextColumn(
+    database,
+    "routines",
+    "execution_mode",
+    `NOT NULL DEFAULT 'llm' CHECK (execution_mode = 'llm'
+      OR (execution_mode = 'code' AND code_script_json IS NOT NULL))`
+  );
+}
+
 /** One step per schema version. Released steps never change; add a new one instead. */
 export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(INITIAL_SCHEMA_SQL),
@@ -474,7 +502,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(HARDEN_SCHEMA_SQL),
   applySql(GOVERNED_EGRESS_SCHEMA_SQL),
   applyAuditFixes,
-  applyAutomation
+  applyAutomation,
+  applyCodeMode
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -486,6 +515,7 @@ function optional(value: SQLOutputValue | undefined): SQLOutputValue | undefined
 }
 
 function toBot(row: Row): BotProfile {
+  const rejectedAtIso = optional(row["proactivity_rejected_at"]);
   return BotProfileSchema.parse({
     id: row["id"],
     name: row["name"],
@@ -495,13 +525,17 @@ function toBot(row: Row): BotProfile {
     securityZoneId: row["security_zone_id"],
     appearance: parseJson(row["appearance_json"]),
     compaction: { autoCompactAtTokens: row["auto_compact_at_tokens"] },
-    proactivity: { enabled: row["proactivity_enabled"] === 1 }
+    proactivity: {
+      enabled: row["proactivity_enabled"] === 1,
+      ...(rejectedAtIso === undefined ? {} : { rejectedAtIso })
+    }
   });
 }
 
 function toSession(row: Row): SessionRecord {
   return SessionRecordSchema.parse({
     id: row["id"],
+    sessionKind: row["session_kind"],
     botIds: parseJson(row["bot_ids_json"]),
     isGroupChat: row["is_group_chat"] === 1,
     title: row["title"],
@@ -756,13 +790,16 @@ function toRoutineTrigger(row: Row): RoutineTriggerRecord {
   }
 }
 
-function toRoutine(row: Row, triggers: readonly RoutineTriggerRecord[]): RoutineRecord {
-  return RoutineRecordSchema.parse({
+function toRoutine(row: Row, triggers: readonly RoutineTriggerRecord[]): StoredRoutineRecord {
+  const codeScript = optional(row["code_script_json"]);
+  return StoredRoutineRecordSchema.parse({
     id: row["id"],
     botId: row["bot_id"],
     name: row["name"],
     instructions: row["instructions"],
     skillId: optional(row["skill_id"]),
+    executionMode: row["execution_mode"],
+    ...(codeScript === undefined ? {} : { codeScript: parseJson(codeScript) }),
     enabled: row["enabled"] === 1,
     triggers,
     createdAtIso: row["created_at_iso"],
@@ -815,6 +852,10 @@ function flag(value: boolean): number {
   return value ? 1 : 0;
 }
 
+function scriptJson({ codeScript }: StoredRoutineRecord): string | null {
+  return codeScript === undefined ? null : JSON.stringify(codeScript);
+}
+
 export interface SealedVaultSecret {
   readonly metadata: VaultSecretMetadata;
   readonly sealedValue: string;
@@ -862,6 +903,8 @@ export interface CapabilityBinding {
  * Several stores may share one file: token counts are always derived inside the write transaction.
  *
  * - `appendMessage` stores a message and adds its tokens to the session atomically.
+ * - `listOpenApprovals` returns the approvals of an action that are pending, or allowed once and not
+ *   spent, newest first. `spendApproval` spends an approval and returns false if it was spent before.
  * - `applyCompaction` swaps messages for a summary and recounts the window. It returns undefined,
  *   without writing, if the window changed since `base` was read.
  */
@@ -970,10 +1013,11 @@ export class SqliteStore {
 
   insertSession(session: SessionRecord): void {
     this.run(
-      `INSERT INTO sessions (id, bot_ids_json, is_group_chat, title, active_tokens,
+      `INSERT INTO sessions (id, session_kind, bot_ids_json, is_group_chat, title, active_tokens,
          compaction_count, compacted_summary, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       session.id,
+      session.sessionKind ?? "chat",
       JSON.stringify(session.botIds),
       flag(session.isGroupChat),
       session.title,
@@ -1233,6 +1277,25 @@ export class SqliteStore {
     return row === undefined ? undefined : toApproval(row);
   }
 
+  listOpenApprovals(
+    action: Pick<PendingApprovalRecord, "sessionId" | "botId" | "actionKey" | "originatingUser">,
+    resolvedAfterIso: string
+  ): readonly PendingApprovalRecord[] {
+    return this.rows(
+      `SELECT * FROM approvals
+       WHERE session_id = ? AND bot_id = ? AND action_key = ? AND originating_user = ?
+         AND is_background_routine = 0 AND is_proactive_background = 0
+         AND (status = 'pending' OR (status = 'allow_once' AND resolved_at > ?))
+         AND NOT EXISTS (SELECT 1 FROM capability_tokens WHERE approval_id = approvals.id)
+       ORDER BY seq DESC`,
+      action.sessionId,
+      action.botId,
+      action.actionKey,
+      action.originatingUser,
+      resolvedAfterIso
+    ).map(toApproval);
+  }
+
   listApprovals(status?: PendingApprovalStatus): readonly PendingApprovalRecord[] {
     const rows =
       status === undefined
@@ -1477,6 +1540,18 @@ export class SqliteStore {
         binding.skillHash,
         expiresAtIso
       ) === 1
+    );
+  }
+
+  spendApproval(tokenHash: string, binding: CapabilityBinding, atIso: string): boolean {
+    return this.transaction(
+      () =>
+        this.insertCapabilityToken(tokenHash, binding, atIso) &&
+        this.run(
+          "UPDATE capability_tokens SET consumed_at_iso = ? WHERE token_hash = ?",
+          atIso,
+          tokenHash
+        ) === 1
     );
   }
 
@@ -1860,42 +1935,46 @@ export class SqliteStore {
     );
   }
 
-  insertRoutine(routine: RoutineRecord): void {
+  insertRoutine(routine: StoredRoutineRecord): void {
     this.run(
-      `INSERT INTO routines (id, bot_id, name, instructions, skill_id, enabled, created_at_iso,
-         updated_at_iso)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO routines (id, bot_id, name, instructions, skill_id, execution_mode,
+         code_script_json, enabled, created_at_iso, updated_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       routine.id,
       routine.botId,
       routine.name,
       routine.instructions,
       routine.skillId ?? null,
+      routine.executionMode,
+      scriptJson(routine),
       flag(routine.enabled),
       routine.createdAtIso,
       routine.updatedAtIso
     );
   }
 
-  updateRoutine(routine: RoutineRecord): void {
+  updateRoutine(routine: StoredRoutineRecord): void {
     this.run(
-      `UPDATE routines SET name = ?, instructions = ?, skill_id = ?, enabled = ?,
-         updated_at_iso = ?
+      `UPDATE routines SET name = ?, instructions = ?, skill_id = ?, execution_mode = ?,
+         code_script_json = ?, enabled = ?, updated_at_iso = ?
        WHERE id = ?`,
       routine.name,
       routine.instructions,
       routine.skillId ?? null,
+      routine.executionMode,
+      scriptJson(routine),
       flag(routine.enabled),
       routine.updatedAtIso,
       routine.id
     );
   }
 
-  getRoutine(id: string): RoutineRecord | undefined {
+  getRoutine(id: string): StoredRoutineRecord | undefined {
     const row = this.row("SELECT * FROM routines WHERE id = ?", id);
     return row === undefined ? undefined : toRoutine(row, this.listRoutineTriggers(id));
   }
 
-  listRoutines(botId?: string): readonly RoutineRecord[] {
+  listRoutines(botId?: string): readonly StoredRoutineRecord[] {
     return this.rows(
       "SELECT * FROM routines WHERE bot_id = COALESCE(?, bot_id) ORDER BY seq",
       botId ?? null

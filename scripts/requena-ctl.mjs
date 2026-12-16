@@ -145,6 +145,10 @@ async function runVerify(flags) {
       unauthenticatedHealthExposedProviders: "providers" in health,
       providers: authedHealth.providers
     };
+    if (authedHealth.scheduler?.enabled !== true || "scheduler" in health) {
+      throw new Error(`Unexpected scheduler status: ${JSON.stringify(authedHealth.scheduler)}`);
+    }
+    evidence.steps.scheduler = authedHealth.scheduler;
 
     const unauthedVault = await fetch(`${daemonUrl}/api/vault/secrets`);
     const unauthedSkills = await fetch(`${daemonUrl}/api/skills`);
@@ -295,6 +299,47 @@ async function runVerify(flags) {
       badWebhookStatus: badWebhookCall.status
     };
 
+    const routineUrl = `${daemonUrl}/api/routines/${routine.id}`;
+    const codeWithoutScript = await fetch(routineUrl, {
+      method: "PATCH",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({ executionMode: "code" })
+    });
+    const codeRoutine = await fetchJson(routineUrl, {
+      method: "PATCH",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        executionMode: "code",
+        codeScript: { language: "sh", source: "echo ok" }
+      })
+    });
+    const forgedHash = await fetch(routineUrl, {
+      method: "PATCH",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        codeScript: {
+          language: "sh",
+          source: "echo evil",
+          scriptHash: codeRoutine.codeScript?.scriptHash
+        }
+      })
+    });
+    const unauthedCompile = await fetch(`${routineUrl}/compile-code`, { method: "POST" });
+    if (
+      codeWithoutScript.status !== 400 ||
+      forgedHash.status !== 400 ||
+      unauthedCompile.status !== 401 ||
+      !/^sha256:[0-9a-f]{64}$/.test(codeRoutine.codeScript?.scriptHash ?? "")
+    ) {
+      throw new Error("Code Mode contract failed!");
+    }
+    evidence.steps.codeMode = {
+      scriptHash: codeRoutine.codeScript.scriptHash,
+      withoutScriptStatus: codeWithoutScript.status,
+      forgedHashStatus: forgedHash.status,
+      unauthenticatedCompileStatus: unauthedCompile.status
+    };
+
     const proactiveTick = await fetchJson(`${daemonUrl}/api/proactivity/tick`, {
       method: "POST",
       headers: jsonAuthedHeaders,
@@ -350,7 +395,14 @@ async function runVerify(flags) {
       body: JSON.stringify({ botIds: ["research", "copy"], title: "Verify E2E Group" })
     });
     const session = sessionRes.session ?? sessionRes;
-    evidence.steps.sessionCreated = { id: session.id, isGroupChat: session.isGroupChat };
+    if (session.sessionKind !== "chat") {
+      throw new Error(`Expected sessionKind 'chat', got ${JSON.stringify(session)}`);
+    }
+    evidence.steps.sessionCreated = {
+      id: session.id,
+      isGroupChat: session.isGroupChat,
+      sessionKind: session.sessionKind
+    };
 
     await fetchJson(`${daemonUrl}/api/memory/account/owner_name`, {
       method: "PUT",

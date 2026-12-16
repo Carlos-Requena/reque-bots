@@ -16,9 +16,13 @@ export {
   DurableControlPlane,
   type CompactionResult,
   type DurableControlPlaneOptions,
-  type MemorySnapshot
+  type MemorySnapshot,
+  type SendMessageOptions
 } from "./durable.js";
+export { hashCodeScript, type SandboxExecutor } from "./code-mode.js";
 export type { CorrelationInput, RecordActionInput } from "./context.js";
+export { resolveHostAddresses } from "./egress.js";
+export { isPublicIpAddress } from "./public-address.js";
 export type {
   EgressRequest,
   EgressResolver,

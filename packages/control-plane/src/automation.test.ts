@@ -6,14 +6,14 @@ import { DatabaseSync } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
   AUTOMATION_RATE_LIMIT_MESSAGE,
-  DaemonStreamEventSchema,
+  ChatStreamEventSchema,
   MAX_ACCOUNT_RUNS_PER_HOUR,
   MAX_HANDOFF_DEPTH,
   MAX_ROUTINE_RUNS_PER_HOUR,
   MAX_RUN_HISTORY_PER_ROUTINE,
   type CreateMcpServerRequest,
   type CreateSkillRequest,
-  type DaemonStreamEvent,
+  type ChatStreamEvent,
   type InvokeMcpToolRequest,
   type PendingApprovalRecord,
   type ProviderStreamChunk,
@@ -123,11 +123,11 @@ function rawDatabase<T>(work: (database: DatabaseSync) => T): T {
 }
 
 async function collect(
-  events: AsyncIterable<DaemonStreamEvent>
-): Promise<readonly DaemonStreamEvent[]> {
-  const collected: DaemonStreamEvent[] = [];
+  events: AsyncIterable<ChatStreamEvent>
+): Promise<readonly ChatStreamEvent[]> {
+  const collected: ChatStreamEvent[] = [];
   for await (const event of events) {
-    collected.push(DaemonStreamEventSchema.parse(event));
+    collected.push(ChatStreamEventSchema.parse(event));
   }
   return collected;
 }
@@ -180,7 +180,7 @@ describe("mentions", () => {
 });
 
 describe("group chats", () => {
-  const speakers = (events: readonly DaemonStreamEvent[]) =>
+  const speakers = (events: readonly ChatStreamEvent[]) =>
     events.flatMap((event) => (event.type === "turn_started" ? [event.botId] : []));
 
   it("holds 2-6 unique bots", () => {

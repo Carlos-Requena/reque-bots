@@ -45,7 +45,13 @@ export type InferenceHookEvent =
         readonly arguments: Readonly<Record<string, unknown>>;
       };
     }
-  | { readonly stage: "post_response"; readonly text: string };
+  | { readonly stage: "post_response"; readonly text: string }
+  | {
+      readonly stage: "pre_model" | "post_response";
+      readonly routineId: string;
+      readonly language: string;
+      readonly skillId?: string;
+    };
 
 export interface InferenceHookScope {
   readonly botId: string;
@@ -80,8 +86,12 @@ function hookBinding(hookId: string): string {
  *   decision. Only the circuit breaker state is read live.
  * - `probe` measures an endpoint with a signed `health_probe` that carries no conversation data.
  *
- * Only `post_response` text can be redacted. A `redact` decision at any other stage, or one that
- * leaves no text, blocks. `isEnforcing` tells whether a snapshot may change or withhold its subject.
+ * An event that names a `routineId` concerns a script draft. It holds only metadata, because the
+ * instructions, the skill, and the script of a routine never leave the machine for a hook.
+ *
+ * Only `post_response` text can be redacted. A `redact` decision at any other stage, on an event
+ * without text, or one that leaves no text, blocks. `isEnforcing` tells whether a snapshot may change
+ * or withhold its subject.
  */
 export class InferenceHookEngine {
   constructor(
@@ -314,6 +324,7 @@ export class InferenceHookEngine {
     const canRedact =
       decision.decision === "redact" &&
       event.stage === "post_response" &&
+      "text" in event &&
       decision.redactedText.trim().length > 0;
     return this.enforce(
       hook,

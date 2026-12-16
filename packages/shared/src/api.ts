@@ -6,7 +6,7 @@ import {
   SubscriptionProviderSchema,
   type BotProfile
 } from "./bot.js";
-import { ApprovalUserActionSchema } from "./governance.js";
+import { ApprovalUserActionSchema, McpToolClassSchema } from "./governance.js";
 import {
   asConversationId,
   asDecisionId,
@@ -18,6 +18,9 @@ import {
   type TurnId
 } from "./ids.js";
 import { RalseiAppearanceSchema } from "./ralsei.js";
+import { IsoTimestampSchema } from "./time.js";
+
+export { IsoTimestampSchema } from "./time.js";
 
 export const MIN_GROUP_CHAT_BOTS = 2;
 export const MAX_GROUP_CHAT_BOTS = 6;
@@ -43,17 +46,17 @@ const BotIdsSchema = z
     message: "A session cannot contain the same bot twice."
   });
 
-/** Accepts any ISO-8601 instant and normalizes it to UTC so stored values sort chronologically. */
-export const IsoTimestampSchema = z
-  .string()
-  .datetime({ offset: true })
-  .transform((value) => new Date(value).toISOString());
-
 export const AccountMemoryKeySchema = z.string().trim().min(1).max(128);
 
+/** What a session holds: a conversation with the owner, or the transcript of an automation. */
+export const SessionKindSchema = z.enum(["chat", "routine", "proactivity", "page"]);
+export type SessionKind = z.infer<typeof SessionKindSchema>;
+
+/** The control plane always sends `sessionKind`. A record built elsewhere may leave it out. */
 export const SessionRecordSchema = z
   .object({
     id: IdSchema,
+    sessionKind: SessionKindSchema.optional(),
     botIds: BotIdsSchema,
     isGroupChat: z.boolean(),
     title: z.string().trim().min(1).max(200),
@@ -66,12 +69,13 @@ export const SessionRecordSchema = z
   .strict();
 export type SessionRecord = z.infer<typeof SessionRecordSchema>;
 
+/** A `tool` message holds the scrubbed result of an action that a bot asked for in its reply. */
 export const MessageRecordSchema = z
   .object({
     id: IdSchema,
     sessionId: IdSchema,
     turnId: IdSchema,
-    role: z.enum(["user", "assistant", "system", "handoff"]),
+    role: z.enum(["user", "assistant", "system", "handoff", "tool"]),
     authorBotId: IdSchema.optional(),
     content: z.string().min(1),
     estimatedTokens: z.number().int().nonnegative(),
@@ -267,7 +271,8 @@ export const ActionRecordingKindSchema = z.enum([
   "skill_activated",
   "mcp_tool_call",
   "vault_egress",
-  "inference_hook"
+  "inference_hook",
+  "code_routine_executed"
 ]);
 export type ActionRecordingKind = z.infer<typeof ActionRecordingKindSchema>;
 
@@ -352,12 +357,72 @@ export const BotHandoffEventSchema = z
   .strict();
 export type BotHandoffEvent = z.infer<typeof BotHandoffEventSchema>;
 
-/** Every event of a message stream. A 1:1 chat never sends `bot_handoff`. */
-export const DaemonStreamEventSchema = z.discriminatedUnion("type", [
+export const ToolActionKindSchema = z.enum(["mcp", "sandbox_exec", "page_update"]);
+export type ToolActionKind = z.infer<typeof ToolActionKindSchema>;
+
+const ToolActionFields = {
+  sessionId: IdSchema,
+  turnId: IdSchema,
+  toolCallId: IdSchema,
+  kind: ToolActionKindSchema,
+  serverId: z.string().min(1).max(128),
+  toolName: z.string().min(1).max(128)
+} as const;
+
+/**
+ * An action that a bot asked for in its reply has ended. `blocked` covers refusals and failures, and
+ * `message` is the stored `tool` message, whose text is scrubbed and bounded. If the turn goes on,
+ * the bot answers again with that message in view. Actions outside MCP use the server ids `sandbox`
+ * and `pages`, and `kind` tells them apart from a real server of that name.
+ */
+export const ToolResultEventSchema = z
+  .object({
+    ...ToolActionFields,
+    type: z.literal("tool_result"),
+    status: z.enum(["completed", "blocked"]),
+    toolClass: McpToolClassSchema.optional(),
+    message: MessageRecordSchema
+  })
+  .strict();
+export type ToolResultEvent = z.infer<typeof ToolResultEventSchema>;
+
+/**
+ * An action waits for the owner, and the turn ends without running it. Once the owner allows it, the
+ * bot runs it by sending the same action again in a later turn of the same session.
+ */
+export const ToolApprovalRequiredEventSchema = z
+  .object({
+    ...ToolActionFields,
+    type: z.literal("tool_approval_required"),
+    toolClass: McpToolClassSchema,
+    approval: PendingApprovalRecordSchema
+  })
+  .strict();
+export type ToolApprovalRequiredEvent = z.infer<typeof ToolApprovalRequiredEventSchema>;
+export type ToolBridgeEvent = ToolResultEvent | ToolApprovalRequiredEvent;
+
+/** Every event of a message stream. */
+export const ChatStreamEventSchema = z.discriminatedUnion("type", [
   ...TURN_EVENT_SCHEMAS,
-  BotHandoffEventSchema
+  BotHandoffEventSchema,
+  ToolResultEventSchema,
+  ToolApprovalRequiredEventSchema
 ]);
-export type DaemonStreamEvent = z.infer<typeof DaemonStreamEventSchema>;
+export type ChatStreamEvent = z.infer<typeof ChatStreamEventSchema>;
+
+/** The stream events that predate tool actions. */
+export type DaemonStreamEvent = Exclude<ChatStreamEvent, ToolBridgeEvent>;
+
+/**
+ * `ChatStreamEventSchema`, typed for clients that do not know tool actions yet. A stream holds
+ * `tool_result` and `tool_approval_required` only if its message set `acceptToolEvents`, and a client
+ * that sets it must use `ChatStreamEventSchema`.
+ */
+export const DaemonStreamEventSchema = ChatStreamEventSchema as z.ZodType<
+  ChatStreamEvent,
+  z.ZodTypeDef,
+  unknown
+> as z.ZodType<DaemonStreamEvent, z.ZodTypeDef, unknown>;
 
 /** The events of a single bot turn, which is all that a 1:1 chat streams. */
 export type DaemonSseEvent = Exclude<DaemonStreamEvent, BotHandoffEvent>;
@@ -412,6 +477,10 @@ export const CreateSessionRequestSchema = z
   );
 export type CreateSessionRequest = z.infer<typeof CreateSessionRequestSchema>;
 
+/**
+ * `acceptToolEvents: true` tells that the client handles `tool_result` and `tool_approval_required`.
+ * Only then may the bots of this message act, and only then does its stream hold those events.
+ */
 export const SendMessageRequestSchema = z
   .object({
     content: z
@@ -419,7 +488,8 @@ export const SendMessageRequestSchema = z
       .max(MAX_MESSAGE_CHARS)
       .refine((value) => value.trim().length > 0, { message: "Message content cannot be blank." }),
     botId: IdSchema.optional(),
-    user: UserSchema.optional()
+    user: UserSchema.optional(),
+    acceptToolEvents: z.boolean().optional()
   })
   .strict();
 export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>;
@@ -466,6 +536,17 @@ export const CreateApprovalRequestSchema = z
   })
   .strict();
 export type CreateApprovalRequest = z.input<typeof CreateApprovalRequestSchema>;
+
+/** State of the loop that starts due routines. `lastTickAtIso` is null until the first tick. */
+export const SchedulerStatusSchema = z
+  .object({
+    enabled: z.boolean(),
+    intervalMs: z.number().int().nonnegative(),
+    lastTickAtIso: IsoTimestampSchema.nullable(),
+    totalTicks: z.number().int().nonnegative()
+  })
+  .strict();
+export type SchedulerStatus = z.infer<typeof SchedulerStatusSchema>;
 
 export const DecideApprovalRequestSchema = z
   .object({ action: ApprovalUserActionSchema, user: UserSchema.default(DEFAULT_OWNER_USER) })

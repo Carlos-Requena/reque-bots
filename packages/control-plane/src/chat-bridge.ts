@@ -1,0 +1,644 @@
+import { createHash, randomUUID } from "node:crypto";
+import { SandboxZoneError } from "@requena-bots/sandbox";
+import {
+  BOT_ACTION_FENCE,
+  BotActionSchema,
+  classifyMcpTool,
+  CommentOnPageBlockRequestSchema,
+  isInertPageText,
+  MAX_TOOL_ROUNDS,
+  McpApprovalParametersSchema,
+  type BotAction,
+  type BotProfile,
+  type CommentOnPageBlockRequest,
+  type CreateApprovalRequest,
+  type InvokeMcpToolRequest,
+  type McpInvocationOutcome,
+  type McpToolClass,
+  type PageRecord,
+  type PendingApprovalRecord,
+  type PolicyEvaluationResult,
+  type ToolActionDescriptor,
+  type ToolActionKind
+} from "@requena-bots/shared";
+import { canonicalJson } from "./canonical.js";
+import { SANDBOX_UNAVAILABLE, type SandboxExecutor } from "./code-mode.js";
+import { newId, type CorrelationInput, type GovernanceContext } from "./context.js";
+import { raceAbort } from "./egress.js";
+import { ControlPlaneError, parseInput } from "./errors.js";
+import { splitFencedBlocks } from "./fences.js";
+import type { InferenceHookEngine } from "./hooks.js";
+import { sanitizeShellExcerpt } from "./observability.js";
+import { requireUsableSkill } from "./skills.js";
+import { estimateTokens, truncateUtf8 } from "./text.js";
+import type { ApprovalRequestOutcome } from "./workflow.js";
+
+/** The action key of a command that a bot runs in its sandbox zone from a chat. */
+export const SANDBOX_EXEC_ACTION = "sandbox.exec";
+/** The action key of a comment on, or a replacement of, a page block without any button. */
+export const PAGE_UPDATE_ACTION = "page.update";
+/** The action key of a page update that touches, adds, or removes an action button. */
+export const PAGE_BUTTON_ACTION = "page.update_action";
+
+export interface ChatActionBridgeDeps {
+  readonly context: GovernanceContext;
+  readonly hooks: InferenceHookEngine;
+  readonly executor: SandboxExecutor | undefined;
+  readonly invokeMcp: (
+    serverId: string,
+    request: InvokeMcpToolRequest
+  ) => Promise<McpInvocationOutcome>;
+  readonly currentDestination: (serverId: string) => string | undefined;
+  readonly evaluateToolCall: (
+    botId: string,
+    action: Omit<ToolActionDescriptor, "proactivityEnabled">
+  ) => PolicyEvaluationResult;
+  readonly requestApproval: (request: CreateApprovalRequest) => ApprovalRequestOutcome;
+  readonly recordStandingGrant: (
+    request: CreateApprovalRequest,
+    reason: string
+  ) => PendingApprovalRecord;
+  readonly commentOnBlock: (
+    pageId: string,
+    blockId: string,
+    comment: CommentOnPageBlockRequest
+  ) => PageRecord;
+}
+
+export interface BotActionScope {
+  readonly bot: BotProfile;
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly user: string;
+}
+
+type ActionIdentity = Pick<PendingApprovalRecord, "turnId" | "toolCallId">;
+
+export interface BotActionTarget {
+  readonly kind: ToolActionKind;
+  readonly serverId: string;
+  readonly toolName: string;
+  readonly toolCallId: string;
+}
+
+/** `text` and every refusal in it are scrubbed, bounded, and free of paths and upstream details. */
+export type BotActionOutcome = BotActionTarget &
+  (
+    | {
+        readonly status: "completed" | "blocked";
+        readonly toolClass?: McpToolClass | undefined;
+        readonly text: string;
+      }
+    | {
+        readonly status: "approval_required";
+        readonly toolClass: McpToolClass;
+        readonly approval: PendingApprovalRecord;
+      }
+  );
+
+export type ParsedBotAction =
+  | { readonly kind: "none" }
+  | { readonly kind: "invalid" }
+  | { readonly kind: "action"; readonly action: BotAction };
+
+type Effect<T extends BotAction["kind"]> = Extract<BotAction, { kind: T }>;
+
+type EffectResult =
+  | { readonly status: "completed"; readonly toolClass: McpToolClass; readonly text: string }
+  | {
+      readonly status: "approval_required";
+      readonly toolClass: McpToolClass;
+      readonly approval: PendingApprovalRecord;
+    };
+
+interface GovernedEffect {
+  readonly actionKey: string;
+  readonly parameters: Readonly<Record<string, unknown>>;
+  readonly toolClass: McpToolClass;
+  readonly target: { readonly host: string; readonly path: string; readonly method: string };
+}
+
+interface PageEffect extends GovernedEffect {
+  readonly request: CommentOnPageBlockRequest;
+}
+
+interface Authorization {
+  readonly status: "authorized";
+  readonly request: CreateApprovalRequest;
+  readonly granted: PendingApprovalRecord | undefined;
+  readonly correlation: CorrelationInput;
+}
+
+const REUSE_APPROVAL_MS = 30 * 60 * 1000;
+const MANIFEST_BUDGET_TOKENS = 3_000;
+const MAX_DESCRIPTION_BYTES = 160;
+const MCP_FAILED = "The MCP server could not complete this call.";
+const ACTION_FAILED = "This action failed inside the daemon.";
+const COMMAND_REFUSED = "The sandbox refused this command. Commands cannot carry credentials.";
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Reads the action of a finished reply: the first valid top-level `requena-action` block. Every
+ * other block is ignored, so a reply runs at most one action.
+ */
+export function parseBotAction(reply: string): ParsedBotAction {
+  const blocks = splitFencedBlocks(reply).blocks.filter(({ info }) => info === BOT_ACTION_FENCE);
+  for (const { content } of blocks) {
+    const parsed = BotActionSchema.safeParse(parseJson(content));
+    if (parsed.success) {
+      return { kind: "action", action: parsed.data };
+    }
+  }
+  return { kind: blocks.length === 0 ? "none" : "invalid" };
+}
+
+function describeCommand(
+  bot: BotProfile,
+  { argv, timeoutSeconds }: Effect<"sandbox_exec">
+): GovernedEffect {
+  const { securityZoneId: zoneId } = bot;
+  return {
+    actionKey: SANDBOX_EXEC_ACTION,
+    parameters: { argv, timeoutSeconds, zoneId },
+    toolClass: "destructive",
+    target: { host: zoneId, path: "/", method: "EXEC" }
+  };
+}
+
+function isSameEffect(
+  left: Pick<GovernedEffect, "actionKey" | "parameters">,
+  right: Pick<GovernedEffect, "actionKey" | "parameters">
+): boolean {
+  return (
+    left.actionKey === right.actionKey &&
+    canonicalJson(left.parameters) === canonicalJson(right.parameters)
+  );
+}
+
+function describeMcpResult(result: Readonly<Record<string, unknown>>): string {
+  const { content, structuredContent } = result;
+  const texts = Array.isArray(content)
+    ? content.map((item: unknown) =>
+        typeof item === "object" && item !== null && "text" in item && typeof item.text === "string"
+          ? item.text
+          : undefined
+      )
+    : [];
+  const isPlainText =
+    structuredContent === undefined && texts.length > 0 && !texts.includes(undefined);
+  return isPlainText ? texts.join("\n") : JSON.stringify(result);
+}
+
+/**
+ * Lets a bot act from a chat without giving its CLI any write access. The bot writes one
+ * `requena-action` block in its reply, and the control plane runs it through the engine that already
+ * governs that kind of action. The block itself has no authority.
+ *
+ * - `mcp` goes through the MCP gateway, with its approvals, hooks, and single-use capabilities.
+ * - `sandbox_exec` runs only in the zone of the bot, after the owner allowed that exact command. No
+ *   standing rule replaces that. An approval is spent before the command starts.
+ * - `page_update` comments on a block of a page that the bot owns, or replaces that block. Both the
+ *   comment and the block must be inert. It waits for the owner, unless a standing rule allows
+ *   `page.update`. If the block is or becomes an action button, it is `page.update_action`, which
+ *   no rule can allow. An approval covers the block as it was when the bot asked: if the block changed
+ *   since, the owner is asked again.
+ *
+ * An action that repeats one whose approval is still open, for the same bot, session, and user, uses
+ * that approval. This is how an approved action runs: the bot sends it again in a later turn. An
+ * approval can be used for 30 minutes after the owner allowed it.
+ *
+ * `describeActions` lists what a bot may ask for right now, or returns undefined if there is nothing.
+ */
+export class ChatActionBridge {
+  constructor(private readonly deps: ChatActionBridgeDeps) {}
+
+  describeActions(bot: BotProfile): string | undefined {
+    const entries = [...this.describeSandbox(bot), ...this.describePages(bot), ...this.describeMcp()];
+    if (entries.length === 0) {
+      return undefined;
+    }
+    let remaining = MANIFEST_BUDGET_TOKENS;
+    const included = entries.filter((entry) => {
+      remaining -= estimateTokens(entry);
+      return remaining >= 0;
+    });
+    const omitted = entries.length - included.length;
+    return [
+      `To act, end your reply with one block like this, holding one JSON object from the list below. One action per reply, and at most ${MAX_TOOL_ROUNDS} per turn. You then get its result and answer again.`,
+      `\`\`\`${BOT_ACTION_FENCE}\n{"kind":"..."}\n\`\`\``,
+      "Read tools run at once. Anything else waits for the owner. After the owner allows it, send exactly the same block again to run it. Never claim that an action ran before you see its result.",
+      ...included,
+      ...(omitted === 0 ? [] : [`(${omitted} more actions omitted)`])
+    ].join("\n");
+  }
+
+  async run(scope: BotActionScope, action: BotAction): Promise<BotActionOutcome> {
+    let identity: ActionIdentity = { turnId: scope.turnId, toolCallId: newId("call") };
+    try {
+      identity = this.findOpenApproval(scope, action) ?? identity;
+      const result = await this.dispatch(scope, action, identity);
+      const target = this.describeTarget(action, identity);
+      return result.status === "completed"
+        ? { ...target, ...result, text: sanitizeShellExcerpt(result.text) }
+        : { ...target, ...result };
+    } catch (error) {
+      const target = this.describeTarget(action, identity);
+      const text = this.describeRefusal(action.kind, error);
+      this.deps.context.audit(
+        "tool_call",
+        {
+          conversationId: scope.sessionId,
+          turnId: scope.turnId,
+          toolCallId: target.toolCallId
+        },
+        `Action '${target.serverId}.${target.toolName}' of bot '${scope.bot.id}' did not complete: ${text}`
+      );
+      return { ...target, status: "blocked", text };
+    }
+  }
+
+  private dispatch(
+    scope: BotActionScope,
+    action: BotAction,
+    identity: ActionIdentity
+  ): Promise<EffectResult> {
+    switch (action.kind) {
+      case "mcp":
+        return this.runMcp(scope, action, identity);
+      case "sandbox_exec":
+        return this.runCommand(scope, action, identity);
+      case "page_update":
+        return this.updatePage(scope, action, identity);
+    }
+  }
+
+  private describeTarget(action: BotAction, { toolCallId }: ActionIdentity): BotActionTarget {
+    const { kind } = action;
+    switch (kind) {
+      case "mcp":
+        return { kind, serverId: action.serverId, toolName: action.toolName, toolCallId };
+      case "sandbox_exec":
+        return { kind, serverId: "sandbox", toolName: "exec", toolCallId };
+      case "page_update":
+        return { kind, serverId: "pages", toolName: "update", toolCallId };
+    }
+  }
+
+  private findOpenApproval(
+    scope: BotActionScope,
+    action: BotAction
+  ): PendingApprovalRecord | undefined {
+    const { store, now } = this.deps.context;
+    const { bot, sessionId, user } = scope;
+    let actionKey: string;
+    let covers: (approval: PendingApprovalRecord) => boolean;
+    if (action.kind === "mcp") {
+      actionKey = `mcp.${action.serverId}.${action.toolName}`;
+      covers = (approval) => this.coversMcpCall(approval, bot, action);
+    } else {
+      const effect =
+        action.kind === "sandbox_exec"
+          ? describeCommand(bot, action)
+          : this.describePageUpdate(bot, action);
+      ({ actionKey } = effect);
+      covers = (approval) => isSameEffect(approval, effect);
+    }
+    return store
+      .listOpenApprovals(
+        { sessionId, botId: bot.id, actionKey, originatingUser: user },
+        new Date(now().getTime() - REUSE_APPROVAL_MS).toISOString()
+      )
+      .find(covers);
+  }
+
+  private async runMcp(
+    scope: BotActionScope,
+    action: Effect<"mcp">,
+    identity: ActionIdentity
+  ): Promise<EffectResult> {
+    const outcome = await this.deps.invokeMcp(action.serverId, {
+      sessionId: scope.sessionId,
+      turnId: identity.turnId,
+      toolCallId: identity.toolCallId,
+      botId: scope.bot.id,
+      toolName: action.toolName,
+      arguments: action.arguments,
+      skillId: action.skillId,
+      originatingUser: scope.user
+    });
+    return outcome.status === "completed"
+      ? {
+          status: "completed",
+          toolClass: outcome.toolClass,
+          text: describeMcpResult(outcome.result)
+        }
+      : outcome;
+  }
+
+  private coversMcpCall(
+    approval: PendingApprovalRecord,
+    bot: BotProfile,
+    action: Effect<"mcp">
+  ): boolean {
+    const parameters = McpApprovalParametersSchema.safeParse(approval.parameters).data;
+    const skillHash =
+      action.skillId === undefined
+        ? undefined
+        : requireUsableSkill(this.deps.context.store, action.skillId, bot.id).contentHash;
+    return (
+      parameters !== undefined &&
+      parameters.target.skillHash === skillHash &&
+      parameters.target.destination === this.deps.currentDestination(action.serverId) &&
+      canonicalJson(parameters.arguments) === canonicalJson(action.arguments)
+    );
+  }
+
+  private async runCommand(
+    scope: BotActionScope,
+    action: Effect<"sandbox_exec">,
+    identity: ActionIdentity
+  ): Promise<EffectResult> {
+    const { context, executor } = this.deps;
+    const { bot } = scope;
+    const { argv, timeoutSeconds } = action;
+    const zoneId = bot.securityZoneId;
+    if (executor === undefined) {
+      throw new ControlPlaneError("forbidden", SANDBOX_UNAVAILABLE);
+    }
+    const effect = describeCommand(bot, action);
+    const authorization = this.authorize(scope, identity, effect);
+    if (authorization.status !== "authorized") {
+      return authorization;
+    }
+    const { correlation } = authorization;
+    await this.checkToolHooks(scope, correlation, "exec", effect.toolClass, { argv });
+    this.spend(authorization, effect);
+
+    const startedAt = performance.now();
+    const result = await raceAbort(
+      executor(bot.id, zoneId, { argv, timeoutSeconds }),
+      context.shutdown
+    );
+    context.audit(
+      "tool_call",
+      correlation,
+      `Bot '${bot.id}' ran a command in zone '${zoneId}' (exit ${result.exitCode}).`
+    );
+    context.recordAction({
+      eventKind: "shell_command",
+      correlation,
+      metadata: {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.agent.id": bot.id,
+        "gen_ai.tool.name": SANDBOX_EXEC_ACTION,
+        "requena.sandbox.zone_id": zoneId,
+        "requena.shell.exit_code": result.exitCode,
+        "requena.shell.duration_ms": Math.round(performance.now() - startedAt)
+      },
+      shellText: argv.join(" ")
+    });
+    const streams = [result.stdout, result.stderr].filter((stream) => stream.trim().length > 0);
+    return {
+      status: "completed",
+      toolClass: "destructive",
+      text: [`Exit code: ${result.exitCode}`, ...streams].join("\n")
+    };
+  }
+
+  private authorize(
+    scope: BotActionScope,
+    { turnId, toolCallId }: ActionIdentity,
+    { actionKey, parameters, toolClass }: GovernedEffect
+  ): Authorization | Extract<EffectResult, { status: "approval_required" }> {
+    const request: CreateApprovalRequest = {
+      sessionId: scope.sessionId,
+      turnId,
+      toolCallId,
+      botId: scope.bot.id,
+      actionKey,
+      parameters,
+      readOnlyHint: false,
+      originatingUser: scope.user
+    };
+    const { approval: granted, verdict, reason } = this.deps.requestApproval(request);
+    if (granted?.status === "pending") {
+      return { status: "approval_required", toolClass, approval: granted };
+    }
+    if (verdict !== "allow") {
+      throw new ControlPlaneError("forbidden", reason);
+    }
+    return {
+      status: "authorized",
+      request,
+      granted,
+      correlation: {
+        conversationId: scope.sessionId,
+        turnId: scope.turnId,
+        toolCallId,
+        decisionId: granted?.decisionId
+      }
+    };
+  }
+
+  private spend(
+    { request, granted }: Authorization,
+    { actionKey, parameters, target }: GovernedEffect
+  ): void {
+    const { context, evaluateToolCall, recordStandingGrant } = this.deps;
+    context.store.transaction(() => {
+      const policy = evaluateToolCall(request.botId, {
+        actionKey,
+        readOnlyHint: false,
+        isProactiveBackground: false
+      });
+      if (granted === undefined && policy.verdict !== "allow") {
+        throw new ControlPlaneError("forbidden", `The policy changed: ${policy.reason}`);
+      }
+      const approval = granted ?? recordStandingGrant(request, policy.reason);
+      const isSpent = context.store.spendApproval(
+        sha256(randomUUID()),
+        {
+          approvalId: approval.id,
+          botId: request.botId,
+          toolCallId: request.toolCallId,
+          actionKey,
+          paramsHash: sha256(canonicalJson(parameters)),
+          targetHost: target.host,
+          targetPath: target.path,
+          httpMethod: target.method,
+          skillHash: ""
+        },
+        context.now().toISOString()
+      );
+      if (!isSpent) {
+        throw new ControlPlaneError("forbidden", "This approval was already used. Ask again.");
+      }
+    });
+  }
+
+  private describePageUpdate(bot: BotProfile, action: Effect<"page_update">): PageEffect {
+    const { pageId, blockId } = action;
+    const page = this.deps.context.store.getPage(pageId);
+    if (page?.botId !== bot.id) {
+      throw new ControlPlaneError("forbidden", "This bot has no page with that id.");
+    }
+    if (!isInertPageText(action.comment)) {
+      throw new ControlPlaneError(
+        "invalid",
+        "Page comments are plain text: HTML tags, images, remote URLs, and scripts are not allowed."
+      );
+    }
+    const currentBlock = page.blocks.find(({ id }) => id === blockId);
+    if (currentBlock === undefined) {
+      throw new ControlPlaneError("not_found", `Page '${pageId}' has no block '${blockId}'.`);
+    }
+    const request = parseInput(CommentOnPageBlockRequestSchema, {
+      author: bot.name,
+      comment: action.comment,
+      updatedBlock: action.updatedBlock
+    });
+    const { comment, updatedBlock } = request;
+    if (updatedBlock !== undefined && updatedBlock.id !== blockId) {
+      throw new ControlPlaneError("invalid", "The updated block must keep the id of its block.");
+    }
+    const hasButton = [currentBlock, updatedBlock].some((block) => block?.kind === "action_button");
+    return {
+      actionKey: hasButton ? PAGE_BUTTON_ACTION : PAGE_UPDATE_ACTION,
+      parameters: {
+        pageId,
+        pageVersion: page.version,
+        blockId,
+        comment,
+        currentBlock,
+        ...(updatedBlock === undefined ? {} : { updatedBlock })
+      },
+      toolClass: "write",
+      target: { host: pageId, path: `/${blockId}`, method: "UPDATE" },
+      request
+    };
+  }
+
+  private async updatePage(
+    scope: BotActionScope,
+    action: Effect<"page_update">,
+    identity: ActionIdentity
+  ): Promise<EffectResult> {
+    const { context, commentOnBlock } = this.deps;
+    const { bot } = scope;
+    const { pageId, blockId } = action;
+    const effect = this.describePageUpdate(bot, action);
+    const authorization = this.authorize(scope, identity, effect);
+    if (authorization.status !== "authorized") {
+      return authorization;
+    }
+    const { correlation } = authorization;
+    await this.checkToolHooks(scope, correlation, "update", effect.toolClass, { ...action });
+    const page = context.store.transaction(() => {
+      if (!isSameEffect(this.describePageUpdate(bot, action), effect)) {
+        throw new ControlPlaneError("conflict", "The block changed in the meantime. Ask again.");
+      }
+      this.spend(authorization, effect);
+      return commentOnBlock(pageId, blockId, effect.request);
+    });
+    context.audit(
+      "tool_call",
+      correlation,
+      `Bot '${bot.id}' updated block '${blockId}' of its page '${pageId}'.`
+    );
+    return {
+      status: "completed",
+      toolClass: effect.toolClass,
+      text: `Block '${blockId}' of page '${page.title}' was updated. The page is at version ${page.version}.`
+    };
+  }
+
+  private async checkToolHooks(
+    { bot }: BotActionScope,
+    correlation: CorrelationInput,
+    name: "exec" | "update",
+    toolClass: McpToolClass,
+    toolArguments: Readonly<Record<string, unknown>>
+  ): Promise<void> {
+    const serverId = name === "exec" ? "sandbox" : "pages";
+    const verdict = await this.deps.hooks.run(
+      { stage: "pre_tool", tool: { serverId, name, toolClass, arguments: toolArguments } },
+      { botId: bot.id, correlation }
+    );
+    if (verdict.outcome === "block") {
+      throw new ControlPlaneError(
+        "forbidden",
+        `Blocked by inference hook '${verdict.hookName}': ${verdict.reason}`
+      );
+    }
+  }
+
+  private describeRefusal(kind: BotAction["kind"], error: unknown): string {
+    if (error instanceof SandboxZoneError) {
+      return error.code === "invalid" ? COMMAND_REFUSED : SANDBOX_UNAVAILABLE;
+    }
+    if (error instanceof ControlPlaneError) {
+      return error.code === "upstream_failed"
+        ? MCP_FAILED
+        : sanitizeShellExcerpt(error.message);
+    }
+    return kind === "sandbox_exec" ? SANDBOX_UNAVAILABLE : ACTION_FAILED;
+  }
+
+  private describeMcp(): readonly string[] {
+    return this.deps.context.store
+      .listMcpServers()
+      .filter(({ id, enabled }) => enabled && this.deps.currentDestination(id) !== undefined)
+      .flatMap((server) =>
+        server.tools.map((tool) => {
+          const about = truncateUtf8(
+            tool.description.replace(/\s+/g, " ").trim(),
+            MAX_DESCRIPTION_BYTES
+          );
+          const example = JSON.stringify({
+            kind: "mcp",
+            serverId: server.id,
+            toolName: tool.name,
+            arguments: {}
+          });
+          const tags = `${classifyMcpTool(tool)}, readOnlyHint: ${tool.readOnlyHint}`;
+          return `- [${tags}] ${example}${about.length === 0 ? "" : ` ${about}`}`;
+        })
+      );
+  }
+
+  private describePages(bot: BotProfile): readonly string[] {
+    return this.deps.context.store.listPages(bot.id).map((page) => {
+      const example = JSON.stringify({
+        kind: "page_update",
+        pageId: page.id,
+        blockId: "<block id>",
+        comment: "<plain text>"
+      });
+      const blocks = page.blocks.map(({ id, kind }) => `${id} (${kind})`).join(", ");
+      return `- [your page '${page.title}'] ${example} Blocks: ${blocks || "none"}. Add "updatedBlock" with the same id to replace the block.`;
+    });
+  }
+
+  private describeSandbox({ securityZoneId }: BotProfile): readonly string[] {
+    const { context, executor } = this.deps;
+    const isRegistered = context.store
+      .listSandboxZones()
+      .some(({ zoneId }) => zoneId === securityZoneId);
+    return executor === undefined || !isRegistered
+      ? []
+      : [
+          '- [your sandbox, always asks the owner] {"kind":"sandbox_exec","argv":["<program>","<argument>"]}'
+        ];
+  }
+}
