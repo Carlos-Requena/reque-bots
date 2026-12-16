@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "No IPC permissions for the main Requena Bots window",
+  "windows": ["main"],
+  "permissions": []
+}

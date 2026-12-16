@@ -1,117 +1,35 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Box, Bot, Gauge, LayoutDashboard, MessageCircle, Minimize2, Plus, Shield, X } from "lucide-react";
-import type { BotProfile, BotVisualMood, RalseiAppearanceConfig } from "@requena-bots/shared";
-import { Avatar } from "./Avatar.js";
-import { Chat, emptyThread, type Thread } from "./Chat.js";
-import { Stage } from "./Stage.js";
-import { Studio } from "./Studio.js";
 import {
-  contextLimit,
-  copy,
-  effectiveMood,
-  fleet,
-  initialTokens,
-  pending,
-  research,
-  tokenLabel,
-  updateTokens
-} from "./preview.js";
+  BookOpen,
+  Box,
+  ChevronRight,
+  ClipboardList,
+  Gauge,
+  Monitor,
+  Moon,
+  Plus,
+  Search,
+  Settings as Gear,
+  ShieldCheck,
+  Sun,
+  X
+} from "lucide-react";
+import { BotMark } from "./Avatar.js";
+import { Approval, Chat, type Panel } from "./Chat.js";
+import { Audit, Context, Memory, Online, Settings } from "./Inspectors.js";
+import { Studio } from "./Studio.js";
+import { readConnection, readTheme, resolveTheme, saveConnection, type Theme } from "./preferences.js";
+import { useWorkspace, type Workspace } from "./useWorkspace.js";
+import type { Connection } from "./daemonClient.js";
 
-const providers = { antigravity: "Antigravity", claude: "Claude", codex: "Codex" };
-function Fleet({
-  bots,
-  bot,
-  select,
-  tokens,
-  usage,
-  close,
-  studio
-}: {
-  bots: BotProfile[];
-  bot: BotProfile;
-  select: (id: string) => void;
-  tokens: number;
-  usage: (event: "new" | "compact") => void;
-  close: () => void;
-  studio: boolean;
-}) {
-  return (
-    <aside className="fleet pane">
-      <div className="panel-title">
-        <Bot />
-        <h2>Bot fleet</h2>
-        <span className="count">{bots.length}</span>
-        <button className="narrow" title="Close fleet" onClick={close}>
-          <X />
-        </button>
-      </div>
-      <div className="roster">
-        {bots.map((b) => (
-          <button
-            key={b.id}
-            className="specialist"
-            onClick={() => select(b.id)}
-            aria-pressed={bot.id === b.id}
-            title={b.roleTitle}
-          >
-            <div className="portrait">
-              <Avatar appearance={b.appearance} />
-              <i />
-            </div>
-            <div>
-              <b>{b.name}</b>
-              <div className="badges">
-                <span className={b.provider}>{providers[b.provider]}</span>
-                <span>
-                  <Shield />
-                  {b.securityZoneId}
-                </span>
-              </div>
-            </div>
-          </button>
-        ))}
-      </div>
-      {studio ? (
-        <p className="note">
-          Select a bot to customize its appearance. Changes stay in this preview until reload.
-        </p>
-      ) : (
-        <section className="context">
-          <h3>
-            <Gauge />
-            Context window
-          </h3>
-          <div className="usage">
-            <b>
-              {tokenLabel(tokens)} <span>/ {tokenLabel(contextLimit)}</span>
-            </b>
-            <small>{Math.round((tokens / contextLimit) * 100)}%</small>
-          </div>
-          <div
-            className="meter"
-            role="meter"
-            aria-label="Context tokens"
-            aria-valuenow={tokens}
-            aria-valuemax={contextLimit}
-            aria-valuemin={0}
-          >
-            <div style={{ width: (tokens / contextLimit) * 100 + "%" }} />
-          </div>
-          <div className="tools">
-            <button disabled={!tokens} onClick={() => usage("compact")}>
-              <Minimize2 />
-              Compact
-            </button>
-            <button onClick={() => usage("new")}>
-              <Plus />
-              New session
-            </button>
-          </div>
-        </section>
-      )}
-    </aside>
-  );
-}
+const tools = [
+  ["3D Studio", Box],
+  ["Context window", Gauge],
+  ["Memory", BookOpen],
+  ["Approvals", ShieldCheck],
+  ["Audit log", ClipboardList],
+  ["Settings", Gear]
+] as const;
 
 function useScreen(query: string) {
   const match = window.matchMedia(query);
@@ -129,7 +47,7 @@ function subscribeVisibility(callback: () => void) {
   return () => document.removeEventListener("visibilitychange", callback);
 }
 
-function Drawer({ children, close, label }: { children: ReactNode; close: () => void; label: string }) {
+function Drawer({ label, close, children }: { label: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -145,168 +63,298 @@ function Drawer({ children, close, label }: { children: ReactNode; close: () => 
         if (e.target === ref.current) close();
       }}
     >
-      {children}
+      <div className="sheet">
+        <div className="row sheet-head">
+          <h2>{label}</h2>
+          <button className="icon" title="Close" onClick={close}>
+            <X />
+          </button>
+        </div>
+        {children}
+      </div>
     </dialog>
   );
 }
 
+function Sidebar({
+  workspace: w,
+  mobile,
+  open,
+  enter,
+  theme,
+  changeTheme
+}: {
+  workspace: Workspace;
+  mobile: boolean;
+  open: (panel: Panel) => void;
+  enter: () => void;
+  theme: Theme;
+  changeTheme: (value: Theme) => void;
+}) {
+  const [width, resize] = useState(310);
+  const [search, showSearch] = useState(false);
+  const [query, filter] = useState("");
+  const themeIcon = { System: <Monitor />, Dark: <Moon />, Light: <Sun /> };
+  const next = { System: "Light", Light: "Dark", Dark: "System" } as const;
+  const pinned = mobile ? 2 : 3;
+  const items = w.bots.filter((b) =>
+    (b.name + " " + b.roleTitle).toLowerCase().includes(query.toLowerCase())
+  );
+  function adjust(n: number) {
+    resize(Math.min(460, Math.max(252, n)));
+  }
+  function entry(b: Workspace["bot"], tile: boolean) {
+    return (
+      <button
+        key={b.id}
+        className={tile ? "tile" : "contact"}
+        aria-pressed={!mobile && b.id === w.selected}
+        disabled={w.busy && b.id !== w.selected}
+        onClick={async () => {
+          if (b.id === w.selected) {
+            enter();
+            return;
+          }
+          if (await w.select(b.id)) enter();
+        }}
+      >
+        <BotMark
+          appearance={b.appearance}
+          variant={w.variants.get(b.id)}
+          botId={b.id}
+          mood={
+            b.id === w.selected
+              ? w.mood
+              : w.approvals.some((a) => a.botId === b.id)
+                ? "waiting_approval"
+                : "idle"
+          }
+        />
+        <span>
+          <b>{b.name}</b>
+          {!tile && <small>{w.snippet(b)}</small>}
+        </span>
+      </button>
+    );
+  }
+  return (
+    <aside className="sidebar" style={mobile ? undefined : { width }}>
+      <div className="bar">
+        <button className="new" onClick={() => open("Create New Bot")}>
+          <Plus /> New Bot
+        </button>
+        <button className="icon" title={"Theme · " + theme} onClick={() => changeTheme(next[theme])}>
+          {themeIcon[theme]}
+        </button>
+        <button
+          className="icon"
+          title="Search bots"
+          aria-pressed={search}
+          onClick={() => {
+            showSearch(!search);
+            filter("");
+          }}
+        >
+          <Search />
+        </button>
+        <button className="icon" title="Settings" onClick={() => open("Settings")}>
+          <Gear />
+        </button>
+      </div>
+      {search && (
+        <input
+          autoFocus
+          type="search"
+          value={query}
+          aria-label="Search bots"
+          placeholder="Search bots"
+          onChange={(e) => filter(e.target.value)}
+        />
+      )}
+      <div className="roster">
+        {!query && <div className="pins">{items.slice(0, pinned).map((b) => entry(b, true))}</div>}
+        {items.slice(query ? 0 : pinned).map((b) => entry(b, false))}
+        {!items.length && <small>No bots found.</small>}
+      </div>
+      <footer>
+        <button className="account" onClick={() => open("Settings")}>
+          <span>O</span>Owner
+        </button>
+        <button
+          className="connection"
+          title={w.connectionError || "Connection settings"}
+          onClick={() => open("Settings")}
+        >
+          <i className={w.api && !w.connectionError ? "online" : ""} />
+          {w.connecting ? "Connecting" : !w.api ? "Preview" : w.connectionError ? "Offline" : "Live"}
+        </button>
+      </footer>
+      {!mobile && (
+        <div
+          className="resize"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Sidebar width"
+          tabIndex={0}
+          aria-valuenow={width}
+          aria-valuemin={252}
+          aria-valuemax={460}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowRight") adjust(width + 12);
+            if (e.key === "ArrowLeft") adjust(width - 12);
+          }}
+          onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) adjust(e.clientX);
+          }}
+        />
+      )}
+    </aside>
+  );
+}
+
 export function App() {
-  const [studio, setStudio] = useState(false);
-  const [selected, select] = useState(research.id);
-  const [looks, customize] = useState<Record<string, RalseiAppearanceConfig>>({});
-  const [mood, onMood] = useState<BotVisualMood>("idle");
-  const [thread, update] = useState(emptyThread(true));
-  const [tokens, setTokens] = useState(initialTokens);
-  const [drawer, open] = useState<"fleet" | "chat" | null>(null);
-  const [chatVisible, showChat] = useState(true);
-  const mobile = useScreen("(max-width: 760px), (max-height: 510px) and (pointer: coarse)");
-  const narrow = useScreen("(max-width: 1080px)") || mobile;
+  const [theme, setTheme] = useState(() => readTheme(localStorage));
+  const [connection, setConnection] = useState(() => readConnection(localStorage));
+  const [remember, rememberToken] = useState(!!connection.token);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [studio, showStudio] = useState(true);
+  const [chat, enter] = useState(false);
+  const [generation, advance] = useState(0);
+  const mobile = useScreen("(max-width: 760px), (max-height: 510px) and (max-width: 1000px)");
+  const narrow = !useScreen("(min-width: 1180px)");
+  const dark = useScreen("(prefers-color-scheme: dark)");
   const hidden = useSyncExternalStore(subscribeVisibility, () => document.hidden);
-  const fleetDrawer = drawer === "fleet" && narrow;
-  const chatDrawer = drawer === "chat" && mobile;
-  const bots = fleet.map((b) => ({ ...b, appearance: looks[b.id] ?? b.appearance }));
-  const bot = bots.find((b) => b.id === selected) ?? research;
-  const chatOpen = mobile ? drawer === "chat" : chatVisible && !studio;
-  function switchTo(id: string) {
-    select(id);
-    if (drawer === "fleet") open(null);
-    onMood("idle");
+  const w = useWorkspace(connection, panel === "Approvals");
+  const activeTheme = resolveTheme(theme, dark);
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = activeTheme;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", activeTheme === "Dark" ? "#1c1c1e" : "#ffffff");
+  }, [activeTheme]);
+  function changeTheme(value: Theme) {
+    localStorage.setItem("requena.theme", value);
+    setTheme(value);
   }
-  function view(next: boolean) {
-    setStudio(next);
-    open(null);
+  function connect(value: Connection, remember: boolean) {
+    saveConnection(localStorage, value, remember);
+    rememberToken(remember);
+    advance((n) => n + 1);
+    setConnection(value);
   }
-  function usage(event: number | "compact" | "new") {
-    setTokens((count) => updateTokens(count, event));
-    if (event === "new") {
-      update(emptyThread());
-      onMood("idle");
-      showChat(true);
-      open(mobile ? "chat" : null);
-    }
+  function close() {
+    setPanel(null);
+    w.setError("");
   }
-  function editThread(next: Thread) {
-    if (next.decision !== thread.decision) {
-      select(copy.id);
-      onMood(pending(next.decision) ? "waiting_approval" : next.decision === "deny" ? "idle" : "happy");
-    } else if (next.turns.length > thread.turns.length) {
-      select(next.turns.at(-1)?.author?.id ?? bot.id);
-      onMood("happy");
-    }
-    update(next);
+  function open(next: Panel) {
+    w.setError("");
+    if (next === "3D Studio" && !narrow) {
+      showStudio(panel !== null || !studio);
+      setPanel(null);
+    } else setPanel(next);
   }
-  function toggleChat() {
-    if (mobile) open(chatOpen ? null : "chat");
-    else showChat(!chatVisible);
-  }
-  const roster = (
-    <Fleet
-      bots={bots}
-      bot={bot}
-      select={switchTo}
-      tokens={tokens}
-      usage={usage}
-      close={() => open(null)}
-      studio={studio}
-    />
-  );
-  const chat = (
-    <Chat
-      bot={bot}
-      bots={bots}
-      thread={thread}
-      update={editThread}
-      onUsage={usage}
-      onClose={toggleChat}
-      select={switchTo}
-    />
-  );
-  const tabs = (
-    <>
-      <button aria-pressed={!studio} onClick={() => view(false)}>
-        <LayoutDashboard />
-        Workspace
+  const problem = w.error && (
+    <div className="banner" role="alert">
+      {w.error}
+      <button className="icon" title="Dismiss" onClick={() => w.setError("")}>
+        <X />
       </button>
-      <button aria-pressed={studio} onClick={() => view(true)}>
-        <Box />
-        3D Studio
-      </button>
-    </>
+    </div>
   );
+  const key = generation + ":" + w.bot.id + ":" + w.bot.provider + ":" + (w.api ? "live" : "preview");
   return (
     <>
-      <header>
-        <div className="brand">
-          <img src="/mark.svg" alt="" />
-          Requena Bots
-        </div>
-        {!mobile && <nav className="segment">{tabs}</nav>}
-        <div className="preview">
-          <i />
-          Local preview
-        </div>
-        {narrow && !mobile && (
-          <button className="show-fleet" onClick={() => open("fleet")}>
-            <Bot />
-            Fleet
-          </button>
-        )}
-      </header>
-      <main className={studio ? "editing" : ""}>
-        {!narrow && roster}
-        <Stage
-          bot={bot}
-          mood={effectiveMood(mood, bot.id, studio, thread)}
-          paused={hidden || fleetDrawer || chatDrawer}
-          onMood={onMood}
-          studio={studio}
-          onChat={toggleChat}
-          chatOpen={chatOpen}
+      {(!mobile || !chat) && (
+        <Sidebar
+          workspace={w}
+          mobile={mobile}
+          enter={() => enter(true)}
+          open={open}
+          theme={theme}
+          changeTheme={changeTheme}
         />
-        {studio ? (
-          <Studio
-            mood={mood}
-            onMood={onMood}
-            appearance={bot.appearance}
-            change={(patch) => customize({ ...looks, [bot.id]: { ...bot.appearance, ...patch } })}
-            restore={() => {
-              customize({
-                ...looks,
-                [bot.id]: fleet.find((b) => b.id === bot.id)?.appearance ?? research.appearance
-              });
-              onMood("idle");
-            }}
-          />
+      )}
+      {(!mobile || chat) &&
+        (w.connecting ? (
+          <main className="empty" role="status">
+            Connecting…
+          </main>
         ) : (
-          !mobile && chatVisible && chat
-        )}
-        {!studio && !chatVisible && !mobile && (
-          <button className="reopen" title="Open team chat" onClick={toggleChat}>
-            <MessageCircle />
-          </button>
-        )}
-      </main>
-      {mobile && (
-        <nav className="bottom">
-          {tabs}
-          <button onClick={() => open("fleet")}>
-            <Bot />
-            Fleet
-          </button>
-          <button onClick={() => open("chat")}>
-            <MessageCircle />
-            Chat
-          </button>
-        </nav>
+          <Chat
+            key={generation}
+            workspace={w}
+            mobile={mobile}
+            studio={studio && !narrow}
+            open={open}
+            back={() => enter(false)}
+            domain={new URL(connection.url).host}
+          />
+        ))}
+      {studio && !narrow && panel !== "3D Studio" && (
+        <aside className="companion">
+          <div className="row">
+            <h2>3D Companion</h2>
+            <button title="Close Studio" className="icon" onClick={() => showStudio(false)}>
+              <X />
+            </button>
+          </div>
+          <Studio key={key} workspace={w} creating={false} paused={hidden || panel !== null} />
+        </aside>
       )}
-      {fleetDrawer && (
-        <Drawer label="Bot fleet" close={() => open(null)}>
-          {roster}
-        </Drawer>
-      )}
-      {chatDrawer && (
-        <Drawer label="Team chat" close={() => open(null)}>
-          {chat}
+      {!panel && problem}
+      {panel && (
+        <Drawer label={panel} close={close} key={panel}>
+          {problem}
+          {panel === "Tools" && (
+            <nav>
+              {tools.map(([name, Icon]) => (
+                <button key={name} onClick={() => open(name)}>
+                  <Icon />
+                  {name}
+                  {name === "Approvals" && !!w.approvals.length && <small>{w.approvals.length}</small>}
+                  <ChevronRight />
+                </button>
+              ))}
+            </nav>
+          )}
+          {panel === "Settings" && (
+            <Settings
+              workspace={w}
+              theme={theme}
+              setTheme={changeTheme}
+              connection={connection}
+              remember={remember}
+              connect={connect}
+            />
+          )}
+          {panel === "Context window" && <Context workspace={w} close={close} />}
+          {(panel === "Memory" || panel === "Audit log") && (
+            <Online workspace={w} settings={() => open("Settings")}>
+              {(api) => (panel === "Memory" ? <Memory api={api} workspace={w} /> : <Audit api={api} />)}
+            </Online>
+          )}
+          {panel === "Approvals" && (
+            <div className="stack">
+              {w.approvals.length ? (
+                w.approvals.map((a) => <Approval key={a.id} record={a} workspace={w} />)
+              ) : (
+                <small>No pending approvals.</small>
+              )}
+            </div>
+          )}
+          {(panel === "3D Studio" || panel === "Create New Bot") && (
+            <Studio
+              key={key}
+              workspace={w}
+              creating={panel === "Create New Bot"}
+              paused={hidden}
+              done={() => {
+                close();
+                enter(true);
+              }}
+            />
+          )}
         </Drawer>
       )}
     </>

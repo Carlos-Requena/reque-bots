@@ -1,206 +1,334 @@
-import { useEffect, useRef, type ReactNode } from "react";
-import { ArrowUp, Check, MessagesSquare, ShieldCheck, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { ArrowUp, Check, ChevronLeft, Ellipsis, Gauge, Plus, Box, Square } from "lucide-react";
 import {
   ApprovalUserActionSchema,
-  isApprovalActionAllowed,
-  type ApprovalUserAction,
-  type BotProfile
+  MAX_MESSAGE_CHARS,
+  type MessageRecord,
+  type PendingApprovalRecord
 } from "@requena-bots/shared";
-import { Avatar } from "./Avatar.js";
-import { copy, research, decide, decisions, pending, teamChat } from "./preview.js";
+import { BotMark } from "./Avatar.js";
+import { canDecide } from "./daemonClient.js";
+import { tokenLabel } from "./preview.js";
+import { providers, type Workspace } from "./useWorkspace.js";
 
-interface Turn {
-  text: string;
-  author: BotProfile | null;
-  time: string;
-}
-export interface Thread {
-  demo: boolean;
-  decision: ApprovalUserAction | null;
-  turns: Turn[];
-  reactions: string[];
-  draft: string;
-}
-export function emptyThread(demo = false): Thread {
-  return { demo, decision: null, turns: [], reactions: [], draft: "" };
-}
-
-function Message({
-  author,
-  time,
-  children
-}: {
-  author: BotProfile | null;
-  time: string;
-  children: ReactNode;
-}) {
+const labels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
+export function Approval({ record, workspace: w }: { record: PendingApprovalRecord; workspace: Workspace }) {
+  const name = w.bots.find((b) => b.id === record.botId)?.name ?? record.botId;
   return (
-    <article className="message">
-      {author ? <Avatar appearance={author.appearance} /> : <span className="user">You</span>}
-      <div>
-        <div className="by">
-          <b>{author?.name ?? "You"}</b>
-          {author && <span>APP</span>}
-          <time>{time}</time>
+    <article className="card approval">
+      <small>Needs your OK</small>
+      <h3>{w.api ? record.actionKey : record.reason}</h3>
+      <p>
+        {name} · {w.api ? record.reason : "Launch brief · launch.md"}
+      </p>
+      {w.api && (
+        <details open>
+          <summary>Request details</summary>
+          <small>
+            {record.originatingUser} · {record.isGroupChat ? "Group chat" : "Direct chat"} ·{" "}
+            {record.sessionId}
+          </small>
+          <pre>{JSON.stringify(record.parameters, null, 2)}</pre>
+          {record.expiresAtIso && <small>Expires {new Date(record.expiresAtIso).toLocaleString()}</small>}
+        </details>
+      )}
+      <div className="choices">
+        {ApprovalUserActionSchema.options.map((action) => (
+          <button
+            key={action}
+            className={action === "allow_once" ? "primary" : "pill"}
+            disabled={w.deciding || w.connecting || !canDecide(record, action)}
+            onClick={() => w.decide(record, action)}
+          >
+            {labels[action]}
+          </button>
+        ))}
+      </div>
+      {record.isGroupChat && (
+        <small>
+          {canDecide(record, "deny")
+            ? "Always allow is unavailable in groups."
+            : "Only the person who started this turn can decide."}
+        </small>
+      )}
+    </article>
+  );
+}
+
+export type Panel =
+  | "Settings"
+  | "Memory"
+  | "Approvals"
+  | "Audit log"
+  | "Context window"
+  | "Create New Bot"
+  | "3D Studio"
+  | "Tools";
+
+function MentionText({ text }: { text: string }) {
+  if (!text.includes("@")) return text;
+  return text.split(/(?<![\p{L}\d._-])(@[\p{L}\d_-]+(?: Bot)?)/giu).map((part, i) =>
+    i % 2 === 1 ? (
+      <span className="mention" key={i}>
+        {part}
+      </span>
+    ) : (
+      part
+    )
+  );
+}
+
+function Bubble({
+  message,
+  previous,
+  workspace: w,
+  reacted,
+  toggle
+}: {
+  message: MessageRecord;
+  previous: MessageRecord | undefined;
+  workspace: Workspace;
+  reacted: boolean;
+  toggle: () => void;
+}) {
+  const user = message.role === "user";
+  const author = w.bots.find((b) => b.id === message.authorBotId);
+  const timestamp = new Date(message.createdAtIso);
+  const stamp = !previous || timestamp.getTime() - Date.parse(previous.createdAtIso) > 5 * 60 * 1000;
+  return (
+    <>
+      {stamp && (
+        <time dateTime={message.createdAtIso}>
+          {timestamp.toLocaleString(undefined, {
+            ...(timestamp.toDateString() === new Date().toDateString()
+              ? { weekday: "long" }
+              : { month: "short", day: "numeric" }),
+            hour: "numeric",
+            minute: "2-digit"
+          })}
+        </time>
+      )}
+      <div className={"bubble " + (user ? "mine" : "theirs")}>
+        {w.session?.isGroupChat && author && <small>{author.name}</small>}
+        {message.role === "system" && <small>System</small>}
+        {user ? message.content : <MentionText text={message.content} />}
+        {user && (
+          <button className="reaction" title="Local reaction" aria-pressed={reacted} onClick={toggle}>
+            ❤️
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+function Computer({ workspace: w, domain }: { workspace: Workspace; domain: string }) {
+  return (
+    <article className="card computer">
+      <div className="row">
+        <h3>Computer</h3>
+        <span>
+          <BotMark
+            appearance={w.bot.appearance}
+            botId={w.bot.id}
+            variant={w.variants.get(w.bot.id)}
+            mood={w.mood}
+          />{" "}
+          Working
+        </span>
+      </div>
+      <div className="tasks">
+        <small>{domain}</small>
+        <div className="row">
+          <Check />
+          {providers[w.bot.provider]}
+          <small>Connected</small>
         </div>
-        {children}
+        <div className="row">
+          <i />
+          {w.current?.status || "Preparing response"}
+        </div>
       </div>
     </article>
   );
 }
 
-const labels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
-const groupRestriction = "Always allow is disabled in group chats.";
-
-function Approval({
-  decision,
-  choose
-}: {
-  decision: Thread["decision"];
-  choose: (next: ApprovalUserAction) => void;
-}) {
-  return (
-    <section className="approval">
-      <div className="request">
-        <ShieldCheck />
-        <b>{pending(decision) ? "Approval required" : "Approval result"}</b>
-        <code title="Overrides automatic permissions">ask_first</code>
-      </div>
-      <p>Copy Bot wants to save the launch draft.</p>
-      <pre>
-        files.write{"\n"}path <strong>./launch.md</strong>
-        {"\n"}text <strong>"Meet your bot fleet."</strong>
-      </pre>
-      {decision && (
-        <div role="status" className="result">
-          {decisions[decision]}
-        </div>
-      )}
-      {pending(decision) && (
-        <>
-          <div className="choices">
-            {ApprovalUserActionSchema.options.map((action) => {
-              const allowed = isApprovalActionAllowed(action, teamChat);
-              return (
-                <button
-                  key={action}
-                  disabled={!allowed}
-                  title={allowed ? undefined : groupRestriction}
-                  onClick={() => choose(action)}
-                >
-                  {action === "allow_once" && <Check />}
-                  {labels[action]}
-                </button>
-              );
-            })}
-          </div>
-          <small>{groupRestriction}</small>
-        </>
-      )}
-    </section>
-  );
-}
-
 interface Props {
-  bot: BotProfile;
-  bots: BotProfile[];
-  thread: Thread;
-  update: (next: Thread) => void;
-  onUsage: (cost: number) => void;
-  onClose: () => void;
-  select: (id: string) => void;
+  workspace: Workspace;
+  mobile: boolean;
+  studio: boolean;
+  open: (panel: Panel) => void;
+  back: () => void;
+  domain: string;
 }
 
-export function Chat({ bot, bots, thread, update, onUsage, onClose, select }: Props) {
-  const end = useRef<HTMLDivElement>(null);
-  const { demo, turns, decision, reactions, draft } = thread;
-  useEffect(() => {
-    if (turns.length) end.current?.scrollIntoView({ block: "nearest" });
-  }, [turns.length]);
+export function Chat({ workspace: w, mobile, studio, open, back, domain }: Props) {
+  const { bot, current, session, busy } = w;
+  const [drafts, setDrafts] = useState(new Map<string, string>());
+  const [reactions, react] = useState(new Map<string, boolean>());
+  const stream = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const follow = useRef(true);
+  const key = session?.id ?? bot.id;
+  const draft = drafts.get(key) ?? "";
+  const disabled = w.api && !w.provider?.available;
+  const messages = current?.messages ?? [];
+  const sample = !w.api && w.pending.some((a) => a.id === "sample");
+  const limit = bot.compaction.autoCompactAtTokens;
+  const tokens = session?.activeTokens ?? 0;
+  const mark = (
+    <BotMark appearance={bot.appearance} botId={bot.id} variant={w.variants.get(bot.id)} mood={w.mood} />
+  );
+  function setDraft(text: string) {
+    setDrafts((old) => new Map(old).set(key, text));
+  }
+  useLayoutEffect(() => {
+    follow.current = true;
+  }, [key]);
+  useLayoutEffect(() => {
+    const list = stream.current;
+    if (list && follow.current) list.scrollTop = list.scrollHeight;
+  }, [key, current, w.pending.length, studio]);
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (el) {
+      el.style.height = "auto";
+      el.style.height = el.scrollHeight + "px";
+    }
+  }, [draft]);
   function send() {
+    if (busy || disabled || !draft.trim()) return;
+    follow.current = true;
     const text = draft.trim();
-    if (!text) return;
-    const time = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-    const author = bots.find((b) => text.toLowerCase().includes("@" + b.name.toLowerCase())) ?? bot;
-    const reply =
-      author.id === copy.id
-        ? "I'm on it. I can draft a short launch announcement here."
-        : "I’m ready to help with " +
-          author.roleTitle.toLowerCase() +
-          ". This preview keeps your message on this device.";
-    update({
-      ...thread,
-      draft: "",
-      turns: [...turns, { author: null, time, text }, { author, time, text: reply }]
-    });
-    onUsage(Math.ceil((text.length + reply.length) / 4));
+    void w.send(
+      text,
+      () => setDraft(""),
+      (id) =>
+        setDrafts((old) => {
+          const next = new Map(old);
+          next.delete(key);
+          next.set(id, draft);
+          return next;
+        })
+    );
   }
   return (
-    <section className="chat pane">
-      <div className="panel-title">
-        <MessagesSquare />
-        <h2>Team chat</h2>
-        <button title="Close chat" onClick={onClose}>
-          <X />
+    <main className="chat">
+      <header>
+        {mobile && (
+          <button className="icon back" title="Back to bots" onClick={back}>
+            <ChevronLeft />
+          </button>
+        )}
+        <button className="identity" title="Open 3D Studio" onClick={() => open("3D Studio")}>
+          {mark}
+          <b>{session?.isGroupChat ? session.title : bot.name}</b>
         </button>
-      </div>
-      <div className="stream" role="log" aria-live="polite">
-        <div className="date">Today</div>
-        {demo && (
-          <>
-            <Message author={bots.find((b) => b.id === research.id) ?? research} time="10:24 AM">
-              <p>
-                Research is ready.{" "}
-                <button className="mention" onClick={() => select(copy.id)}>
-                  @Copy Bot
-                </button>{" "}
-                can you turn the highlights into a launch announcement?
-              </p>
-              <div className="reactions">
-                {(
-                  [
-                    ["❤️", 2],
-                    ["👍", 1]
-                  ] as const
-                ).map(([emoji, count]) => {
-                  const key = emoji;
-                  const active = reactions.includes(key);
-                  return (
-                    <button
-                      key={key}
-                      aria-pressed={active}
-                      onClick={() =>
-                        update({
-                          ...thread,
-                          reactions: active ? reactions.filter((v) => v !== key) : [...reactions, key]
-                        })
-                      }
-                    >
-                      {key} {count + Number(active)}
-                    </button>
-                  );
-                })}
-              </div>
-            </Message>
-            <Message author={bots.find((b) => b.id === copy.id) ?? copy} time="10:25 AM">
-              <p>I'm on it.</p>
-            </Message>
-            <Approval
-              decision={decision}
-              choose={(action) => update({ ...thread, decision: decide(decision, action) })}
-            />
-          </>
+        <div className="utilities">
+          <button
+            className="meter"
+            title="Context window"
+            aria-label={`Context window, ${tokens} of ${limit} tokens`}
+            onClick={() => open("Context window")}
+          >
+            <Gauge />
+            <span>
+              {tokenLabel(tokens)}
+              <span className="limit"> / {tokenLabel(limit)}</span>
+            </span>
+          </button>
+          <button
+            className="dock-toggle"
+            title="3D Studio"
+            aria-pressed={studio}
+            onClick={() => open("3D Studio")}
+          >
+            <Box /> 3D Bot
+          </button>
+          <button className="icon" title="More tools" onClick={() => open("Tools")}>
+            <Ellipsis />
+            {w.approvals.length > 0 && <i />}
+          </button>
+        </div>
+      </header>
+      {disabled && (
+        <div className="banner">
+          {providers[bot.provider]} is unavailable.
+          {w.providers
+            .filter((p) => p.available && p.provider !== bot.provider)
+            .map((p) => (
+              <button
+                key={p.provider}
+                className="pill"
+                disabled={busy}
+                onClick={() => w.switchProvider(p.provider)}
+              >
+                Use {providers[p.provider]}
+              </button>
+            ))}
+          <button className="pill" onClick={() => open("Settings")}>
+            Settings
+          </button>
+        </div>
+      )}
+      <section
+        className="stream"
+        ref={stream}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+        }}
+      >
+        {!messages.length && (
+          <div className="empty">
+            {mark}
+            <h2>{bot.name}</h2>
+            <p>{bot.roleTitle}</p>
+          </div>
         )}
-        {!demo && turns.length === 0 && (
-          <p className="empty">New session with {bot.name}. Type a message or @mention a bot to begin.</p>
-        )}
-        {turns.map((turn, i) => (
-          <Message key={i} author={turn.author} time={turn.time}>
-            <p>{turn.text}</p>
-          </Message>
-        ))}
-        <div ref={end} />
-      </div>
+        <div className="transcript" role="log" aria-live="polite">
+          {messages.map((message, i) => {
+            const reacted = reactions.get(message.id) ?? (sample && i === 0);
+            return (
+              <Bubble
+                key={message.id}
+                message={message}
+                previous={messages[i - 1]}
+                workspace={w}
+                reacted={reacted}
+                toggle={() => react((old) => new Map(old).set(message.id, !reacted))}
+              />
+            );
+          })}
+          {w.mood === "thinking" && <div className="bubble theirs typing">{mark} Thinking…</div>}
+          {w.mood === "working" && !current?.delta && <Computer workspace={w} domain={domain} />}
+          {current?.delta && (
+            <div className="bubble theirs typing">
+              {mark}
+              <span>
+                <MentionText text={current.delta} />
+              </span>
+            </div>
+          )}
+          {w.pending.map((a) => (
+            <Approval key={a.id} record={a} workspace={w} />
+          ))}
+          {current?.notice && <small className="notice">{current.notice}</small>}
+          {current?.error && (
+            <div role="alert">
+              {current.error}{" "}
+              {session && (
+                <button className="pill" disabled={busy} onClick={() => w.select(bot.id, session)}>
+                  Reload session
+                </button>
+              )}{" "}
+              <button className="pill" onClick={() => open("Settings")}>
+                Settings
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
       <form
         className="composer"
         onSubmit={(e) => {
@@ -208,13 +336,19 @@ export function Chat({ bot, bots, thread, update, onUsage, onClose, select }: Pr
           send();
         }}
       >
+        <button type="button" className="icon" title="Chat tools" onClick={() => open("Tools")}>
+          <Plus />
+        </button>
         <textarea
-          rows={2}
-          placeholder="Message the team…"
-          aria-label="Message the team"
+          rows={1}
+          ref={input}
           value={draft}
-          maxLength={4000}
-          onChange={(e) => update({ ...thread, draft: e.target.value })}
+          maxLength={MAX_MESSAGE_CHARS}
+          readOnly={busy}
+          disabled={!!disabled}
+          placeholder={(mobile ? "Ask " : "Message ") + bot.name}
+          aria-label={"Message " + bot.name}
+          onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (
               e.key !== "Enter" ||
@@ -222,25 +356,36 @@ export function Chat({ bot, bots, thread, update, onUsage, onClose, select }: Pr
               e.nativeEvent.isComposing ||
               e.nativeEvent.keyCode === 229 ||
               window.matchMedia("(pointer: coarse)").matches
-            ) return;
+            )
+              return;
             e.preventDefault();
             send();
           }}
         />
-        <div>
+        {w.stop ? (
           <button
+            key="stop"
             type="button"
-            disabled={draft.length + bot.name.length + 2 > 4000}
-            className="tag"
-            onClick={() => update({ ...thread, draft: draft + "@" + bot.name + " " })}
+            className="stop"
+            onClick={(e) => {
+              e.preventDefault();
+              w.stop?.();
+            }}
           >
-            @ {bot.name}
+            <Square fill="currentColor" /> Stop
           </button>
-          <button className="send" disabled={!draft.trim()} title="Send message">
+        ) : (
+          <button
+            key="send"
+            type="submit"
+            className="icon send"
+            title="Send message"
+            disabled={busy || !!disabled || !draft.trim()}
+          >
             <ArrowUp />
           </button>
-        </div>
+        )}
       </form>
-    </section>
+    </main>
   );
 }

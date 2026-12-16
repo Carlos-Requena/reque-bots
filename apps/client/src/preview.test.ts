@@ -1,28 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  ApprovalUserActionSchema,
   BotProfileSchema,
+  CONTEXT_COMPACTION_DEFAULT_TOKENS as contextLimit,
   BotVisualMoodSchema,
-  isApprovalActionAllowed,
   RalseiAppearanceSchema,
   SubscriptionProviderSchema
 } from "@requena-bots/shared";
-import {
-  colors,
-  contextLimit,
-  copy,
-  decide,
-  decisions,
-  effectiveMood,
-  fleet,
-  initialTokens,
-  pending,
-  moods,
-  research,
-  teamChat,
-  tokenLabel,
-  updateTokens
-} from "./preview.js";
+import { colors, fleet, initialTokens, moods, tokenLabel, updateTokens } from "./preview.js";
 import { createBot } from "./scene/model.js";
 import { motion } from "./scene/motion.js";
 
@@ -43,7 +27,7 @@ describe("client preview", () => {
         .sort()
     );
     expect(Object.keys(moods)).toEqual(BotVisualMoodSchema.options);
-    for (const mood of Object.values(moods)) expect(mood.speed).toBeGreaterThan(0);
+    for (const mood of Object.values(moods)) expect(mood.length).toBeGreaterThan(0);
   });
   it("compacts at the shared cap and can start a fresh session", () => {
     expect(tokenLabel(initialTokens)).toBe("18.4K");
@@ -53,39 +37,6 @@ describe("client preview", () => {
     expect(updateTokens(contextLimit - 2, 2)).toBe(14500);
     expect(updateTokens(initialTokens, "new")).toBe(0);
     expect(tokenLabel(0)).toBe("0");
-  });
-  it("keeps a group request pending when permanent permission is requested", () => {
-    expect(Object.keys(decisions)).toEqual(ApprovalUserActionSchema.options);
-    expect(pending(decide(null, "always_allow"))).toBe(true);
-    expect(decide("always_allow", "deny")).toBe("deny");
-  });
-  it("allows only one-time approval or denial in team chat", () => {
-    const allowed = ApprovalUserActionSchema.options.filter((action) =>
-      isApprovalActionAllowed(action, teamChat)
-    );
-    expect(allowed).toEqual(["allow_once", "deny"]);
-  });
-  it("prioritizes Copy Bot's pending card over every workspace mood", () => {
-    for (const mood of BotVisualMoodSchema.options) {
-      for (const decision of [null, "always_allow"] as const) {
-        const thread = { demo: true, decision };
-        expect(effectiveMood(mood, copy.id, false, thread)).toBe("waiting_approval");
-        expect(effectiveMood(mood, copy.id, true, thread)).toBe(mood);
-        expect(effectiveMood(mood, research.id, false, thread)).toBe(mood);
-      }
-    }
-  });
-  it("uses the selected mood after a decision or a new session", () => {
-    expect(effectiveMood("happy", copy.id, false, { demo: true, decision: "allow_once" })).toBe("happy");
-    expect(effectiveMood("idle", copy.id, false, { demo: true, decision: "deny" })).toBe("idle");
-    expect(effectiveMood("working", copy.id, false, { demo: false, decision: null })).toBe("working");
-  });
-  it.each(["allow_once", "deny"] as const)("records %s only once for a pending request", (action) => {
-    const result = decide(null, action);
-    expect(result).toBe(action);
-    expect(decide(result, "deny")).toBe(action);
-    expect(decide(result, "allow_once")).toBe(action);
-    expect(pending(result)).toBe(false);
   });
 });
 
