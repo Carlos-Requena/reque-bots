@@ -67,8 +67,11 @@ export interface SandboxZoneSpec {
 
 export interface SandboxRuntimeState {
   readonly zoneId: SecurityZoneId;
-  readonly status: "hibernated" | "running" | "stopped";
+  readonly status: "hibernated" | "running" | "stopped" | "degraded";
   readonly containerId?: string;
+  readonly lastActivityAtIso?: string;
+  readonly activeLocksCleared?: number;
+  readonly lastError?: string;
 }
 
 export interface SandboxDriver {

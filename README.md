@@ -12,13 +12,17 @@ pnpm dev:daemon
 
 The daemon listens on `http://127.0.0.1:4781` and stores its state in `~/.requena-bots/requena.sqlite`.
 
-### Reach it from an iPhone
-
-Bearer tokens must never cross a network in plaintext, so the daemon refuses to bind to `0.0.0.0` without TLS. Set a token in both setups:
+The sandbox, MCP, vault, and hook routes need a bearer token even on loopback, and answer `401` until the daemon has one:
 
 ```sh
 export REQUENA_DAEMON_TOKEN="$(openssl rand -hex 32)"
 ```
+
+MCP servers that run a local command (`stdio`) are refused unless the daemon starts with `--allow-stdio-mcp`, because they run outside every sandbox.
+
+### Reach it from an iPhone
+
+Bearer tokens must never cross a network in plaintext, so the daemon refuses to bind to `0.0.0.0` without TLS. Set `REQUENA_DAEMON_TOKEN` as above in both setups.
 
 - **Tailscale (recommended):** keep the daemon on loopback and let Tailscale serve it over HTTPS inside your tailnet.
 

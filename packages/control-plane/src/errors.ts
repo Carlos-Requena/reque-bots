@@ -1,4 +1,9 @@
-export type ControlPlaneErrorCode = "invalid" | "not_found" | "conflict" | "forbidden";
+export type ControlPlaneErrorCode =
+  | "invalid"
+  | "not_found"
+  | "conflict"
+  | "forbidden"
+  | "upstream_failed";
 
 export class ControlPlaneError extends Error {
   constructor(

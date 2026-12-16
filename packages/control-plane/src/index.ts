@@ -15,18 +15,46 @@ export type { CompactionInput, ConversationCompactor } from "./compaction.js";
 export {
   DurableControlPlane,
   type CompactionResult,
-  type CorrelationInput,
   type DurableControlPlaneOptions,
-  type MemorySnapshot,
-  type RecordActionInput
+  type MemorySnapshot
 } from "./durable.js";
+export type { CorrelationInput, RecordActionInput } from "./context.js";
+export type {
+  EgressRequest,
+  EgressResolver,
+  EgressSettings,
+  EgressTransport,
+  PinnedAddress,
+  PinnedEgressRequest
+} from "./egress.js";
 export {
   ControlPlaneError,
   parseInput,
   type ControlPlaneErrorCode,
   type InputSchema
 } from "./errors.js";
+export {
+  DEFAULT_HOOK_TOLERANCE_SECONDS,
+  signInferenceHookPayload,
+  verifyInferenceHookSignature,
+  type HookSignatureInput,
+  type HookVerificationInput
+} from "./hook-signature.js";
+export {
+  CAPABILITY_TOKEN_TTL_MS,
+  McpGateway,
+  type IssuedCapability,
+  type McpCallIdentity,
+  type McpGatewayDeps
+} from "./mcp-gateway.js";
+export {
+  JsonRpcMcpTransport,
+  type McpTransport,
+  type McpTransportOptions,
+  type McpTransportRequest
+} from "./mcp-transport.js";
 export { SqliteStore } from "./sqlite-store.js";
+export { VaultCredentialProxy, type VaultEgressRequest, type VaultEgressResponse } from "./vault.js";
 export type {
   ApprovalRequestOutcome,
   DurableStep,

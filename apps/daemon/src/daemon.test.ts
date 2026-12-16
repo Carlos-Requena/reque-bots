@@ -104,8 +104,12 @@ async function readJson(response: Response): Promise<unknown> {
   return response.json();
 }
 
-async function createSession(url: string, botIds: readonly string[]): Promise<string> {
-  const response = await send(`${url}/api/sessions`, "POST", { botIds });
+async function createSession(
+  url: string,
+  botIds: readonly string[],
+  headers?: Record<string, string>
+): Promise<string> {
+  const response = await send(`${url}/api/sessions`, "POST", { botIds }, headers);
   expect(response.status).toBe(201);
   return SessionRecordSchema.parse(await readJson(response)).id;
 }
@@ -441,8 +445,9 @@ describe("memory, approvals, rules, and exports", () => {
   });
 
   it("creates and decides approvals, then honors the stored rule", async () => {
-    const url = await start();
-    const sessionId = await createSession(url, ["ops"]);
+    const auth = { authorization: `Bearer ${TOKEN}` };
+    const url = await start({ bearerToken: TOKEN });
+    const sessionId = await createSession(url, ["ops"], auth);
     const call = {
       sessionId,
       turnId: "=1+1",
@@ -450,50 +455,50 @@ describe("memory, approvals, rules, and exports", () => {
       botId: "ops",
       actionKey: "mail.send"
     };
-    const requested = await send(`${url}/api/approvals`, "POST", call);
+    const requested = await send(`${url}/api/approvals`, "POST", call, auth);
     expect(requested.status).toBe(201);
     const { approval } = (await readJson(requested)) as { readonly approval: { readonly id: string } };
-    expect(await readJson(await fetch(`${url}/api/approvals?status=pending`))).toMatchObject({
+    expect(await readJson(await fetch(`${url}/api/approvals?status=pending`, { headers: auth }))).toMatchObject({
       approvals: [{ id: approval.id }]
     });
-    expect((await fetch(`${url}/api/approvals?status=bogus`)).status).toBe(400);
+    expect((await fetch(`${url}/api/approvals?status=bogus`, { headers: auth })).status).toBe(400);
 
     const decide = `${url}/api/approvals/${approval.id}/decide`;
-    expect((await send(decide, "POST", { action: "sudo" })).status).toBe(400);
-    expect(await readJson(await send(decide, "POST", { action: "always_allow" }))).toMatchObject({
+    expect((await send(decide, "POST", { action: "sudo" }, auth)).status).toBe(400);
+    expect(await readJson(await send(decide, "POST", { action: "always_allow" }, auth))).toMatchObject({
       status: "always_allow"
     });
-    expect((await send(decide, "POST", { action: "deny" })).status).toBe(409);
+    expect((await send(decide, "POST", { action: "deny" }, auth)).status).toBe(409);
     expect(
       await readJson(
-        await send(`${url}/api/approvals`, "POST", { ...call, toolCallId: "tool-2" })
+        await send(`${url}/api/approvals`, "POST", { ...call, toolCallId: "tool-2" }, auth)
       )
     ).toEqual({ verdict: "allow", reason: expect.stringContaining("allow_automatically") });
 
     expect(
-      (await send(`${url}/api/rules`, "POST", { kind: "ask_first", actionPattern: "mail.*" })).status
+      (await send(`${url}/api/rules`, "POST", { kind: "ask_first", actionPattern: "mail.*" }, auth)).status
     ).toBe(201);
     expect(
-      (await send(`${url}/api/rules`, "POST", { kind: "ask_first", actionPattern: "a*b" })).status
+      (await send(`${url}/api/rules`, "POST", { kind: "ask_first", actionPattern: "a*b" }, auth)).status
     ).toBe(400);
-    expect(await readJson(await fetch(`${url}/api/rules`))).toMatchObject({
+    expect(await readJson(await fetch(`${url}/api/rules`, { headers: auth }))).toMatchObject({
       rules: [{ kind: "allow_automatically" }, { kind: "ask_first" }]
     });
     expect(
       await readJson(
-        await send(`${url}/api/approvals`, "POST", { ...call, toolCallId: "tool-3" })
+        await send(`${url}/api/approvals`, "POST", { ...call, toolCallId: "tool-3" }, auth)
       )
     ).toMatchObject({ verdict: "ask" });
 
-    const csv = await fetch(`${url}/api/audit?format=csv`);
+    const csv = await fetch(`${url}/api/audit?format=csv`, { headers: auth });
     expect(csv.headers.get("content-type")).toContain("text/csv");
     expect(csv.headers.get("content-disposition")).toContain("requena-audit.csv");
     expect(await csv.text()).toContain('"\'=1+1"');
-    expect(await readJson(await fetch(`${url}/api/audit`))).toMatchObject({
+    expect(await readJson(await fetch(`${url}/api/audit`, { headers: auth }))).toMatchObject({
       events: expect.arrayContaining([expect.objectContaining({ eventType: "approval_decision" })])
     });
-    expect((await fetch(`${url}/api/audit?format=xml`)).status).toBe(400);
-    expect(await readJson(await fetch(`${url}/api/telemetry`))).toMatchObject({
+    expect((await fetch(`${url}/api/audit?format=xml`, { headers: auth })).status).toBe(400);
+    expect(await readJson(await fetch(`${url}/api/telemetry`, { headers: auth }))).toMatchObject({
       events: expect.arrayContaining([expect.objectContaining({ eventKind: "guardrail" })])
     });
   });
@@ -629,8 +634,10 @@ describe("network security", () => {
       databasePath: "/home/me/.requena-bots/requena.sqlite",
       config: { bindHost: "127.0.0.1", port: 4781, allowPrivateNetworkClients: false },
       bearerToken: undefined,
-      allowInsecureLanForTests: false
+      allowInsecureLanForTests: false,
+      allowStdioMcpServers: false
     });
+    expect(parse(["--allow-stdio-mcp"]).allowStdioMcpServers).toBe(true);
     expect(parse(["--host", "0.0.0.0"], TOKEN).allowInsecureLanForTests).toBe(false);
     expect(parse(["--allow-insecure-lan"], TOKEN).allowInsecureLanForTests).toBe(true);
     expect(parse(["--tls-cert", "/c.pem", "--tls-key", "/k.pem"], TOKEN).config).toMatchObject({

@@ -5,14 +5,19 @@ import {
   AccountMemoryFactSchema,
   ActionRecordingEventSchema,
   ApprovalRuleSchema,
+  asSecurityZoneId,
   AuditLogRecordSchema,
   BotMemoryEntrySchema,
   BotProfileSchema,
   CheckpointRecordSchema,
+  InferenceHookRecordSchema,
+  McpServerRecordSchema,
   MessageRecordSchema,
   PendingApprovalRecordSchema,
+  SandboxZoneSpecSchema,
   SessionRecordSchema,
   TeamKnowledgeProposalSchema,
+  VaultSecretMetadataSchema,
   type AccountMemoryFact,
   type ActionRecordingEvent,
   type ApprovalRule,
@@ -20,11 +25,16 @@ import {
   type BotMemoryEntry,
   type BotProfile,
   type CheckpointRecord,
+  type InferenceHookRecord,
+  type InferenceHookStage,
+  type McpServerRecord,
   type MessageRecord,
   type PendingApprovalRecord,
   type PendingApprovalStatus,
+  type SandboxZoneSpec,
   type SessionRecord,
-  type TeamKnowledgeProposal
+  type TeamKnowledgeProposal,
+  type VaultSecretMetadata
 } from "@requena-bots/shared";
 import { canonicalJson } from "./canonical.js";
 
@@ -198,7 +208,130 @@ BEFORE UPDATE OF session_id, turn_id, tool_call_id, bot_id, action_key, paramete
 BEGIN SELECT RAISE(ABORT, 'approval bindings are immutable'); END;
 `;
 
-const MIGRATIONS: readonly string[] = [INITIAL_SCHEMA_SQL, BINDING_SCHEMA_SQL, HARDEN_SCHEMA_SQL];
+const GOVERNED_EGRESS_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  transport TEXT NOT NULL CHECK (transport IN ('streamable_http', 'stdio')),
+  endpoint_url TEXT,
+  command TEXT,
+  args_json TEXT,
+  network_policy TEXT NOT NULL CHECK (network_policy IN ('allow_all', 'allowlist', 'deny_all')),
+  allowed_hosts_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  tools_json TEXT NOT NULL,
+  created_at_iso TEXT NOT NULL,
+  updated_at_iso TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS capability_tokens (
+  token_hash TEXT PRIMARY KEY,
+  approval_id TEXT NOT NULL UNIQUE REFERENCES approvals(id),
+  bot_id TEXT NOT NULL,
+  tool_call_id TEXT NOT NULL,
+  action_key TEXT NOT NULL,
+  params_hash TEXT NOT NULL,
+  target_host TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  http_method TEXT NOT NULL,
+  skill_hash TEXT NOT NULL,
+  expires_at_iso TEXT NOT NULL,
+  consumed_at_iso TEXT
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS capability_tokens_binding_is_immutable
+BEFORE UPDATE OF token_hash, approval_id, bot_id, tool_call_id, action_key, params_hash,
+  target_host, target_path, http_method, skill_hash, expires_at_iso ON capability_tokens
+BEGIN SELECT RAISE(ABORT, 'capability bindings are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS capability_tokens_single_use
+BEFORE UPDATE OF consumed_at_iso ON capability_tokens WHEN OLD.consumed_at_iso IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'capability tokens are single-use'); END;
+CREATE TRIGGER IF NOT EXISTS capability_tokens_no_delete BEFORE DELETE ON capability_tokens
+BEGIN SELECT RAISE(ABORT, 'capability_tokens is append-only'); END;
+
+CREATE TABLE IF NOT EXISTS vault_secrets (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL UNIQUE,
+  sealed_value TEXT NOT NULL,
+  allowed_hosts_json TEXT NOT NULL,
+  injection_header TEXT NOT NULL,
+  injection_prefix TEXT NOT NULL,
+  created_at_iso TEXT NOT NULL,
+  rotated_at_iso TEXT,
+  last_used_at_iso TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS inference_hooks (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  stage TEXT NOT NULL CHECK (stage IN ('pre_model', 'pre_tool', 'post_response')),
+  endpoint_url TEXT NOT NULL,
+  encrypted_secret TEXT NOT NULL,
+  timeout_ms INTEGER NOT NULL CHECK (timeout_ms BETWEEN 2000 AND 5000),
+  shadow_mode INTEGER NOT NULL CHECK (shadow_mode IN (0, 1)),
+  failure_policy TEXT NOT NULL CHECK (failure_policy IN ('fail_open', 'fail_closed')),
+  kill_switch INTEGER NOT NULL CHECK (kill_switch IN (0, 1)),
+  failure_threshold INTEGER NOT NULL DEFAULT 3 CHECK (failure_threshold >= 1),
+  cooldown_seconds INTEGER NOT NULL DEFAULT 60 CHECK (cooldown_seconds >= 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  circuit_opened_at_iso TEXT,
+  last_probe_status TEXT,
+  last_probe_at_iso TEXT,
+  last_probe_latency_ms INTEGER,
+  created_at_iso TEXT NOT NULL,
+  updated_at_iso TEXT NOT NULL
+) STRICT;
+`;
+
+const SANDBOX_ZONES_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS sandbox_zones (
+  zone_id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  network_policy TEXT NOT NULL CHECK (network_policy IN ('deny_all', 'allowlist_only')),
+  allowed_hosts_json TEXT NOT NULL,
+  idle_hibernate_seconds INTEGER NOT NULL CHECK (idle_hibernate_seconds BETWEEN 60 AND 86400),
+  updated_at_iso TEXT NOT NULL
+) STRICT;
+
+UPDATE bots SET security_zone_id = 'zone-research' WHERE id = 'research' AND security_zone_id = 'Web';
+UPDATE bots SET security_zone_id = 'zone-copy' WHERE id = 'copy' AND security_zone_id = 'Docs';
+UPDATE bots SET security_zone_id = 'zone-code'
+  WHERE id = 'code' AND security_zone_id IN ('Dev', 'Repo');
+UPDATE bots SET security_zone_id = 'zone-design' WHERE id = 'design' AND security_zone_id = 'Studio';
+UPDATE bots SET security_zone_id = 'zone-ops' WHERE id = 'ops' AND security_zone_id IN ('Local', 'Ops');
+`;
+
+const AUDIT_FIX_COLUMNS = [
+  ["approval_rules", "bound_destination"],
+  ["mcp_servers", "vault_secret_id"],
+  ["inference_hooks", "trial_leased_until_iso"]
+] as const;
+
+function applySql(sql: string): (database: DatabaseSync) => void {
+  return (database) => database.exec(sql);
+}
+
+function applyAuditFixes(database: DatabaseSync): void {
+  for (const [table, column] of AUDIT_FIX_COLUMNS) {
+    const columns = database.prepare(`PRAGMA table_info(${table})`).all();
+    if (!columns.some((info) => info["name"] === column)) {
+      database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    }
+  }
+  database.exec(SANDBOX_ZONES_SCHEMA_SQL);
+}
+
+/** One step per schema version. Released steps never change; add a new one instead. */
+export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
+  applySql(INITIAL_SCHEMA_SQL),
+  applySql(BINDING_SCHEMA_SQL),
+  applySql(HARDEN_SCHEMA_SQL),
+  applySql(GOVERNED_EGRESS_SCHEMA_SQL),
+  applyAuditFixes
+];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
   return JSON.parse(String(value));
@@ -283,11 +416,13 @@ function toKnowledge(row: Row): TeamKnowledgeProposal {
 
 function toRule(row: Row): ApprovalRule {
   const boundSkillHash = optional(row["bound_skill_hash"]);
+  const boundDestination = optional(row["bound_destination"]);
   return ApprovalRuleSchema.parse({
     id: row["id"],
     kind: row["kind"],
     actionPattern: row["action_pattern"],
     ...(boundSkillHash === undefined ? {} : { boundSkillHash }),
+    ...(boundDestination === undefined ? {} : { boundDestination }),
     lockedByOwner: row["locked_by_owner"] === 1
   });
 }
@@ -352,8 +487,111 @@ function toActionRecording(row: Row): ActionRecordingEvent {
   });
 }
 
+function toMcpServer(row: Row): McpServerRecord {
+  return McpServerRecordSchema.parse({
+    id: row["id"],
+    name: row["name"],
+    transport: row["transport"],
+    endpointUrl: optional(row["endpoint_url"]),
+    command: optional(row["command"]),
+    args: row["args_json"] === null ? undefined : parseJson(row["args_json"]),
+    vaultSecretId: optional(row["vault_secret_id"]),
+    networkPolicy: row["network_policy"],
+    allowedHosts: parseJson(row["allowed_hosts_json"]),
+    enabled: row["enabled"] === 1,
+    tools: parseJson(row["tools_json"]),
+    createdAtIso: row["created_at_iso"],
+    updatedAtIso: row["updated_at_iso"]
+  });
+}
+
+function toVaultSecret(row: Row): SealedVaultSecret {
+  return {
+    sealedValue: String(row["sealed_value"]),
+    metadata: VaultSecretMetadataSchema.parse({
+      id: row["id"],
+      name: row["name"],
+      allowedHosts: parseJson(row["allowed_hosts_json"]),
+      injectionHeader: row["injection_header"],
+      injectionPrefix: row["injection_prefix"],
+      createdAtIso: row["created_at_iso"],
+      rotatedAtIso: optional(row["rotated_at_iso"]),
+      lastUsedAtIso: optional(row["last_used_at_iso"])
+    })
+  };
+}
+
+function toHook(row: Row): SealedInferenceHook {
+  return {
+    encryptedSecret: String(row["encrypted_secret"]),
+    record: InferenceHookRecordSchema.parse({
+      id: row["id"],
+      name: row["name"],
+      stage: row["stage"],
+      endpointUrl: row["endpoint_url"],
+      timeoutMs: row["timeout_ms"],
+      shadowMode: row["shadow_mode"] === 1,
+      failurePolicy: row["failure_policy"],
+      killSwitch: row["kill_switch"] === 1,
+      failureThreshold: row["failure_threshold"],
+      cooldownSeconds: row["cooldown_seconds"],
+      enabled: row["enabled"] === 1,
+      consecutiveFailures: row["consecutive_failures"],
+      circuitOpenedAtIso: optional(row["circuit_opened_at_iso"]),
+      lastProbeStatus: optional(row["last_probe_status"]),
+      lastProbeAtIso: optional(row["last_probe_at_iso"]),
+      lastProbeLatencyMs: optional(row["last_probe_latency_ms"]),
+      createdAtIso: row["created_at_iso"],
+      updatedAtIso: row["updated_at_iso"]
+    })
+  };
+}
+
+function toSandboxZone(row: Row): SandboxZoneSpec {
+  const spec = SandboxZoneSpecSchema.parse({
+    zoneId: row["zone_id"],
+    label: row["label"],
+    networkPolicy: row["network_policy"],
+    allowedHosts: parseJson(row["allowed_hosts_json"]),
+    idleHibernateSeconds: row["idle_hibernate_seconds"]
+  });
+  return { ...spec, zoneId: asSecurityZoneId(spec.zoneId) };
+}
+
 function flag(value: boolean): number {
   return value ? 1 : 0;
+}
+
+export interface SealedVaultSecret {
+  readonly metadata: VaultSecretMetadata;
+  readonly sealedValue: string;
+}
+
+export interface SealedInferenceHook {
+  readonly record: InferenceHookRecord;
+  readonly encryptedSecret: string;
+}
+
+/**
+ * The single trial call of an open circuit breaker. `leasedUntilIso` identifies the trial: only its
+ * holder may close or reopen the circuit, and no other trial starts until it expires.
+ */
+export interface HookTrial {
+  readonly id: string;
+  readonly leasedUntilIso: string;
+}
+
+/** Everything a capability token authorizes. An absent skill hash is stored as an empty string. */
+export interface CapabilityBinding {
+  readonly approvalId: string;
+  readonly botId: string;
+  readonly toolCallId: string;
+  readonly actionKey: string;
+  readonly paramsHash: string;
+  readonly targetHost: string;
+  readonly targetPath: string;
+  readonly httpMethod: string;
+  readonly skillHash: string;
 }
 
 /**
@@ -389,7 +627,7 @@ export class SqliteStore {
         );
       }
       for (const migration of MIGRATIONS.slice(version)) {
-        this.db.exec(migration);
+        migration(this.db);
       }
       this.db.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
     });
@@ -668,12 +906,14 @@ export class SqliteStore {
 
   insertRule(rule: ApprovalRule): void {
     this.run(
-      `INSERT INTO approval_rules (id, kind, action_pattern, bound_skill_hash, locked_by_owner)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO approval_rules (id, kind, action_pattern, bound_skill_hash, bound_destination,
+         locked_by_owner)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       rule.id,
       rule.kind,
       rule.actionPattern,
       rule.kind === "allow_automatically" ? (rule.boundSkillHash ?? null) : null,
+      rule.kind === "allow_automatically" ? (rule.boundDestination ?? null) : null,
       flag(rule.lockedByOwner)
     );
   }
@@ -763,6 +1003,19 @@ export class SqliteStore {
     ).map(toApproval);
   }
 
+  expirePendingApprovalsByActionPrefix(
+    actionPrefix: string,
+    resolvedAtIso: string
+  ): readonly PendingApprovalRecord[] {
+    const escaped = actionPrefix.toLowerCase().replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
+    return this.rows(
+      `UPDATE approvals SET status = 'expired', resolved_at = ?
+       WHERE status = 'pending' AND lower(action_key) LIKE ? ESCAPE '\\' RETURNING *`,
+      resolvedAtIso,
+      `${escaped}%`
+    ).map(toApproval);
+  }
+
   saveCheckpoint(checkpoint: CheckpointRecord): void {
     const changed = this.run(
       `INSERT INTO checkpoints (turn_id, step_index, idempotency_key, session_id, bot_id, status,
@@ -846,5 +1099,346 @@ export class SqliteStore {
 
   listActionRecordings(): readonly ActionRecordingEvent[] {
     return this.rows("SELECT * FROM action_recordings ORDER BY seq").map(toActionRecording);
+  }
+
+  saveSandboxZone(spec: SandboxZoneSpec, atIso: string): void {
+    this.run(
+      `INSERT INTO sandbox_zones (zone_id, label, network_policy, allowed_hosts_json,
+         idle_hibernate_seconds, updated_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (zone_id) DO UPDATE SET
+         label = excluded.label, network_policy = excluded.network_policy,
+         allowed_hosts_json = excluded.allowed_hosts_json,
+         idle_hibernate_seconds = excluded.idle_hibernate_seconds,
+         updated_at_iso = excluded.updated_at_iso`,
+      spec.zoneId,
+      spec.label,
+      spec.networkPolicy,
+      JSON.stringify(spec.allowedHosts),
+      spec.idleHibernateSeconds,
+      atIso
+    );
+  }
+
+  listSandboxZones(): readonly SandboxZoneSpec[] {
+    return this.rows("SELECT * FROM sandbox_zones ORDER BY rowid").map(toSandboxZone);
+  }
+
+  insertMcpServer(server: McpServerRecord): void {
+    this.run(
+      `INSERT INTO mcp_servers (id, name, transport, endpoint_url, command, args_json,
+         vault_secret_id, network_policy, allowed_hosts_json, enabled, tools_json, created_at_iso,
+         updated_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      server.id,
+      server.name,
+      server.transport,
+      server.endpointUrl ?? null,
+      server.command ?? null,
+      server.args === undefined ? null : JSON.stringify(server.args),
+      server.vaultSecretId ?? null,
+      server.networkPolicy,
+      JSON.stringify(server.allowedHosts),
+      flag(server.enabled),
+      JSON.stringify(server.tools),
+      server.createdAtIso,
+      server.updatedAtIso
+    );
+  }
+
+  updateMcpServer(server: McpServerRecord): void {
+    this.run(
+      `UPDATE mcp_servers SET name = ?, endpoint_url = ?, command = ?, args_json = ?,
+         vault_secret_id = ?, network_policy = ?, allowed_hosts_json = ?, enabled = ?,
+         tools_json = ?, updated_at_iso = ?
+       WHERE id = ?`,
+      server.name,
+      server.endpointUrl ?? null,
+      server.command ?? null,
+      server.args === undefined ? null : JSON.stringify(server.args),
+      server.vaultSecretId ?? null,
+      server.networkPolicy,
+      JSON.stringify(server.allowedHosts),
+      flag(server.enabled),
+      JSON.stringify(server.tools),
+      server.updatedAtIso,
+      server.id
+    );
+  }
+
+  getMcpServer(id: string): McpServerRecord | undefined {
+    const row = this.row("SELECT * FROM mcp_servers WHERE id = ?", id);
+    return row === undefined ? undefined : toMcpServer(row);
+  }
+
+  listMcpServers(): readonly McpServerRecord[] {
+    return this.rows("SELECT * FROM mcp_servers ORDER BY seq").map(toMcpServer);
+  }
+
+  deleteMcpServer(id: string): boolean {
+    return this.run("DELETE FROM mcp_servers WHERE id = ?", id) === 1;
+  }
+
+  insertCapabilityToken(
+    tokenHash: string,
+    binding: CapabilityBinding,
+    expiresAtIso: string
+  ): boolean {
+    return (
+      this.run(
+        `INSERT INTO capability_tokens (token_hash, approval_id, bot_id, tool_call_id, action_key,
+           params_hash, target_host, target_path, http_method, skill_hash, expires_at_iso)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (approval_id) DO NOTHING`,
+        tokenHash,
+        binding.approvalId,
+        binding.botId,
+        binding.toolCallId,
+        binding.actionKey,
+        binding.paramsHash,
+        binding.targetHost,
+        binding.targetPath,
+        binding.httpMethod,
+        binding.skillHash,
+        expiresAtIso
+      ) === 1
+    );
+  }
+
+  consumeCapabilityToken(tokenHash: string, binding: CapabilityBinding, atIso: string): boolean {
+    return (
+      this.run(
+        `UPDATE capability_tokens SET consumed_at_iso = ?
+         WHERE token_hash = ? AND consumed_at_iso IS NULL AND expires_at_iso > ?
+           AND approval_id = ? AND bot_id = ? AND tool_call_id = ? AND action_key = ?
+           AND params_hash = ? AND target_host = ? AND target_path = ? AND http_method = ?
+           AND skill_hash = ?`,
+        atIso,
+        tokenHash,
+        atIso,
+        binding.approvalId,
+        binding.botId,
+        binding.toolCallId,
+        binding.actionKey,
+        binding.paramsHash,
+        binding.targetHost,
+        binding.targetPath,
+        binding.httpMethod,
+        binding.skillHash
+      ) === 1
+    );
+  }
+
+  insertVaultSecret({ metadata, sealedValue }: SealedVaultSecret): void {
+    this.run(
+      `INSERT INTO vault_secrets (id, name, sealed_value, allowed_hosts_json, injection_header,
+         injection_prefix, created_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      metadata.id,
+      metadata.name,
+      sealedValue,
+      JSON.stringify(metadata.allowedHosts),
+      metadata.injectionHeader,
+      metadata.injectionPrefix,
+      metadata.createdAtIso
+    );
+  }
+
+  getVaultSecret(id: string): SealedVaultSecret | undefined {
+    const row = this.row("SELECT * FROM vault_secrets WHERE id = ?", id);
+    return row === undefined ? undefined : toVaultSecret(row);
+  }
+
+  listVaultSecrets(): readonly VaultSecretMetadata[] {
+    return this.rows("SELECT * FROM vault_secrets ORDER BY seq").map(
+      (row) => toVaultSecret(row).metadata
+    );
+  }
+
+  rotateVaultSecret(id: string, sealedValue: string, atIso: string): void {
+    this.run(
+      "UPDATE vault_secrets SET sealed_value = ?, rotated_at_iso = ? WHERE id = ?",
+      sealedValue,
+      atIso,
+      id
+    );
+  }
+
+  touchVaultSecret(id: string, atIso: string): void {
+    this.run("UPDATE vault_secrets SET last_used_at_iso = ? WHERE id = ?", atIso, id);
+  }
+
+  deleteVaultSecret(id: string): boolean {
+    return this.run("DELETE FROM vault_secrets WHERE id = ?", id) === 1;
+  }
+
+  hasSealedValues(): boolean {
+    const row = this.row(
+      "SELECT EXISTS (SELECT 1 FROM vault_secrets) OR EXISTS (SELECT 1 FROM inference_hooks) AS found"
+    );
+    return row?.["found"] === 1;
+  }
+
+  insertHook({ record, encryptedSecret }: SealedInferenceHook): void {
+    this.run(
+      `INSERT INTO inference_hooks (id, name, stage, endpoint_url, encrypted_secret, timeout_ms,
+         shadow_mode, failure_policy, kill_switch, failure_threshold, cooldown_seconds, enabled,
+         created_at_iso, updated_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      record.id,
+      record.name,
+      record.stage,
+      record.endpointUrl,
+      encryptedSecret,
+      record.timeoutMs,
+      flag(record.shadowMode),
+      record.failurePolicy,
+      flag(record.killSwitch),
+      record.failureThreshold,
+      record.cooldownSeconds,
+      flag(record.enabled),
+      record.createdAtIso,
+      record.updatedAtIso
+    );
+  }
+
+  updateHook(record: InferenceHookRecord): void {
+    this.run(
+      `UPDATE inference_hooks SET name = ?, endpoint_url = ?, timeout_ms = ?, shadow_mode = ?,
+         failure_policy = ?, kill_switch = ?, failure_threshold = ?, cooldown_seconds = ?,
+         enabled = ?, updated_at_iso = ?
+       WHERE id = ?`,
+      record.name,
+      record.endpointUrl,
+      record.timeoutMs,
+      flag(record.shadowMode),
+      record.failurePolicy,
+      flag(record.killSwitch),
+      record.failureThreshold,
+      record.cooldownSeconds,
+      flag(record.enabled),
+      record.updatedAtIso,
+      record.id
+    );
+  }
+
+  rotateHookSecret(id: string, encryptedSecret: string, atIso: string): void {
+    this.run(
+      "UPDATE inference_hooks SET encrypted_secret = ?, updated_at_iso = ? WHERE id = ?",
+      encryptedSecret,
+      atIso,
+      id
+    );
+  }
+
+  getHook(id: string): SealedInferenceHook | undefined {
+    const row = this.row("SELECT * FROM inference_hooks WHERE id = ?", id);
+    return row === undefined ? undefined : toHook(row);
+  }
+
+  listHooks(): readonly InferenceHookRecord[] {
+    return this.rows("SELECT * FROM inference_hooks ORDER BY seq").map((row) => toHook(row).record);
+  }
+
+  listEnabledHooks(stage: InferenceHookStage): readonly SealedInferenceHook[] {
+    return this.rows(
+      "SELECT * FROM inference_hooks WHERE stage = ? AND enabled = 1 ORDER BY seq",
+      stage
+    ).map(toHook);
+  }
+
+  deleteHook(id: string): boolean {
+    return this.run("DELETE FROM inference_hooks WHERE id = ?", id) === 1;
+  }
+
+  countHookFailure(id: string): InferenceHookRecord | undefined {
+    const row = this.row(
+      `UPDATE inference_hooks SET consecutive_failures = consecutive_failures + 1
+       WHERE id = ? RETURNING *`,
+      id
+    );
+    return row === undefined ? undefined : toHook(row).record;
+  }
+
+  openHookCircuit(id: string, atIso: string): void {
+    this.run("UPDATE inference_hooks SET circuit_opened_at_iso = ? WHERE id = ?", atIso, id);
+  }
+
+  clearHookFailures(id: string): void {
+    this.run(
+      `UPDATE inference_hooks SET consecutive_failures = 0
+       WHERE id = ? AND consecutive_failures > 0 AND circuit_opened_at_iso IS NULL`,
+      id
+    );
+  }
+
+  claimHookTrial(
+    trial: HookTrial,
+    times: { readonly openedBeforeIso: string; readonly nowIso: string }
+  ): boolean {
+    return (
+      this.run(
+        `UPDATE inference_hooks SET trial_leased_until_iso = ?
+         WHERE id = ? AND circuit_opened_at_iso IS NOT NULL AND circuit_opened_at_iso <= ?
+           AND (trial_leased_until_iso IS NULL OR trial_leased_until_iso <= ?)`,
+        trial.leasedUntilIso,
+        trial.id,
+        times.openedBeforeIso,
+        times.nowIso
+      ) === 1
+    );
+  }
+
+  failHookTrial(trial: HookTrial, atIso: string): boolean {
+    return (
+      this.run(
+        `UPDATE inference_hooks SET consecutive_failures = consecutive_failures + 1,
+           circuit_opened_at_iso = ?, trial_leased_until_iso = NULL
+         WHERE id = ? AND trial_leased_until_iso = ?`,
+        atIso,
+        trial.id,
+        trial.leasedUntilIso
+      ) === 1
+    );
+  }
+
+  passHookTrial(trial: HookTrial): boolean {
+    return (
+      this.run(
+        `UPDATE inference_hooks SET consecutive_failures = 0, circuit_opened_at_iso = NULL,
+           trial_leased_until_iso = NULL
+         WHERE id = ? AND trial_leased_until_iso = ?`,
+        trial.id,
+        trial.leasedUntilIso
+      ) === 1
+    );
+  }
+
+  resetHookCircuit(id: string): void {
+    this.run(
+      `UPDATE inference_hooks SET consecutive_failures = 0, circuit_opened_at_iso = NULL,
+         trial_leased_until_iso = NULL
+       WHERE id = ?`,
+      id
+    );
+  }
+
+  recordHookProbe(
+    id: string,
+    probe: {
+      readonly status: "healthy" | "unhealthy";
+      readonly atIso: string;
+      readonly latencyMs: number;
+    }
+  ): void {
+    this.run(
+      `UPDATE inference_hooks SET last_probe_status = ?, last_probe_at_iso = ?,
+         last_probe_latency_ms = ?
+       WHERE id = ?`,
+      probe.status,
+      probe.atIso,
+      probe.latencyMs,
+      id
+    );
   }
 }

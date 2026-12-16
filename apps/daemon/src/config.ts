@@ -19,11 +19,16 @@ export interface TlsCredentials {
   readonly key: string | Buffer;
 }
 
+/**
+ * `bearerToken` comes from `REQUENA_DAEMON_TOKEN`. Without one, the sandbox, MCP, vault, and hook
+ * routes answer 401. `--allow-stdio-mcp` permits MCP servers that run local commands.
+ */
 export interface DaemonLaunchOptions {
   readonly databasePath: string;
   readonly config: DaemonConfig;
   readonly bearerToken: string | undefined;
   readonly allowInsecureLanForTests: boolean;
+  readonly allowStdioMcpServers: boolean;
 }
 
 export const DEFAULT_DAEMON_CONFIG: DaemonConfig = {
@@ -64,7 +69,8 @@ export function parseDaemonArguments(
       db: { type: "string", default: join(homeDirectory, ".requena-bots", "requena.sqlite") },
       "tls-cert": { type: "string" },
       "tls-key": { type: "string" },
-      "allow-insecure-lan": { type: "boolean", default: false }
+      "allow-insecure-lan": { type: "boolean", default: false },
+      "allow-stdio-mcp": { type: "boolean", default: false }
     }
   });
   const bindHost = values.host;
@@ -89,6 +95,7 @@ export function parseDaemonArguments(
       ...(tlsKeyPath === undefined ? {} : { tlsKeyPath })
     },
     bearerToken,
-    allowInsecureLanForTests: values["allow-insecure-lan"]
+    allowInsecureLanForTests: values["allow-insecure-lan"],
+    allowStdioMcpServers: values["allow-stdio-mcp"]
   };
 }

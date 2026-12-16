@@ -4,3 +4,7 @@ export * from "./bot.js";
 export * from "./governance.js";
 export * from "./contracts.js";
 export * from "./api.js";
+export * from "./sandbox.js";
+export * from "./mcp.js";
+export * from "./vault.js";
+export * from "./hooks.js";

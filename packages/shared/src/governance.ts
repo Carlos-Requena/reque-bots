@@ -29,12 +29,30 @@ export const AskFirstRuleSchema = z
   })
   .strict();
 
+/**
+ * Canonical target of an MCP tool call: `https://<host><path>#<method>` (with optional
+ * `#secret=<vaultSecretId>` when credentialed), or `stdio:` followed by the SHA-256 of the JSON
+ * array that holds the command and its arguments.
+ */
+export const McpDestinationSchema = z
+  .string()
+  .max(4096)
+  .regex(
+    /^(?:https?:\/\/[^\s#]+#[A-Z]+(?:#secret=[A-Za-z0-9._~%-]+)?|stdio:[0-9a-f]{64})$/,
+    "A destination looks like https://host/path#POST, https://host/path#POST#secret=<id>, or stdio:<sha256>."
+  );
+
+/**
+ * `boundDestination` limits the rule to MCP calls that reach this exact target. A rule without it
+ * never covers an MCP call, and a rule with it covers nothing else.
+ */
 export const AllowAutomaticallyRuleSchema = z
   .object({
     id: z.string().trim().min(1).max(128),
     kind: z.literal("allow_automatically"),
     actionPattern: ActionPatternSchema,
     boundSkillHash: z.string().trim().min(1).max(256).optional(),
+    boundDestination: McpDestinationSchema.optional(),
     lockedByOwner: z.boolean().default(false)
   })
   .strict();
@@ -52,12 +70,17 @@ export type ApprovalRule = z.infer<typeof ApprovalRuleSchema>;
 export const ApprovalUserActionSchema = z.enum(["allow_once", "always_allow", "deny"]);
 export type ApprovalUserAction = z.infer<typeof ApprovalUserActionSchema>;
 
+/**
+ * `destination` is the canonical target the MCP gateway resolved from its own registry, and
+ * `skillHash` is the digest it derived from the skill content. Never pass either from a client.
+ */
 export interface ToolActionDescriptor {
   readonly actionKey: string;
   readonly readOnlyHint: boolean;
   readonly isProactiveBackground: boolean;
   readonly proactivityEnabled?: boolean;
   readonly skillHash?: string;
+  readonly destination?: string;
 }
 
 export type PolicyEvaluationResult =
@@ -78,21 +101,44 @@ function matchesActionPattern(pattern: string, actionKey: string): boolean {
     : normalizedAction === normalizedPattern;
 }
 
+function isMcpScopedRuleOrAction(
+  rule: AllowAutomaticallyRule,
+  action: ToolActionDescriptor
+): boolean {
+  return (
+    action.actionKey.trim().toLowerCase().startsWith("mcp.") ||
+    rule.actionPattern.trim().toLowerCase().startsWith("mcp.") ||
+    rule.boundDestination !== undefined
+  );
+}
+
 function matchesRule(rule: ApprovalRule, action: ToolActionDescriptor): boolean {
   if (!matchesActionPattern(rule.actionPattern, action.actionKey)) {
     return false;
   }
 
-  if (rule.kind === "allow_automatically" && rule.boundSkillHash !== undefined) {
-    return action.skillHash === rule.boundSkillHash;
+  if (rule.kind === "ask_first") {
+    return true;
   }
 
-  return true;
+  if (isMcpScopedRuleOrAction(rule, action)) {
+    return (
+      typeof rule.boundSkillHash === "string" &&
+      rule.boundSkillHash.length > 0 &&
+      typeof rule.boundDestination === "string" &&
+      rule.boundDestination.length > 0 &&
+      rule.boundSkillHash === action.skillHash &&
+      rule.boundDestination === action.destination
+    );
+  }
+
+  return rule.boundSkillHash === action.skillHash && rule.boundDestination === action.destination;
 }
 
 /**
  * Evaluates deterministic governance rules before executing a tool call.
- * Enforces opt-in read-only proactivity limits and Grok Bot's Ask-First precedence.
+ * Enforces opt-in read-only proactivity limits and Grok Bot's Ask-First precedence. A standing
+ * allow rule applies only if its skill hash and destination bindings equal those of the action.
  */
 export function evaluateApprovalRules(
   rules: readonly ApprovalRule[],

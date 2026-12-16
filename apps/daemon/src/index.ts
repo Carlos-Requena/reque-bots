@@ -5,6 +5,11 @@ import type { SandboxDriver } from "@requena-bots/shared";
 
 export { DEFAULT_DAEMON_CONFIG, type DaemonConfig, type TlsCredentials } from "./config.js";
 export {
+  DockerCliTransport,
+  type DockerCliTransportOptions,
+  type DockerRunner
+} from "./docker-transport.js";
+export {
   createDaemonServer,
   type DaemonAddress,
   type DaemonServer,

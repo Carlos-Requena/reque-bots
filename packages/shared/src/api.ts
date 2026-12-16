@@ -26,8 +26,8 @@ export const MAX_SHELL_EXCERPT_BYTES = 8 * 1024;
 export const MAX_MESSAGE_CHARS = 1_000_000;
 export const DEFAULT_OWNER_USER = "owner";
 
-const IdSchema = z.string().trim().min(1).max(256);
-const UserSchema = z.string().trim().min(1).max(128);
+export const IdSchema = z.string().trim().min(1).max(256);
+export const UserSchema = z.string().trim().min(1).max(128);
 const MemoryContentSchema = z.string().trim().min(1).max(4000);
 const ModelHintSchema = z
   .string()
@@ -234,7 +234,15 @@ export const AuditLogRecordSchema = z
       "session_lifecycle",
       "turn_lifecycle",
       "memory_change",
-      "rule_change"
+      "rule_change",
+      "sandbox_lifecycle",
+      "mcp_server_change",
+      "vault_change",
+      "vault_access",
+      "inference_hook_change",
+      "inference_hook_decision",
+      "inference_hook_kill_switch_active",
+      "inference_hooks_circuit_breaker_tripped"
     ]),
     correlation: AuditCorrelationSchema,
     summary: z.string().min(1)
@@ -248,7 +256,10 @@ export const ActionRecordingKindSchema = z.enum([
   "guardrail",
   "delegation",
   "voice_call",
-  "skill_activated"
+  "skill_activated",
+  "mcp_tool_call",
+  "vault_egress",
+  "inference_hook"
 ]);
 export type ActionRecordingKind = z.infer<typeof ActionRecordingKindSchema>;
 
@@ -310,7 +321,7 @@ export const DaemonSseEventSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("error"),
       turnId: IdSchema,
-      code: z.enum(["provider_error", "aborted", "internal_error"]),
+      code: z.enum(["provider_error", "aborted", "internal_error", "policy_blocked"]),
       message: z.string()
     })
     .strict()
@@ -423,6 +434,7 @@ export const CreateApprovalRuleRequestSchema = z
     kind: z.enum(["ask_first", "allow_automatically"]),
     actionPattern: z.string(),
     boundSkillHash: z.string().optional(),
+    boundDestination: z.string().optional(),
     lockedByOwner: z.boolean().optional()
   })
   .strict();
@@ -438,7 +450,7 @@ export const DEFAULT_SPECIALIST_FLEET: readonly BotProfile[] = Object.freeze([
     name: "Research Bot",
     roleTitle: "Research & analysis",
     provider: "claude",
-    securityZoneId: "Web",
+    securityZoneId: "zone-research",
     appearance: { accentGlowColor: "#69eabc" }
   }),
   defineSpecialist({
@@ -446,7 +458,7 @@ export const DEFAULT_SPECIALIST_FLEET: readonly BotProfile[] = Object.freeze([
     name: "Copy Bot",
     roleTitle: "Writing & editing",
     provider: "antigravity",
-    securityZoneId: "Docs",
+    securityZoneId: "zone-copy",
     appearance: {
       wearingHat: true,
       furVariant: "shadow",
@@ -462,7 +474,7 @@ export const DEFAULT_SPECIALIST_FLEET: readonly BotProfile[] = Object.freeze([
     name: "Code Bot",
     roleTitle: "Software development",
     provider: "codex",
-    securityZoneId: "Dev",
+    securityZoneId: "zone-code",
     appearance: {
       robeColor: "#568ff5",
       glassesColor: "#4266bc",
@@ -476,7 +488,7 @@ export const DEFAULT_SPECIALIST_FLEET: readonly BotProfile[] = Object.freeze([
     roleTitle: "Visual design",
     provider: "codex",
     modelHint: "gpt-6.3-astra",
-    securityZoneId: "Studio",
+    securityZoneId: "zone-design",
     appearance: {
       wearingHat: true,
       hatColor: "#ed819d",
@@ -491,7 +503,7 @@ export const DEFAULT_SPECIALIST_FLEET: readonly BotProfile[] = Object.freeze([
     name: "Ops Bot",
     roleTitle: "Operations",
     provider: "codex",
-    securityZoneId: "Local",
+    securityZoneId: "zone-ops",
     appearance: {
       furVariant: "shadow",
       glassesColor: "#ffd083",

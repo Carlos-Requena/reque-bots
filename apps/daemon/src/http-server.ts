@@ -12,9 +12,19 @@ import {
   ControlPlaneError,
   DurableControlPlane,
   parseInput,
-  type ControlPlaneErrorCode
+  type ControlPlaneErrorCode,
+  type EgressResolver,
+  type EgressTransport,
+  type McpTransport
 } from "@requena-bots/control-plane";
 import { createDefaultProviderRegistry, type ProviderRegistry } from "@requena-bots/providers";
+import {
+  SandboxZoneError,
+  SandboxZoneManager,
+  ZoneContainerDriver,
+  type ContainerRuntimeTransport,
+  type SandboxErrorCode
+} from "@requena-bots/sandbox";
 import {
   BotPatchSchema,
   BotProfileSchema,
@@ -39,7 +49,16 @@ import {
   type DaemonConfig,
   type TlsCredentials
 } from "./config.js";
+import { DockerCliTransport } from "./docker-transport.js";
+import {
+  createHookRoutes,
+  createMcpRoutes,
+  createSandboxRoutes,
+  createVaultRoutes,
+  isGovernedPath
+} from "./governed-routes.js";
 import { isAuthorized, isTrustedHostHeader, isTrustedHostname, isTrustedOrigin } from "./network.js";
+import { json, param, route, type Route, type RouteResult } from "./routing.js";
 import { SseWriter } from "./sse.js";
 
 /**
@@ -47,6 +66,15 @@ import { SseWriter } from "./sse.js";
  * `tls` or the config paths. `dangerouslyAllowUnauthenticatedLan` and `allowInsecureLanForTests`
  * waive one requirement each, for tests and local development only. `maxSseQueueBytes` bounds the
  * events held for a slow SSE client before it is disconnected.
+ *
+ * The sandbox, MCP, vault, and hook routes always require a configured `bearerToken`, even on
+ * loopback. `dangerouslyAllowUnauthenticatedGovernedRoutesForTests` opens them on a daemon without
+ * a token, for unit tests only. `allowStdioMcpServers` is an administrative switch, off by default:
+ * a stdio MCP server runs a local command with the rights of the daemon.
+ *
+ * `sandboxTransport`, `mcpTransport`, `egressTransport`, and `egressResolver` replace the real
+ * Docker, MCP, network, and DNS access, and `allowLoopbackEgressForTests` permits plain HTTP egress
+ * to 127.0.0.1. All five are for tests.
  */
 export interface DaemonServerOptions {
   readonly databasePath: string;
@@ -59,6 +87,14 @@ export interface DaemonServerOptions {
   readonly providers?: ProviderRegistry;
   readonly captureShellExcerpts?: boolean;
   readonly logError?: (error: unknown) => void;
+  readonly sandboxTransport?: ContainerRuntimeTransport;
+  readonly vaultMasterKey?: Uint8Array;
+  readonly allowStdioMcpServers?: boolean;
+  readonly dangerouslyAllowUnauthenticatedGovernedRoutesForTests?: boolean;
+  readonly egressTransport?: EgressTransport;
+  readonly egressResolver?: EgressResolver;
+  readonly mcpTransport?: McpTransport;
+  readonly allowLoopbackEgressForTests?: boolean;
 }
 
 export interface DaemonAddress {
@@ -69,26 +105,9 @@ export interface DaemonAddress {
 
 export interface DaemonServer {
   readonly controlPlane: DurableControlPlane;
+  readonly sandboxes: SandboxZoneManager;
   listen(): Promise<DaemonAddress>;
   close(): Promise<void>;
-}
-
-interface RequestContext {
-  readonly params: Readonly<Record<string, string>>;
-  readonly query: URLSearchParams;
-  readonly isAuthenticated: boolean;
-  readBody(): Promise<unknown>;
-}
-
-type RouteResult =
-  | { readonly kind: "json"; readonly status: number; readonly body: unknown }
-  | { readonly kind: "csv"; readonly filename: string; readonly text: string }
-  | { readonly kind: "sse"; readonly events: AsyncGenerator<DaemonSseEvent, void, undefined> };
-
-interface Route {
-  readonly method: string;
-  readonly segments: readonly string[];
-  readonly handle: (context: RequestContext) => RouteResult | Promise<RouteResult>;
 }
 
 class HttpError extends Error {
@@ -112,16 +131,16 @@ const ERROR_STATUS: Readonly<Record<ControlPlaneErrorCode, number>> = {
   invalid: 400,
   forbidden: 403,
   not_found: 404,
-  conflict: 409
+  conflict: 409,
+  upstream_failed: 502
 };
 
-function json(body: unknown, status = 200): RouteResult {
-  return { kind: "json", status, body };
-}
-
-function route(method: string, path: string, handle: Route["handle"]): Route {
-  return { method, segments: path.split("/"), handle };
-}
+const SANDBOX_ERROR_STATUS: Readonly<Record<SandboxErrorCode, number>> = {
+  invalid: 400,
+  not_found: 404,
+  conflict: 409,
+  unavailable: 503
+};
 
 function matchSegments(
   pattern: readonly string[],
@@ -153,14 +172,6 @@ function decodePath(pathname: string): readonly string[] {
   }
 }
 
-function param(context: RequestContext, name: string): string {
-  const value = context.params[name];
-  if (value === undefined) {
-    throw new Error(`Route is missing the '${name}' parameter.`);
-  }
-  return value;
-}
-
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   const mediaType = request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
   if (mediaType !== "application/json") {
@@ -185,6 +196,9 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
 function toHttpError(error: unknown): HttpError | undefined {
   if (error instanceof HttpError) {
     return error;
+  }
+  if (error instanceof SandboxZoneError) {
+    return new HttpError(SANDBOX_ERROR_STATUS[error.code], error.code, error.message);
   }
   return error instanceof ControlPlaneError
     ? new HttpError(ERROR_STATUS[error.code], error.code, error.message, error.issues)
@@ -301,8 +315,12 @@ function createRoutes(
       return json(outcome, outcome.approval === undefined || outcome.isReplay === true ? 200 : 201);
     }),
     route("POST", "/api/approvals/:id/decide", async (context) => {
+      const approvalId = param(context, "id");
+      if (controlPlane.isGovernedApproval(approvalId)) {
+        context.requireGovernedAccess();
+      }
       const { action, user } = parseInput(DecideApprovalRequestSchema, await context.readBody());
-      return json(controlPlane.decideApproval(param(context, "id"), action, user));
+      return json(controlPlane.decideApproval(approvalId, action, user));
     }),
 
     route("GET", "/api/rules", () => json({ rules: controlPlane.listApprovalRules() })),
@@ -359,9 +377,14 @@ function createProviderHealthCache(
 }
 
 /**
- * Creates the local HTTP + SSE daemon. Each bot runs in its own security-zone workspace next to
- * the database. A turn keeps running and is persisted if its SSE client disconnects or is
- * disconnected for reading too slowly.
+ * Creates the local HTTP + SSE daemon. A turn keeps running and is persisted if its SSE client
+ * disconnects or is disconnected for reading too slowly.
+ *
+ * Two boundaries separate model turns from command execution. The provider CLIs (Codex, Claude,
+ * Antigravity) run read-only on the host, each in the workspace directory of its bot, on purpose:
+ * they need the subscription logins of the owner, which must never enter a container. Commands run
+ * through `SandboxZoneManager.runInZone`, inside the container of the bot's security zone, with no
+ * environment, mounts, or credentials of the host, and never fall back to the host.
  */
 export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
   const config: DaemonConfig = { ...DEFAULT_DAEMON_CONFIG, ...options.config };
@@ -392,9 +415,28 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     databasePath: options.databasePath,
     providers,
     captureShellExcerpts: options.captureShellExcerpts ?? false,
-    resolveWorkingDirectory: createWorkspaceResolver(options.databasePath)
+    resolveWorkingDirectory: createWorkspaceResolver(options.databasePath),
+    allowLoopbackEgressForTests: options.allowLoopbackEgressForTests ?? false,
+    ...(options.vaultMasterKey === undefined ? {} : { vaultMasterKey: options.vaultMasterKey }),
+    allowStdioMcpServers: options.allowStdioMcpServers ?? false,
+    ...(options.egressTransport === undefined ? {} : { egressTransport: options.egressTransport }),
+    ...(options.egressResolver === undefined ? {} : { egressResolver: options.egressResolver }),
+    ...(options.mcpTransport === undefined ? {} : { mcpTransport: options.mcpTransport })
   });
-  const routes = createRoutes(controlPlane, createProviderHealthCache(providers));
+  const sandboxTransport = options.sandboxTransport ?? new DockerCliTransport();
+  const sandboxes = new SandboxZoneManager(new ZoneContainerDriver(sandboxTransport), {
+    persistPolicy: (spec) => controlPlane.saveSandboxPolicy(spec)
+  });
+  for (const zone of controlPlane.loadSandboxZones()) {
+    sandboxes.registerZone(zone);
+  }
+  const routes = [
+    ...createRoutes(controlPlane, createProviderHealthCache(providers)),
+    ...createSandboxRoutes(controlPlane, { zones: sandboxes, transport: sandboxTransport }),
+    ...createMcpRoutes(controlPlane),
+    ...createVaultRoutes(controlPlane),
+    ...createHookRoutes(controlPlane)
+  ];
   const streams = new Set<Promise<void>>();
 
   function applyNetworkPolicy(request: IncomingMessage, response: ServerResponse): void {
@@ -418,7 +460,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
   }
 
   function writePreflight(request: IncomingMessage, response: ServerResponse): void {
-    response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS");
+    response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
     response.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
     response.setHeader("Access-Control-Max-Age", "600");
     if (request.headers["access-control-request-private-network"] === "true") {
@@ -427,11 +469,28 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     response.writeHead(204).end();
   }
 
+  function assertGovernedAccess(request: IncomingMessage, response: ServerResponse): void {
+    const isAllowed =
+      token.length === 0
+        ? options.dangerouslyAllowUnauthenticatedGovernedRoutesForTests === true
+        : isAuthorized(request.headers.authorization, token);
+    if (!isAllowed) {
+      response.setHeader("WWW-Authenticate", 'Bearer realm="requena-bots"');
+      throw new HttpError(
+        401,
+        "unauthorized",
+        token.length === 0
+          ? "This route needs a bearer token, and this daemon has none. Restart it with REQUENA_DAEMON_TOKEN set."
+          : "A valid bearer token is required."
+      );
+    }
+  }
+
   function findRoute(
     method: string,
-    pathname: string
+    pathname: string,
+    segments: readonly string[]
   ): { readonly route: Route; readonly params: Readonly<Record<string, string>> } {
-    const segments = decodePath(pathname);
     const matches = routes.flatMap((candidate) => {
       const params = matchSegments(candidate.segments, segments);
       return params === undefined ? [] : [{ route: candidate, params }];
@@ -519,13 +578,18 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
       throw new HttpError(401, "unauthorized", "A valid bearer token is required.");
     }
 
-    const match = findRoute(method, pathname);
+    const segments = decodePath(pathname);
+    if (isGovernedPath(segments)) {
+      assertGovernedAccess(request, response);
+    }
+    const match = findRoute(method, pathname, segments);
     await writeResult(
       response,
       await match.route.handle({
         params: match.params,
         query: new URLSearchParams(search),
         isAuthenticated,
+        requireGovernedAccess: () => assertGovernedAccess(request, response),
         readBody: () => readJsonBody(request)
       })
     );
@@ -558,6 +622,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
 
   return {
     controlPlane,
+    sandboxes,
     async listen() {
       server.listen(config.port, config.bindHost);
       await once(server, "listening");
@@ -574,7 +639,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     async close() {
       const closed = server.listening ? once(server, "close") : undefined;
       server.close();
-      await controlPlane.close();
+      await Promise.all([controlPlane.close(), sandboxes.dispose()]);
       await Promise.allSettled(streams);
       server.closeAllConnections();
       await closed;

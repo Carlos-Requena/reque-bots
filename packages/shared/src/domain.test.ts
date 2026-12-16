@@ -183,6 +183,40 @@ describe("Deterministic governance and approval precedence", () => {
     expect(tampered.verdict).toBe("ask");
   });
 
+  it("matches destination and skill bindings exactly, in both directions", () => {
+    const destination = "https://mcp.linear.app/mcp#POST";
+    const verdict = (
+      rule: { readonly boundDestination?: string; readonly boundSkillHash?: string },
+      action: { readonly destination?: string; readonly skillHash?: string }
+    ): string =>
+      evaluateApprovalRules(
+        [
+          {
+            id: "r",
+            kind: "allow_automatically",
+            actionPattern: "mcp.*",
+            lockedByOwner: false,
+            ...rule
+          }
+        ],
+        {
+          actionKey: "mcp.linear.create",
+          readOnlyHint: false,
+          isProactiveBackground: false,
+          ...action
+        }
+      ).verdict;
+    const bound = { boundDestination: destination };
+    expect(verdict(bound, { destination })).toBe("ask");
+    expect(verdict({}, { destination })).toBe("ask");
+    expect(verdict(bound, {})).toBe("ask");
+    expect(verdict(bound, { destination: `${destination}x` })).toBe("ask");
+    expect(verdict(bound, { destination, skillHash: "a" })).toBe("ask");
+    expect(verdict({ ...bound, boundSkillHash: "a" }, { destination })).toBe("ask");
+    expect(verdict({ boundSkillHash: "a" }, { destination, skillHash: "a" })).toBe("ask");
+    expect(verdict({ ...bound, boundSkillHash: "a" }, { destination, skillHash: "a" })).toBe("allow");
+  });
+
   it("blocks always_allow and non-originating approvers in group chats", () => {
     expect(
       isApprovalActionAllowed("always_allow", {

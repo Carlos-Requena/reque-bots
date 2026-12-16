@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { AsyncEventQueue, type ProviderRegistry } from "@requena-bots/providers";
 import {
   AccountMemoryKeySchema,
@@ -16,9 +15,11 @@ import {
   CreateKnowledgeProposalRequestSchema,
   CreateSessionRequestSchema,
   DEFAULT_OWNER_USER,
+  DEFAULT_SANDBOX_ZONES,
   DEFAULT_SPECIALIST_FLEET,
   evaluateApprovalRules,
   isApprovalActionAllowed,
+  McpApprovalParametersSchema,
   PutAccountMemoryRequestSchema,
   ReviewKnowledgeRequestSchema,
   SendMessageRequestSchema,
@@ -34,21 +35,34 @@ import {
   type CreateApprovalRequest,
   type CreateApprovalRuleRequest,
   type CreateBotMemoryRequest,
+  type CreateInferenceHookRequest,
   type CreateKnowledgeProposalRequest,
+  type CreateMcpServerRequest,
   type CreateSessionRequest,
+  type CreateVaultSecretRequest,
   type DaemonSseEvent,
+  type InferenceHookRecord,
+  type InferenceHookWithSecret,
+  type InvokeMcpToolRequest,
+  type McpInvocationOutcome,
+  type McpServerRecord,
   type MessageRecord,
+  type PatchInferenceHookRequest,
+  type PatchMcpServerRequest,
   type PendingApprovalRecord,
   type PendingApprovalStatus,
   type PolicyEvaluationResult,
   type PutAccountMemoryRequest,
   type ReviewKnowledgeRequest,
+  type RotateVaultSecretRequest,
+  type SandboxZoneSpec,
   type SendMessageRequest,
   type SessionDetail,
   type SessionRecord,
   type SubscriptionProvider,
   type TeamKnowledgeProposal,
-  type ToolActionDescriptor
+  type ToolActionDescriptor,
+  type VaultSecretMetadata
 } from "@requena-bots/shared";
 import { canonicalJson } from "./canonical.js";
 import {
@@ -58,7 +72,23 @@ import {
   summaryBudget,
   type ConversationCompactor
 } from "./compaction.js";
+import {
+  controlPlaneCorrelation,
+  newId,
+  type CorrelationInput,
+  type GovernanceContext,
+  type RecordActionInput
+} from "./context.js";
+import {
+  resolveHostAddresses,
+  sendPinnedRequest,
+  type EgressResolver,
+  type EgressTransport
+} from "./egress.js";
 import { ControlPlaneError, describeError, parseInput } from "./errors.js";
+import { InferenceHookEngine, type InferenceHookSnapshot } from "./hooks.js";
+import { McpGateway, type IssuedCapability, type McpCallIdentity } from "./mcp-gateway.js";
+import { JsonRpcMcpTransport, type McpTransport } from "./mcp-transport.js";
 import {
   formatAuditCsv,
   redactSecrets,
@@ -70,6 +100,13 @@ import { selectRuleEviction } from "./rules.js";
 import { RuntimeLease } from "./runtime-lease.js";
 import { SqliteStore } from "./sqlite-store.js";
 import { estimateTokens } from "./text.js";
+import { VaultCipher } from "./vault-cipher.js";
+import {
+  SecretVault,
+  VaultCredentialProxy,
+  type VaultEgressRequest,
+  type VaultEgressResponse
+} from "./vault.js";
 import {
   WorkflowEngine,
   type ApprovalRequestOutcome,
@@ -79,7 +116,13 @@ import {
 
 /**
  * `captureShellExcerpts` is off by default: telemetry then stores only metadata about shell
- * commands, never their text.
+ * commands, never their text. `vaultMasterKey` holds 32 bytes; without it, the key lives in a
+ * private file beside the database. `allowStdioMcpServers` is off by default, because a stdio MCP
+ * server is a local command that runs outside every sandbox.
+ *
+ * `egressTransport` and `egressResolver` replace the network and DNS in tests. Every resolved
+ * address is still checked before the transport runs. `allowLoopbackEgressForTests` lets MCP
+ * servers, vault requests, and hooks reach plain HTTP on 127.0.0.1, and must stay off outside tests.
  */
 export interface DurableControlPlaneOptions {
   readonly databasePath: string;
@@ -88,20 +131,12 @@ export interface DurableControlPlaneOptions {
   readonly compactor?: ConversationCompactor;
   readonly captureShellExcerpts?: boolean;
   readonly resolveWorkingDirectory?: (bot: BotProfile) => string;
-}
-
-export interface CorrelationInput {
-  readonly conversationId: string;
-  readonly turnId: string;
-  readonly toolCallId?: string | undefined;
-  readonly decisionId?: string | undefined;
-}
-
-export interface RecordActionInput {
-  readonly eventKind: ActionRecordingEvent["eventKind"];
-  readonly correlation: CorrelationInput;
-  readonly metadata: ActionRecordingEvent["metadata"];
-  readonly shellText?: string;
+  readonly vaultMasterKey?: Uint8Array;
+  readonly allowStdioMcpServers?: boolean;
+  readonly egressTransport?: EgressTransport;
+  readonly egressResolver?: EgressResolver;
+  readonly mcpTransport?: McpTransport;
+  readonly allowLoopbackEgressForTests?: boolean;
 }
 
 export interface CompactionResult {
@@ -135,6 +170,10 @@ interface ActiveTurn {
   readonly controller: AbortController;
 }
 
+type ResponseReview =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly message: string };
+
 type ProviderOutcome =
   | {
       readonly ok: true;
@@ -144,19 +183,16 @@ type ProviderOutcome =
     }
   | { readonly ok: false; readonly message: string };
 
-const CONTROL_PLANE_SCOPE = "control-plane";
 const CHAT_TURN_STEP_INDEX = 0;
 const MAX_COMPACTION_ATTEMPTS = 3;
+const GATEWAY_ACTION_RE = /^\s*mcp\./i;
+const HELD_PROVIDER_FAILURE = "Provider execution failed under active response policy.";
 
 const GEN_AI_PROVIDER_NAME: Readonly<Record<SubscriptionProvider, string>> = {
   codex: "openai",
   claude: "anthropic",
   antigravity: "gcp.gemini"
 };
-
-function newId(prefix: string): string {
-  return `${prefix}_${randomUUID()}`;
-}
 
 function replayedEvaluation(approval: PendingApprovalRecord): PolicyEvaluationResult {
   switch (approval.status) {
@@ -194,9 +230,17 @@ function summaryTokens(summary: string | null): number {
  * - `requestApproval` is idempotent per session, turn, bot, and tool call: a retry returns the
  *   existing record, and a retry with another payload is a conflict.
  * - `decideApproval` resolves once. `always_allow` stores an exact-match rule, and ask_first rules
- *   keep precedence over it.
+ *   keep precedence over it. A skill may write under a standing allow rule only if the rule is
+ *   bound to its current hash, so editing a skill voids its grants. An MCP call also needs a rule
+ *   bound to its exact destination, and only the MCP gateway may request approvals for `mcp.*`.
  * - `resetSession` empties the context window and keeps the transcript and all memory levels.
  * - `patchBot` clears `modelHint` when the provider changes, unless the patch sets a new one.
+ * - The `post_response` hooks of a turn are fixed when it starts. If one of them is enforcing, reply
+ *   text and provider status text are held until every hook has passed, then emitted once. A blocked
+ *   reply is never emitted or stored, and a provider failure is reported with a fixed message,
+ *   because its details may quote the unchecked reply. A hook changed during a turn applies to the
+ *   next one.
+ * - Sandbox zone policies are stored, so an edited policy survives a restart.
  */
 export class DurableControlPlane {
   private readonly store: SqliteStore;
@@ -207,9 +251,14 @@ export class DurableControlPlane {
   private readonly captureShellExcerpts: boolean;
   private readonly resolveWorkingDirectory: ((bot: BotProfile) => string) | undefined;
   private readonly workflows: WorkflowEngine;
+  private readonly vault: SecretVault;
+  private readonly credentialProxy: VaultCredentialProxy;
+  private readonly hooks: InferenceHookEngine;
+  private readonly mcp: McpGateway;
+  private readonly shutdown = new AbortController();
   private readonly busySessions = new Set<string>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
-  private readonly pendingWork = new Set<Promise<void>>();
+  private readonly pendingWork = new Set<Promise<unknown>>();
 
   constructor(options: DurableControlPlaneOptions) {
     this.store = new SqliteStore(options.databasePath);
@@ -227,6 +276,37 @@ export class DurableControlPlane {
       getApproval: (id) => this.getApproval(id),
       onFinished: (workflow, outcome) => this.auditWorkflow(workflow, outcome)
     });
+    const context: GovernanceContext = {
+      store: this.store,
+      egressTransport: options.egressTransport ?? sendPinnedRequest,
+      resolveHost: options.egressResolver ?? resolveHostAddresses,
+      allowLoopback: options.allowLoopbackEgressForTests ?? false,
+      shutdown: this.shutdown.signal,
+      now: this.now,
+      audit: (eventType, correlation, summary) => this.audit(eventType, correlation, summary),
+      recordAction: (input) => this.recordAction(input)
+    };
+    const cipher = new VaultCipher({
+      databasePath: options.databasePath,
+      masterKey: options.vaultMasterKey,
+      hasSealedValues: () => this.store.hasSealedValues()
+    });
+    this.vault = new SecretVault(context, cipher);
+    this.credentialProxy = new VaultCredentialProxy(context, cipher);
+    this.hooks = new InferenceHookEngine(context, cipher);
+    this.mcp = new McpGateway({
+      context,
+      hooks: this.hooks,
+      allowStdioServers: options.allowStdioMcpServers ?? false,
+      transport:
+        options.mcpTransport ??
+        new JsonRpcMcpTransport({ ...context, credentials: this.credentialProxy }),
+      requestApproval: (request, identity) => this.openApproval(request, identity),
+      getApproval: (id) => this.getApproval(id),
+      recordStandingGrant: (request, reason) => this.recordStandingGrant(request, reason),
+      evaluateToolCall: (botId, action) => this.evaluateToolCall(botId, action),
+      revokeStandingGrants: (prefix) => this.revokeStandingGrants(prefix)
+    });
     this.seedDefaultFleet();
     this.failInterruptedTurns();
   }
@@ -235,9 +315,16 @@ export class DurableControlPlane {
     for (const turn of this.activeTurns.values()) {
       turn.controller.abort();
     }
-    await Promise.all([...this.pendingWork, this.workflows.close()]);
+    this.shutdown.abort(new Error("The control plane is shutting down."));
+    await Promise.allSettled([...this.pendingWork, this.workflows.close()]);
     this.lease.release();
     this.store.close();
+  }
+
+  private track<T>(work: Promise<T>): Promise<T> {
+    const tracked = work.finally(() => this.pendingWork.delete(tracked));
+    this.pendingWork.add(tracked);
+    return tracked;
   }
 
   private nowIso(): string {
@@ -557,6 +644,19 @@ export class DurableControlPlane {
   addApprovalRule(input: CreateApprovalRuleRequest): ApprovalRule {
     const request = parseInput(CreateApprovalRuleRequestSchema, input);
     const rule = parseInput(ApprovalRuleSchema, { ...request, id: request.id ?? newId("rule") });
+    if (
+      rule.kind === "allow_automatically" &&
+      GATEWAY_ACTION_RE.test(rule.actionPattern) &&
+      (rule.boundDestination === undefined ||
+        rule.boundDestination.length === 0 ||
+        rule.boundSkillHash === undefined ||
+        rule.boundSkillHash.length === 0)
+    ) {
+      throw new ControlPlaneError(
+        "invalid",
+        "Standing MCP allow rules require both boundDestination and boundSkillHash."
+      );
+    }
     return this.store.transaction(() => {
       this.insertRule(rule);
       return rule;
@@ -587,13 +687,22 @@ export class DurableControlPlane {
   }
 
   requestApproval(input: CreateApprovalRequest): ApprovalRequestOutcome {
+    if (GATEWAY_ACTION_RE.test(input.actionKey)) {
+      throw new ControlPlaneError("invalid", "Only the MCP gateway requests approvals for 'mcp.*'.");
+    }
+    return this.openApproval(input);
+  }
+
+  private openApproval(
+    input: CreateApprovalRequest,
+    identity?: McpCallIdentity
+  ): ApprovalRequestOutcome {
     const request = parseInput(CreateApprovalRequestSchema, input);
     const session = this.requireSession(request.sessionId);
     if (!session.botIds.includes(request.botId)) {
       throw new ControlPlaneError("invalid", `Bot '${request.botId}' is not in this session.`);
     }
     const originatingUser = this.resolveOriginatingUser(request);
-    const hasBackgroundExpiry = request.isBackgroundRoutine || request.isProactiveBackground;
     const parameters = canonicalJson(request.parameters);
     this.expireStaleApprovals();
 
@@ -614,38 +723,16 @@ export class DurableControlPlane {
           );
         }
       }
-      const evaluation = this.evaluateToolCall(request.botId, request);
+      const evaluation = this.evaluateToolCall(request.botId, {
+        ...request,
+        ...identity
+      });
       if (existing !== undefined && evaluation.verdict !== "deny") {
         return { ...replayedEvaluation(existing), approval: existing, isReplay: true };
       }
-      const now = this.now();
-      const approval: PendingApprovalRecord | undefined =
+      const approval =
         evaluation.verdict === "ask"
-          ? {
-              id: newId("approval"),
-              decisionId: newId("decision"),
-              sessionId: session.id,
-              turnId: request.turnId,
-              toolCallId: request.toolCallId,
-              botId: request.botId,
-              actionKey: request.actionKey,
-              parameters: request.parameters,
-              readOnlyHint: request.readOnlyHint,
-              isGroupChat: session.isGroupChat,
-              originatingUser,
-              isBackgroundRoutine: request.isBackgroundRoutine,
-              isProactiveBackground: request.isProactiveBackground,
-              ...(hasBackgroundExpiry
-                ? {
-                    expiresAtIso: new Date(
-                      now.getTime() + BACKGROUND_APPROVAL_TTL_MS
-                    ).toISOString()
-                  }
-                : {}),
-              status: "pending",
-              reason: evaluation.reason,
-              createdAtIso: now.toISOString()
-            }
+          ? this.createApproval(request, session, originatingUser, evaluation.reason)
           : undefined;
       if (approval !== undefined) {
         this.store.insertApproval(approval);
@@ -673,6 +760,83 @@ export class DurableControlPlane {
       });
     }
     return outcome;
+  }
+
+  private createApproval(
+    request: ReturnType<typeof CreateApprovalRequestSchema.parse>,
+    session: SessionRecord,
+    originatingUser: string,
+    reason: string
+  ): PendingApprovalRecord {
+    const now = this.now();
+    const hasBackgroundExpiry = request.isBackgroundRoutine || request.isProactiveBackground;
+    return {
+      id: newId("approval"),
+      decisionId: newId("decision"),
+      sessionId: session.id,
+      turnId: request.turnId,
+      toolCallId: request.toolCallId,
+      botId: request.botId,
+      actionKey: request.actionKey,
+      parameters: request.parameters,
+      readOnlyHint: request.readOnlyHint,
+      isGroupChat: session.isGroupChat,
+      originatingUser,
+      isBackgroundRoutine: request.isBackgroundRoutine,
+      isProactiveBackground: request.isProactiveBackground,
+      ...(hasBackgroundExpiry
+        ? { expiresAtIso: new Date(now.getTime() + BACKGROUND_APPROVAL_TTL_MS).toISOString() }
+        : {}),
+      status: "pending",
+      reason,
+      createdAtIso: now.toISOString()
+    };
+  }
+
+  private recordStandingGrant(input: CreateApprovalRequest, reason: string): PendingApprovalRecord {
+    const request = parseInput(CreateApprovalRequestSchema, input);
+    return this.store.transaction(() => {
+      if (this.store.findApprovalByToolCall(request) !== undefined) {
+        throw new ControlPlaneError("conflict", `Tool call '${request.toolCallId}' already ran.`);
+      }
+      const approval = this.createApproval(
+        request,
+        this.requireSession(request.sessionId),
+        this.resolveOriginatingUser(request),
+        reason
+      );
+      const resolvedAtIso = this.nowIso();
+      this.store.insertApproval(approval);
+      this.store.resolvePendingApproval(approval.id, "always_allow", resolvedAtIso);
+      this.audit(
+        "approval_decision",
+        this.approvalCorrelation(approval),
+        `A standing rule granted '${approval.actionKey}'. ${reason}`
+      );
+      return { ...approval, status: "always_allow", resolvedAtIso };
+    });
+  }
+
+  private revokeStandingGrants(actionPrefix: string): void {
+    for (const rule of this.store.listRules()) {
+      if (
+        rule.kind === "allow_automatically" &&
+        rule.actionPattern.toLowerCase().startsWith(actionPrefix.toLowerCase())
+      ) {
+        this.store.deleteRule(rule.id);
+        this.auditControlPlane("rule_change", `Revoked '${rule.id}' for '${rule.actionPattern}'.`);
+      }
+    }
+    for (const expired of this.store.expirePendingApprovalsByActionPrefix(
+      actionPrefix,
+      this.nowIso()
+    )) {
+      this.audit(
+        "approval_decision",
+        this.approvalCorrelation(expired),
+        `Expired pending approval '${expired.id}' for '${expired.actionKey}' after MCP target change.`
+      );
+    }
   }
 
   private resolveOriginatingUser(
@@ -729,6 +893,11 @@ export class DurableControlPlane {
     return approval;
   }
 
+  isGovernedApproval(id: string): boolean {
+    const approval = this.store.getApproval(id);
+    return approval !== undefined && GATEWAY_ACTION_RE.test(approval.actionKey);
+  }
+
   decideApproval(
     id: string,
     action: ApprovalUserAction,
@@ -749,12 +918,35 @@ export class DurableControlPlane {
             : "Only the user who started this turn can decide its approvals in a group chat."
         );
       }
+      if (GATEWAY_ACTION_RE.test(approval.actionKey)) {
+        const target = McpApprovalParametersSchema.safeParse(approval.parameters).data?.target;
+        if (
+          target === undefined ||
+          this.mcp.currentDestination(target.serverId) !== target.destination
+        ) {
+          throw new ControlPlaneError(
+            "conflict",
+            "Approval target no longer matches the current MCP server."
+          );
+        }
+        if (
+          action === "always_allow" &&
+          (target.destination.length === 0 ||
+            target.skillHash === undefined ||
+            target.skillHash.length === 0)
+        ) {
+          throw new ControlPlaneError(
+            "forbidden",
+            "Standing MCP approval requires both a verified skill digest and canonical destination."
+          );
+        }
+      }
       const resolvedAtIso = this.nowIso();
       if (!this.store.resolvePendingApproval(id, action, resolvedAtIso)) {
         throw new ControlPlaneError("conflict", `Approval is already resolved: ${approval.status}.`);
       }
       if (action === "always_allow") {
-        this.rememberAllowedAction(approval.actionKey);
+        this.rememberAllowedAction(approval);
       }
       const correlation = this.approvalCorrelation(approval);
       this.audit(
@@ -767,13 +959,18 @@ export class DurableControlPlane {
     });
   }
 
-  private rememberAllowedAction(actionKey: string): void {
+  private rememberAllowedAction({ actionKey, parameters }: PendingApprovalRecord): void {
+    const target = GATEWAY_ACTION_RE.test(actionKey)
+      ? McpApprovalParametersSchema.safeParse(parameters).data?.target
+      : undefined;
+    const { destination: boundDestination, skillHash: boundSkillHash } = target ?? {};
     const isKnown = this.store
       .listRules()
       .some(
         (rule) =>
           rule.kind === "allow_automatically" &&
-          rule.boundSkillHash === undefined &&
+          rule.boundSkillHash === boundSkillHash &&
+          rule.boundDestination === boundDestination &&
           rule.actionPattern.toLowerCase() === actionKey.toLowerCase()
       );
     if (!isKnown) {
@@ -781,6 +978,8 @@ export class DurableControlPlane {
         id: newId("rule"),
         kind: "allow_automatically",
         actionPattern: actionKey,
+        ...(boundSkillHash === undefined ? {} : { boundSkillHash }),
+        ...(boundDestination === undefined ? {} : { boundDestination }),
         lockedByOwner: false
       });
     }
@@ -822,7 +1021,32 @@ export class DurableControlPlane {
   }
 
   private auditControlPlane(eventType: AuditLogRecord["eventType"], summary: string): void {
-    this.audit(eventType, { conversationId: CONTROL_PLANE_SCOPE, turnId: newId("op") }, summary);
+    this.audit(eventType, controlPlaneCorrelation(), summary);
+  }
+
+  auditSandbox(summary: string): void {
+    this.auditControlPlane("sandbox_lifecycle", summary);
+  }
+
+  loadSandboxZones(): readonly SandboxZoneSpec[] {
+    return this.store.transaction(() => {
+      const knownIds = new Set(this.store.listSandboxZones().map((zone) => zone.zoneId));
+      for (const zone of DEFAULT_SANDBOX_ZONES) {
+        if (!knownIds.has(zone.zoneId)) {
+          this.store.saveSandboxZone(zone, this.nowIso());
+        }
+      }
+      return this.store.listSandboxZones();
+    });
+  }
+
+  saveSandboxPolicy(spec: SandboxZoneSpec): void {
+    this.store.transaction(() => {
+      this.store.saveSandboxZone(spec, this.nowIso());
+      this.auditSandbox(
+        `Policy of sandbox zone '${spec.zoneId}' is ${spec.networkPolicy} (${spec.allowedHosts.join(", ") || "no hosts"}).`
+      );
+    });
   }
 
   listAudit(): readonly AuditLogRecord[] {
@@ -876,6 +1100,78 @@ export class DurableControlPlane {
     });
   }
 
+  listMcpServers(): readonly McpServerRecord[] {
+    return this.mcp.listServers();
+  }
+
+  registerMcpServer(input: CreateMcpServerRequest): McpServerRecord {
+    return this.mcp.registerServer(input);
+  }
+
+  patchMcpServer(id: string, input: PatchMcpServerRequest): McpServerRecord {
+    return this.mcp.patchServer(id, input);
+  }
+
+  deleteMcpServer(id: string): void {
+    this.mcp.deleteServer(id);
+  }
+
+  issueMcpCapability(serverId: string, input: InvokeMcpToolRequest): IssuedCapability {
+    return this.mcp.issueCapability(serverId, input);
+  }
+
+  invokeMcpTool(
+    serverId: string,
+    input: InvokeMcpToolRequest,
+    capabilityToken?: string
+  ): Promise<McpInvocationOutcome> {
+    return this.track(this.mcp.invoke(serverId, input, capabilityToken));
+  }
+
+  listVaultSecrets(): readonly VaultSecretMetadata[] {
+    return this.vault.list();
+  }
+
+  createVaultSecret(input: CreateVaultSecretRequest): VaultSecretMetadata {
+    return this.vault.create(input);
+  }
+
+  rotateVaultSecret(id: string, input: RotateVaultSecretRequest): VaultSecretMetadata {
+    return this.vault.rotate(id, input);
+  }
+
+  deleteVaultSecret(id: string): void {
+    this.vault.delete(id);
+  }
+
+  fetchWithVaultSecret(request: VaultEgressRequest): Promise<VaultEgressResponse> {
+    return this.track(this.credentialProxy.send(request));
+  }
+
+  listInferenceHooks(): readonly InferenceHookRecord[] {
+    return this.hooks.list();
+  }
+
+  createInferenceHook(input: CreateInferenceHookRequest): InferenceHookWithSecret {
+    return this.hooks.create(input);
+  }
+
+  patchInferenceHook(id: string, input: PatchInferenceHookRequest): InferenceHookRecord {
+    return this.hooks.patch(id, input);
+  }
+
+  deleteInferenceHook(id: string): void {
+    this.hooks.delete(id);
+  }
+
+  rotateInferenceHookSecret(id: string): InferenceHookWithSecret {
+    return this.hooks.rotateSecret(id);
+  }
+
+  probeInferenceHook(id: string): Promise<InferenceHookRecord> {
+    return this.track(this.hooks.probe(id));
+  }
+
   private respondingBot(session: SessionRecord, requestedId?: string): BotProfile {
     const botId = requestedId ?? session.botIds[0];
     if (botId === undefined || !session.botIds.includes(botId)) {
@@ -901,13 +1197,13 @@ export class DurableControlPlane {
     this.lockSession(sessionId);
     this.activeTurns.set(turn.id, turn);
 
-    const work = this.runTurn(turn, request.content).finally(() => {
-      this.activeTurns.delete(turn.id);
-      this.busySessions.delete(sessionId);
-      this.pendingWork.delete(work);
-      turn.events.end();
-    });
-    this.pendingWork.add(work);
+    const work = this.track(
+      this.runTurn(turn, request.content).finally(() => {
+        this.activeTurns.delete(turn.id);
+        this.busySessions.delete(sessionId);
+        turn.events.end();
+      })
+    );
     try {
       yield* turn.events;
     } finally {
@@ -919,6 +1215,8 @@ export class DurableControlPlane {
   private async runTurn(turn: ActiveTurn, content: string): Promise<void> {
     const startedAt = this.now().getTime();
     try {
+      const responseHooks = this.hooks.snapshot("post_response");
+      const isHeld = this.hooks.isEnforcing(responseHooks);
       const userMessage = this.createMessage(turn, "user", content);
       const { activeTokens } = this.appendMessage(userMessage, () => {
         this.saveTurnCheckpoint(turn, "running", { user: turn.user });
@@ -934,16 +1232,33 @@ export class DurableControlPlane {
       });
 
       const prompt = await this.preparePrompt(turn, userMessage.id);
-      const outcome = await this.streamProvider(turn, prompt);
+      const isPromptAllowed = await this.reviewPrompt(turn, prompt);
+      if (!isPromptAllowed) {
+        return;
+      }
+      const outcome = await this.streamProvider(turn, prompt, isHeld);
       this.recordDelegation(turn, outcome, this.now().getTime() - startedAt);
       if (!outcome.ok) {
         await this.compactIfNeeded(turn);
         const isAborted = turn.controller.signal.aborted;
-        this.failTurn(turn, isAborted ? "aborted" : "provider_error", outcome.message);
+        this.failTurn(
+          turn,
+          isAborted ? "aborted" : "provider_error",
+          isHeld ? HELD_PROVIDER_FAILURE : outcome.message
+        );
         return;
       }
 
-      const reply = this.createMessage(turn, "assistant", outcome.text);
+      const review = await this.reviewResponse(turn, outcome.text, responseHooks);
+      if (!review.ok) {
+        await this.compactIfNeeded(turn);
+        this.failTurn(turn, "policy_blocked", review.message);
+        return;
+      }
+      if (isHeld) {
+        turn.events.push({ type: "text_delta", turnId: turn.id, text: review.text });
+      }
+      const reply = this.createMessage(turn, "assistant", review.text);
       this.appendMessage(reply, () => {
         this.saveTurnCheckpoint(turn, "completed", { messageId: reply.id });
         this.auditTurn(turn, `Bot '${turn.bot.id}' replied through ${turn.bot.provider}.`);
@@ -961,6 +1276,55 @@ export class DurableControlPlane {
     } catch (error) {
       this.failTurn(turn, "internal_error", describeError(error));
     }
+  }
+
+  private async reviewPrompt(turn: ActiveTurn, prompt: string): Promise<boolean> {
+    const verdict = await this.hooks.run(
+      { stage: "pre_model", prompt },
+      this.hookScope(turn)
+    );
+    if (verdict.outcome !== "block") {
+      return true;
+    }
+    this.failTurn(
+      turn,
+      "policy_blocked",
+      `Inference hook '${verdict.hookName}' blocked this message: ${verdict.reason}`
+    );
+    return false;
+  }
+
+  private async reviewResponse(
+    turn: ActiveTurn,
+    text: string,
+    hooks: InferenceHookSnapshot
+  ): Promise<ResponseReview> {
+    const verdict = await this.hooks.run(
+      { stage: "post_response", text },
+      this.hookScope(turn),
+      hooks
+    );
+    switch (verdict.outcome) {
+      case "allow":
+        return { ok: true, text };
+      case "redact":
+        return { ok: true, text: verdict.text };
+      case "block":
+        return {
+          ok: false,
+          message: `Inference hook '${verdict.hookName}' blocked the reply: ${verdict.reason}`
+        };
+    }
+  }
+
+  private hookScope(turn: ActiveTurn): {
+    readonly botId: string;
+    readonly correlation: CorrelationInput;
+  } {
+    return {
+      botId: turn.bot.id,
+      correlation: { conversationId: turn.session.id, turnId: turn.id }
+    };
   }
 
   private failTurn(
@@ -1091,7 +1455,18 @@ export class DurableControlPlane {
     return prompt.text;
   }
 
-  private async streamProvider(turn: ActiveTurn, prompt: string): Promise<ProviderOutcome> {
+  private async streamProvider(
+    turn: ActiveTurn,
+    prompt: string,
+    isHeld: boolean
+  ): Promise<ProviderOutcome> {
+    if (isHeld) {
+      turn.events.push({
+        type: "status",
+        turnId: turn.id,
+        message: "The reply appears after its inference hooks have checked it."
+      });
+    }
     const workingDirectory = this.resolveWorkingDirectory?.(turn.bot);
     let text = "";
     try {
@@ -1107,14 +1482,18 @@ export class DurableControlPlane {
         switch (chunk.type) {
           case "text_delta":
             text += chunk.text;
-            turn.events.push({ type: "text_delta", turnId: turn.id, text: chunk.text });
+            if (!isHeld) {
+              turn.events.push({ type: "text_delta", turnId: turn.id, text: chunk.text });
+            }
             break;
           case "status":
-            turn.events.push({
-              type: "status",
-              turnId: turn.id,
-              message: redactSecrets(chunk.message)
-            });
+            if (!isHeld) {
+              turn.events.push({
+                type: "status",
+                turnId: turn.id,
+                message: redactSecrets(chunk.message)
+              });
+            }
             break;
           case "error":
             return { ok: false, message: chunk.message };
