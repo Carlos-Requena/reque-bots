@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -102,6 +103,9 @@ async function runVerify(flags) {
   const dbPath = join(tempWork, "verify.sqlite");
   const daemonPort = 4800 + Math.floor(Math.random() * 900);
   const daemonUrl = `http://127.0.0.1:${daemonPort}`;
+  const verifyToken = `verify_${randomBytes(16).toString("hex")}`;
+  const authedHeaders = { Authorization: `Bearer ${verifyToken}` };
+  const jsonAuthedHeaders = { ...authedHeaders, "Content-Type": "application/json" };
   const serverEntry = resolve(repoRoot, "apps/daemon/dist/server.js");
 
   if (!existsSync(serverEntry)) {
@@ -114,7 +118,10 @@ async function runVerify(flags) {
   const daemon = spawn(
     process.execPath,
     [serverEntry, "--host", "127.0.0.1", "--port", String(daemonPort), "--db", dbPath],
-    { stdio: ["ignore", "pipe", "pipe"] }
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, REQUENA_DAEMON_TOKEN: verifyToken }
+    }
   );
   if (daemon.pid) spawnedPids.push(daemon.pid);
 
@@ -132,22 +139,214 @@ async function runVerify(flags) {
 
   try {
     const health = await waitForHealth(daemonUrl);
+    const authedHealth = await fetchJson(`${daemonUrl}/api/health`, { headers: authedHeaders });
     evidence.steps.doctor = {
       status: health.status,
-      providers: health.providers,
-      databasePath: health.databasePath
+      unauthenticatedHealthExposedProviders: "providers" in health,
+      providers: authedHealth.providers
     };
 
-    const botsResponse = await fetchJson(`${daemonUrl}/api/bots`);
+    const unauthedVault = await fetch(`${daemonUrl}/api/vault/secrets`);
+    const unauthedSkills = await fetch(`${daemonUrl}/api/skills`);
+    if (unauthedVault.status !== 401 || unauthedSkills.status !== 401) {
+      throw new Error(
+        `Expected 401 on unauthenticated governed routes, got vault=${unauthedVault.status}, skills=${unauthedSkills.status}`
+      );
+    }
+    evidence.steps.loopbackAuthGuard = {
+      vaultStatus: unauthedVault.status,
+      skillsStatus: unauthedSkills.status
+    };
+
+    const botsResponse = await fetchJson(`${daemonUrl}/api/bots`, { headers: authedHeaders });
     const bots = botsResponse.bots ?? botsResponse;
     if (!Array.isArray(bots) || bots.length < 5) {
       throw new Error(`Expected >= 5 seeded bots, got ${JSON.stringify(botsResponse)}`);
     }
     evidence.steps.bots = { count: bots.length, ids: bots.map((b) => b.id) };
 
+    const sandboxesRes = await fetchJson(`${daemonUrl}/api/sandboxes`, { headers: authedHeaders });
+    if (!Array.isArray(sandboxesRes.zones) || sandboxesRes.zones.length < 5) {
+      throw new Error(`Expected >= 5 sandbox zones, got ${JSON.stringify(sandboxesRes)}`);
+    }
+    evidence.steps.sandboxes = {
+      runtimeAvailable: sandboxesRes.runtime?.available ?? false,
+      zoneIds: sandboxesRes.zones.map((z) => z.zoneId)
+    };
+
+    const secretSentinel = "sk_verify_never_leak_987654321";
+    const createdSecret = await fetchJson(`${daemonUrl}/api/vault/secrets`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        name: "verify-api",
+        value: secretSentinel,
+        allowedHosts: ["api.example.com"]
+      })
+    });
+    const listedSecretsText = await (
+      await fetch(`${daemonUrl}/api/vault/secrets`, { headers: authedHeaders })
+    ).text();
+    if (listedSecretsText.includes(secretSentinel)) {
+      throw new Error("Write-only vault secret leaked in GET /api/vault/secrets!");
+    }
+    evidence.steps.vaultWriteOnly = {
+      secretId: createdSecret.id,
+      leakedInList: false
+    };
+
+    const mcpServer = await fetchJson(`${daemonUrl}/api/mcp/servers`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        id: "verify-mcp",
+        name: "Verify MCP",
+        transport: "streamable_http",
+        endpointUrl: "https://api.example.com/mcp",
+        networkPolicy: "allowlist",
+        allowedHosts: ["api.example.com"],
+        vaultSecretId: createdSecret.id,
+        tools: [{ name: "list_items", readOnlyHint: true }, { name: "create_item" }]
+      })
+    });
+    evidence.steps.mcpGateway = { serverId: mcpServer.id, vaultSecretBound: true };
+
+    const createdHook = await fetchJson(`${daemonUrl}/api/hooks`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        name: "verify-dlp",
+        stage: "post_response",
+        endpointUrl: "https://hooks.example.com/check",
+        shadowMode: true,
+        timeoutMs: 3000
+      })
+    });
+    const listedHooksText = await (
+      await fetch(`${daemonUrl}/api/hooks`, { headers: authedHeaders })
+    ).text();
+    if (!createdHook.signingSecret?.startsWith("whsec_") || listedHooksText.includes("whsec_")) {
+      throw new Error("Hook signing secret contract violated!");
+    }
+    evidence.steps.inferenceHooks = { hookId: createdHook.hook.id, secretOneTimeOnly: true };
+
+    const teamSkill = await fetchJson(`${daemonUrl}/api/skills`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        scope: "team",
+        title: "Verify Launch Brief",
+        whenToApply: "When reviewing launch copy.",
+        inputsAndAccess: "Draft text and metrics.",
+        stepsAndDecisionRules: "Check claims against evidence.",
+        validation: "All metrics cited.",
+        deliveryFormat: "Bullet summary.",
+        approvalActions: "Publishing externally."
+      })
+    });
+    await fetchJson(`${daemonUrl}/api/skills/${teamSkill.id}/publish`, {
+      method: "POST",
+      headers: authedHeaders
+    });
+    const syncedSkill = await fetchJson(`${daemonUrl}/api/skills/${teamSkill.id}/sync`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({ targetBotId: "ops" })
+    });
+    evidence.steps.skills = {
+      teamSkillId: teamSkill.id,
+      contentHash: teamSkill.contentHash,
+      syncedBotSkillId: syncedSkill.id
+    };
+
+    const routine = await fetchJson(`${daemonUrl}/api/routines`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        botId: "ops",
+        name: "Verify Digest",
+        instructions: "Summarize latest status.",
+        skillId: syncedSkill.id
+      })
+    });
+    const badSchedule = await fetch(`${daemonUrl}/api/routines/${routine.id}/triggers`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({ kind: "schedule", intervalMinutes: 4 })
+    });
+    if (badSchedule.status !== 400) {
+      throw new Error(`Expected 400 for <5min schedule, got ${badSchedule.status}`);
+    }
+    const webhookTrigger = await fetchJson(`${daemonUrl}/api/routines/${routine.id}/triggers`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({ kind: "webhook" })
+    });
+    const badWebhookCall = await fetch(`${daemonUrl}/api/webhooks/${routine.id}`, {
+      method: "POST",
+      headers: { Authorization: "Bearer whrt_00000000000000000000000000000000" }
+    });
+    if (!webhookTrigger.webhookSecret?.startsWith("whrt_") || badWebhookCall.status !== 401) {
+      throw new Error("Webhook secret verification contract failed!");
+    }
+    evidence.steps.routines = {
+      routineId: routine.id,
+      sub5MinRejectedStatus: badSchedule.status,
+      badWebhookStatus: badWebhookCall.status
+    };
+
+    const proactiveTick = await fetchJson(`${daemonUrl}/api/proactivity/tick`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        botId: "ops",
+        candidateActions: [{ serverId: "verify-mcp", toolName: "list_items" }]
+      })
+    });
+    if (proactiveTick.bots?.[0]?.status !== "skipped") {
+      throw new Error(`Expected opted-out bot to be skipped, got ${JSON.stringify(proactiveTick)}`);
+    }
+    evidence.steps.proactivityNewCore = { optedOutStatus: proactiveTick.bots[0].status };
+
+    const badPage = await fetch(`${daemonUrl}/api/pages`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        botId: "ops",
+        title: "Unsafe",
+        blocks: [{ id: "b1", kind: "markdown", markdown: "<script>alert(1)</script>" }]
+      })
+    });
+    if (badPage.status !== 400) {
+      throw new Error(`Expected 400 for unsafe HTML page, got ${badPage.status}`);
+    }
+    const page = await fetchJson(`${daemonUrl}/api/pages`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        botId: "ops",
+        title: "Ops Dashboard",
+        summary: "Live local metrics.",
+        blocks: [{ id: "m1", kind: "metric", label: "Health", value: "OK" }]
+      })
+    });
+    const commentedPage = await fetchJson(`${daemonUrl}/api/pages/${page.id}/blocks/m1/comment`, {
+      method: "POST",
+      headers: jsonAuthedHeaders,
+      body: JSON.stringify({
+        comment: "Update value",
+        updatedBlock: { id: "m1", kind: "metric", label: "Health", value: "100%" }
+      })
+    });
+    evidence.steps.pages = {
+      unsafePageStatus: badPage.status,
+      pageId: page.id,
+      versionAfterSurgicalEdit: commentedPage.version
+    };
+
     const sessionRes = await fetchJson(`${daemonUrl}/api/sessions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonAuthedHeaders,
       body: JSON.stringify({ botIds: ["research", "copy"], title: "Verify E2E Group" })
     });
     const session = sessionRes.session ?? sessionRes;
@@ -155,15 +354,15 @@ async function runVerify(flags) {
 
     await fetchJson(`${daemonUrl}/api/memory/account/owner_name`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonAuthedHeaders,
       body: JSON.stringify({ value: "Carlos" })
     });
     await fetchJson(`${daemonUrl}/api/memory/bots/research`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonAuthedHeaders,
       body: JSON.stringify({ category: "rule", content: "Always cite verified measurements." })
     });
-    const mem = await fetchJson(`${daemonUrl}/api/memory`);
+    const mem = await fetchJson(`${daemonUrl}/api/memory`, { headers: authedHeaders });
     evidence.steps.memory = {
       accountFacts: (mem.account ?? []).length,
       botEntries: (mem.bots ?? mem.botEntries ?? []).length
@@ -171,7 +370,7 @@ async function runVerify(flags) {
 
     const approvalRes = await fetchJson(`${daemonUrl}/api/approvals`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonAuthedHeaders,
       body: JSON.stringify({
         sessionId: session.id,
         turnId: "verify-turn-1",
@@ -189,7 +388,7 @@ async function runVerify(flags) {
 
     const groupAlwaysAllow = await fetch(`${daemonUrl}/api/approvals/${approval.id}/decide`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonAuthedHeaders,
       body: JSON.stringify({ action: "always_allow", user: approval.originatingUser })
     });
     if (groupAlwaysAllow.ok) {
@@ -198,7 +397,7 @@ async function runVerify(flags) {
 
     const allowOnce = await fetchJson(`${daemonUrl}/api/approvals/${approval.id}/decide`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonAuthedHeaders,
       body: JSON.stringify({ action: "allow_once", user: approval.originatingUser })
     });
     evidence.steps.approvals = {
@@ -207,21 +406,32 @@ async function runVerify(flags) {
     };
 
     const resetRes = await fetchJson(`${daemonUrl}/api/sessions/${session.id}/reset`, {
-      method: "POST"
+      method: "POST",
+      headers: authedHeaders
     });
-    const memAfterReset = await fetchJson(`${daemonUrl}/api/memory`);
+    const memAfterReset = await fetchJson(`${daemonUrl}/api/memory`, { headers: authedHeaders });
     evidence.steps.resetPreservesMemory = {
       activeTokensAfterReset: (resetRes.session ?? resetRes).activeTokens,
       accountFactsPreserved: (memAfterReset.account ?? []).length
     };
 
-    const auditCsvRes = await fetch(`${daemonUrl}/api/audit?format=csv`);
+    const auditCsvRes = await fetch(`${daemonUrl}/api/audit?format=csv`, {
+      headers: authedHeaders
+    });
     if (!auditCsvRes.ok) {
       throw new Error(`Audit CSV export failed with HTTP ${auditCsvRes.status}`);
     }
     const auditCsv = await auditCsvRes.text();
+    if (
+      auditCsv.includes(secretSentinel) ||
+      auditCsv.includes("whsec_") ||
+      auditCsv.includes("whrt_") ||
+      auditCsv.includes(".vault-key")
+    ) {
+      throw new Error("Sensitive secret or key path leaked into audit CSV export!");
+    }
     writeFileSync(join(evidenceDir, "audit-export.csv"), auditCsv, "utf8");
-    evidence.steps.auditCsv = { bytes: Buffer.byteLength(auditCsv, "utf8") };
+    evidence.steps.auditCsv = { bytes: Buffer.byteLength(auditCsv, "utf8"), zeroSecretLeak: true };
 
     const clientDistIndex = resolve(repoRoot, "apps/client/dist/index.html");
     evidence.steps.clientDistBuilt = existsSync(clientDistIndex);

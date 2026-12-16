@@ -1,0 +1,20 @@
+# Multi-Bot Handoffs, Skills, Routines, Opt-In Proactivity & Pages
+
+## Entry Points
+- **Multi-bot handoffs**: `packages/control-plane/src/handoff.ts`, `packages/control-plane/src/durable.ts`
+- **Declarative Skills**: `packages/shared/src/skills.ts`, `packages/control-plane/src/skills.ts`
+- **Routines & Triggers**: `packages/shared/src/routines.ts`, `packages/control-plane/src/routines.ts`
+- **Opt-In Proactivity Runner**: `packages/shared/src/proactivity.ts`, `packages/control-plane/src/proactivity.ts`
+- **Interactive Pages**: `packages/shared/src/pages.ts`, `packages/control-plane/src/pages.ts`
+- **Governed HTTP & Webhook routes**: `apps/daemon/src/automation-routes.ts`
+
+## Core Invariants
+- **Group chats (2–6 bots)**: `@botId` / `@Bot Name` routing, visible `bot_handoff` SSE events, bounded chain depth (`MAX_HANDOFF_DEPTH = 4`), isolated private Level-2 `bot_memory` per bot, and `always_allow` blocked in group threads.
+- **Declarative Skills (6 required fields)**: `whenToApply`, `inputsAndAccess`, `stepsAndDecisionRules`, `validation`, `deliveryFormat`, `approvalActions`; server-computed SHA-256 `contentHash` integrated into MCP Gateway so editing or deleting a skill atomically revokes old standing grants and expires pending approvals.
+- **Routines & 6 Global Quotas**: max 50 routines/bot, max 8 triggers/routine, schedule `>= 5 min`, web `watch >= 15 min` (max 5 account-wide), last 20 runs retained per routine while rolling hourly quotas (`200/hr` per routine, `300/hr` account-wide) are counted in `routine_run_ledger` and return HTTP `429` `"Automation run rate limit exceeded"` (`retry: false`). Webhooks authenticate via per-trigger `whrt_...` secrets verified in constant time and return `200 OK` immediately.
+- **NewCore Proactivity Guarantee**: off by default; disabled bots execute zero tool/MCP/provider calls across 48h ticks; opted-in bots are technically restricted to `readOnlyHint: true` tools only; explicit rejection persists in SQLite (`proactivity_rejected_at`) and generic `/api/bots` routes require governed Bearer auth to touch proactivity.
+- **Interactive Pages**: local-only declarative blocks (`markdown`, `metric`, `table`, `action_button`) rejecting HTML, images, scripts, control-char URL obfuscations, and remote URLs; surgical block-level comments/edits; page buttons can only run routines belonging to the page's own bot and never bypass MCP approvals.
+
+## Verification
+- Unit/integration suites: `packages/shared/src/automation.test.ts`, `packages/control-plane/src/automation.test.ts`, `apps/daemon/src/automation-routes.test.ts`.
+- End-to-end verification: `pnpm verify:e2e -- --json`.
