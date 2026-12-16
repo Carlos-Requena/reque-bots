@@ -13,6 +13,8 @@
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "check:tauri": "cargo check --manifest-path apps/client/src-tauri/Cargo.toml",
+    "ctl": "node scripts/requena-ctl.mjs",
+    "verify:e2e": "node scripts/requena-ctl.mjs verify",
     "dev:client": "pnpm --filter @requena-bots/client dev",
     "dev:daemon": "tsc -b apps/daemon && node apps/daemon/dist/server.js",
     "build:client": "pnpm --filter @requena-bots/client build"
