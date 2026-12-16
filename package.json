@@ -11,7 +11,9 @@
     "typecheck": "tsc -b && tsc -p tsconfig.test.json --noEmit",
     "lint": "eslint . && node scripts/check-boundaries.mjs && node scripts/check-comments.mjs",
     "test": "vitest run",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "dev:client": "pnpm --filter @requena-bots/client dev",
+    "build:client": "pnpm --filter @requena-bots/client build"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

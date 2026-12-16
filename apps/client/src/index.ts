@@ -12,10 +12,6 @@ export interface ClientShellDescriptor {
   readonly initialMood: BotVisualMood;
 }
 
-/**
- * Placeholder boundary entry point. Visual UI and the 3D Ralsei-Bot scene are
- * exclusively designed and implemented by GPT-6.3 Astra (high) starting in Step 2.
- */
 export const INITIAL_CLIENT_SHELL: ClientShellDescriptor = {
   surface: "macos-tauri",
   daemonBaseUrl: "http://127.0.0.1:4781",
