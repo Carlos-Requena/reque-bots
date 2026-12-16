@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/shared" },
+    { "path": "./packages/providers" },
+    { "path": "./packages/sandbox" },
+    { "path": "./packages/control-plane" },
+    { "path": "./apps/daemon" },
+    { "path": "./apps/client" }
+  ]
+}

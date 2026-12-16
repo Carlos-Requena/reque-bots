@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dist-types/
+build/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+.DS_Store
+.audit/
+apps/client/src-tauri/target/
+apps/client/src-tauri/gen/

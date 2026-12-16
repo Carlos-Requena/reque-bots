@@ -1,0 +1,189 @@
+import { z } from "zod";
+import type { ConversationId, DecisionId, ToolCallId, TurnId } from "./ids.js";
+
+export const MAX_RULES_PER_KIND = 20;
+export const MAX_RULE_PATTERN_CHARS = 1000;
+
+export const ActionPatternSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_RULE_PATTERN_CHARS)
+  .refine(
+    (value) => {
+      const firstStar = value.indexOf("*");
+      return firstStar === -1 || firstStar === value.length - 1;
+    },
+    {
+      message:
+        "Action patterns support exact matches or a single trailing '*' wildcard only (e.g. 'mail.*' or '*')."
+    }
+  );
+
+export const AskFirstRuleSchema = z
+  .object({
+    id: z.string().trim().min(1).max(128),
+    kind: z.literal("ask_first"),
+    actionPattern: ActionPatternSchema,
+    lockedByOwner: z.boolean().default(false)
+  })
+  .strict();
+
+export const AllowAutomaticallyRuleSchema = z
+  .object({
+    id: z.string().trim().min(1).max(128),
+    kind: z.literal("allow_automatically"),
+    actionPattern: ActionPatternSchema,
+    boundSkillHash: z.string().trim().min(1).max(256).optional(),
+    lockedByOwner: z.boolean().default(false)
+  })
+  .strict();
+
+export const ApprovalRuleSchema = z.discriminatedUnion("kind", [
+  AskFirstRuleSchema,
+  AllowAutomaticallyRuleSchema
+]);
+
+export type ApprovalRuleKind = ApprovalRule["kind"];
+export type AskFirstRule = z.infer<typeof AskFirstRuleSchema>;
+export type AllowAutomaticallyRule = z.infer<typeof AllowAutomaticallyRuleSchema>;
+export type ApprovalRule = z.infer<typeof ApprovalRuleSchema>;
+
+export const ApprovalUserActionSchema = z.enum(["allow_once", "always_allow", "deny"]);
+export type ApprovalUserAction = z.infer<typeof ApprovalUserActionSchema>;
+
+export interface ToolActionDescriptor {
+  readonly actionKey: string;
+  readonly readOnlyHint: boolean;
+  readonly isProactiveBackground: boolean;
+  readonly proactivityEnabled?: boolean;
+  readonly skillHash?: string;
+}
+
+export type PolicyEvaluationResult =
+  | { readonly verdict: "allow"; readonly reason: string }
+  | { readonly verdict: "ask"; readonly reason: string }
+  | { readonly verdict: "deny"; readonly reason: string };
+
+function matchesActionPattern(pattern: string, actionKey: string): boolean {
+  const normalizedPattern = pattern.trim().toLowerCase();
+  const normalizedAction = actionKey.trim().toLowerCase();
+
+  if (normalizedPattern === "*") {
+    return normalizedAction.length > 0;
+  }
+
+  return normalizedPattern.endsWith("*")
+    ? normalizedAction.startsWith(normalizedPattern.slice(0, -1))
+    : normalizedAction === normalizedPattern;
+}
+
+function matchesRule(rule: ApprovalRule, action: ToolActionDescriptor): boolean {
+  if (!matchesActionPattern(rule.actionPattern, action.actionKey)) {
+    return false;
+  }
+
+  if (rule.kind === "allow_automatically" && rule.boundSkillHash !== undefined) {
+    return action.skillHash === rule.boundSkillHash;
+  }
+
+  return true;
+}
+
+/**
+ * Evaluates deterministic governance rules before executing a tool call.
+ * Enforces opt-in read-only proactivity limits and Grok Bot's Ask-First precedence.
+ */
+export function evaluateApprovalRules(
+  rules: readonly ApprovalRule[],
+  action: ToolActionDescriptor
+): PolicyEvaluationResult {
+  const normalizedAction = action.actionKey.trim();
+  if (normalizedAction.length === 0) {
+    return {
+      verdict: "deny",
+      reason: "Tool actionKey cannot be empty."
+    };
+  }
+
+  if (action.isProactiveBackground) {
+    if (action.proactivityEnabled !== true) {
+      return {
+        verdict: "deny",
+        reason: "Proactive background actions require explicit opt-in on the bot."
+      };
+    }
+    if (!action.readOnlyHint) {
+      return {
+        verdict: "deny",
+        reason: "Proactive background actions are restricted to readOnlyHint: true tools."
+      };
+    }
+  }
+
+  const parsedRules = rules.map((rule) => ApprovalRuleSchema.parse(rule));
+
+  const askFirstMatch = parsedRules.find(
+    (rule) => rule.kind === "ask_first" && matchesRule(rule, action)
+  );
+  if (askFirstMatch !== undefined) {
+    return {
+      verdict: "ask",
+      reason: `Matched ask_first rule (${askFirstMatch.id}); ask_first always overrides allow.`
+    };
+  }
+
+  const allowMatch = parsedRules.find(
+    (rule) => rule.kind === "allow_automatically" && matchesRule(rule, action)
+  );
+  if (allowMatch !== undefined) {
+    return {
+      verdict: "allow",
+      reason: `Matched allow_automatically rule (${allowMatch.id}).`
+    };
+  }
+
+  if (action.readOnlyHint) {
+    return {
+      verdict: "allow",
+      reason: "Read-only tool without matching ask_first rule."
+    };
+  }
+
+  return {
+    verdict: "ask",
+    reason: "Write or side-effecting tool requires explicit approval by default."
+  };
+}
+
+export function isApprovalActionAllowed(
+  userAction: ApprovalUserAction,
+  options: { readonly isGroupChat: boolean; readonly isOriginatingUser: boolean }
+): boolean {
+  if (options.isGroupChat && !options.isOriginatingUser) {
+    return false;
+  }
+  if (options.isGroupChat && userAction === "always_allow") {
+    return false;
+  }
+  return true;
+}
+
+export interface AuditCorrelationKeys {
+  readonly conversationId: ConversationId;
+  readonly turnId: TurnId;
+  readonly toolCallId?: ToolCallId;
+  readonly decisionId?: DecisionId;
+}
+
+export interface AuditEvent {
+  readonly timestampIso: string;
+  readonly eventType:
+    | "bot_lifecycle"
+    | "tool_call"
+    | "approval_decision"
+    | "proactive_check"
+    | "context_compaction";
+  readonly correlation: AuditCorrelationKeys;
+  readonly summary: string;
+}
