@@ -1,3 +1,4 @@
+import { styleForModel, type Model } from "./preferences.js";
 import { useEffect, useRef, useState } from "react";
 import { RotateCcw, MoveHorizontal } from "lucide-react";
 import type { BotVisualMood, RalseiAppearanceConfig } from "@requena-bots/shared";
@@ -49,17 +50,19 @@ function useScene(state: SceneState) {
       canvas.removeEventListener("webglcontextrestored", start);
       cleanup();
     };
-  }, [state.source]);
+  }, [state.source, state.model]);
   return { ref, status };
 }
 
 export function Stage({
   source,
+  model,
   label,
   appearance,
   paused,
   mood
 }: {
+  model: Model;
   source: string | null;
   label: string;
   appearance: RalseiAppearanceConfig;
@@ -67,21 +70,18 @@ export function Stage({
   mood: BotVisualMood;
 }) {
   const [reset, setReset] = useState(0);
-  const { ref, status } = useScene({ source, appearance, reset, mood, paused });
+  const { ref, status } = useScene({ model, source, appearance, reset, mood, paused });
   return (
     <section className="stage" style={{ "--glow": appearance.accentGlowColor } as React.CSSProperties}>
       <canvas
         ref={ref}
         tabIndex={status === "ready" ? 0 : -1}
         aria-hidden={status !== "ready"}
-        aria-label={
-          (source ? label : "Ralsei-Bot") +
-          ". Drag or use arrow keys to rotate. Double-click or press Home to reset."
-        }
+        aria-label={label + ". Drag or use arrow keys to rotate. Double-click or press Home to reset."}
       />
       {status !== "ready" ? (
         <div className="fallback">
-          <BotMark mood={mood} appearance={appearance} />
+          <BotMark mood={mood} variant={styleForModel(model)} appearance={appearance} />
           {status === "invalid" ? (
             <span role="alert">Cannot display this GLB. Choose a model with embedded textures.</span>
           ) : status === "offline" ? (

@@ -4,12 +4,16 @@ import { BotVisualMoodSchema, DEFAULT_RALSEI_APPEARANCE as appearance } from "@r
 import { BotMark } from "./Avatar.js";
 import {
   avatarStyles,
-  readAvatar,
-  saveAvatar,
-  models,
+  characters,
   isModel,
+  modelForStyle,
+  models,
+  presets,
+  readAvatar,
   readModel,
+  saveAvatar,
   saveModel,
+  styleForModel,
   validateGlb
 } from "./preferences.js";
 import { fleet } from "./preview.js";
@@ -56,6 +60,41 @@ describe("animated avatar styles", () => {
     expect(render("#070821")).toContain("#070821");
     expect(render("#070821")).toContain('color="white"');
   });
+  it.each(characters)("syncs 2D %s portrait colors and variant with bot appearance", (variant) => {
+    const custom = {
+      ...presets[variant],
+      furVariant: "light" as const,
+      wearingHat: true,
+      heartColor: "#314159",
+      robeColor: "#265358",
+      scarfColor: "#979323",
+      glassesColor: "#846264",
+      hatColor: "#338327"
+    };
+    const light = renderToStaticMarkup(<BotMark variant={variant} appearance={custom} />);
+    const shadow = renderToStaticMarkup(
+      <BotMark variant={variant} appearance={{ ...custom, furVariant: "shadow" }} />
+    );
+    expect(light).toContain(custom.heartColor);
+    expect(light).toContain(custom.robeColor);
+    expect(light).toContain(custom.scarfColor);
+    if (variant === "megumin") {
+      expect(light).toContain(custom.hatColor);
+      expect(light).toContain(custom.glassesColor);
+      expect(shadow).toContain(custom.hatColor);
+      const noHat = renderToStaticMarkup(
+        <BotMark variant={variant} appearance={{ ...custom, wearingHat: false }} />
+      );
+      expect(noHat).not.toContain(custom.hatColor);
+    } else {
+      expect(shadow).not.toContain(custom.robeColor);
+    }
+    expect(styleForModel(variant)).toBe(variant);
+    expect(modelForStyle(variant)).toBe(variant);
+    expect(styleForModel("ralsei-classic")).toBe("ralsei");
+    expect(modelForStyle("ralsei")).toBe("ralsei-classic");
+    expect(modelForStyle("bean-grin")).toBeNull();
+  });
   it("restores validated preferences independently of roster ordering", () => {
     const values = new Map<string, string>();
     const storage = {
@@ -70,7 +109,8 @@ describe("animated avatar styles", () => {
       ops: "squircle-hop"
     });
     for (const variant of avatarStyles) saveAvatar(storage, variant, { variant, appearance });
-    for (const variant of avatarStyles) expect(readAvatar(storage, variant)).toEqual({ variant, appearance });
+    for (const variant of avatarStyles)
+      expect(readAvatar(storage, variant)).toEqual({ variant, appearance });
     for (const value of ["{", '{"variant":"constructor","appearance":{"robeColor":"invalid"}}']) {
       expect(readAvatar({ getItem: () => value }, "code")).toEqual({
         variant: "bean-grin",
@@ -87,13 +127,13 @@ describe("3D Studio", () => {
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => values.set(key, value)
     };
-    expect(Object.keys(models)).toHaveLength(6);
+    expect(Object.values(models)).toEqual(["Ralsei", "Megumin", "Azusa", "Mio", "Mihari"]);
     for (const id of Object.keys(models)) {
       if (!isModel(id)) throw new Error("Missing model");
       saveModel(storage, id, id);
       expect(readModel(storage, id)).toBe(id);
     }
-    for (const value of ["constructor", "blob:local", "https://example.org/model.glb", null])
+    for (const value of ["ralsei-3d", "constructor", "blob:local", "https://example.org/model.glb", null])
       expect(readModel({ getItem: () => value }, "research")).toBe("ralsei-classic");
   });
 

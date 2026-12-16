@@ -1,4 +1,9 @@
-import { RalseiAppearanceSchema, type RalseiAppearanceConfig } from "@requena-bots/shared";
+import { colors } from "./preview.js";
+import {
+  DEFAULT_RALSEI_APPEARANCE,
+  RalseiAppearanceSchema,
+  type RalseiAppearanceConfig
+} from "@requena-bots/shared";
 import { daemonOrigin, localDaemon, type Connection } from "./daemonClient.js";
 
 export const themes = ["System", "Light", "Dark"] as const;
@@ -27,7 +32,11 @@ export function readConnection(storage: Pick<Storage, "getItem">): Connection {
   return localDaemon;
 }
 
-export function saveConnection(storage: Pick<Storage, "setItem">, connection: Connection, remember: boolean) {
+export function saveConnection(
+  storage: Pick<Storage, "setItem">,
+  connection: Connection,
+  remember: boolean
+) {
   storage.setItem(
     "requena.daemon",
     JSON.stringify({ url: daemonOrigin(connection.url), token: remember ? connection.token : "" })
@@ -81,8 +90,7 @@ export function saveAvatar(storage: Pick<Storage, "setItem">, id: string, value:
 }
 
 export const models = {
-  "ralsei-classic": "Ralsei Classic 3D",
-  "ralsei-3d": "Ralsei 3D",
+  "ralsei-classic": "Ralsei",
   megumin: "Megumin",
   azusa: "Azusa",
   mio: "Mio",
@@ -98,6 +106,7 @@ export function isModel(value: string): value is Model {
 export function readModel(storage: Pick<Storage, "getItem">, id: string): Model {
   try {
     const value = storage.getItem("requena.model." + id);
+    if (value === "ralsei-3d") return "ralsei-classic";
     return value && isModel(value) ? value : "ralsei-classic";
   } catch {
     return "ralsei-classic";
@@ -122,4 +131,137 @@ export async function validateGlb(file: File) {
     header.getUint32(12, true) > file.size - 20
   )
     throw new Error("Invalid GLB. Choose a complete binary glTF 2.0 file.");
+}
+
+export type Character = Exclude<Model, "ralsei-classic">;
+export const characters: readonly Character[] = ["megumin", "azusa", "mio", "mihari"];
+
+export function isCharacter(value: string): value is Character {
+  return value === "megumin" || value === "azusa" || value === "mio" || value === "mihari";
+}
+
+export function styleForModel(model: Model): AvatarStyle {
+  return model === "ralsei-classic" ? "ralsei" : model;
+}
+
+export function modelForStyle(style: AvatarStyle): Model | null {
+  if (style === "ralsei") return "ralsei-classic";
+  return isCharacter(style) ? style : null;
+}
+const uniform = {
+  furVariant: "light",
+  wearingHat: true,
+  robeColor: "#2c384b"
+} as const;
+
+export const presets: Record<Model, RalseiAppearanceConfig> = {
+  "ralsei-classic": DEFAULT_RALSEI_APPEARANCE,
+  megumin: {
+    ...uniform,
+    hatColor: "#44323b",
+    scarfColor: "#f4b942",
+    glassesColor: "#c22439",
+    robeColor: "#c83232",
+    heartColor: "#4a3235",
+    accentGlowColor: "#ff9763"
+  },
+  azusa: {
+    ...uniform,
+    hatColor: "#b82534",
+    scarfColor: "#a6323e",
+    glassesColor: "#945036",
+    heartColor: "#282932",
+    accentGlowColor: "#fc859d"
+  },
+  mio: {
+    ...uniform,
+    hatColor: "#5a2a14",
+    scarfColor: "#7aa9d6",
+    glassesColor: "#53566b",
+    heartColor: "#21232b",
+    accentGlowColor: "#88bdff"
+  },
+  mihari: {
+    ...uniform,
+    hatColor: "#f2b8c6",
+    scarfColor: "#eb7d8e",
+    glassesColor: "#d9823b",
+    robeColor: "#f6f7fb",
+    heartColor: "#6b5450",
+    accentGlowColor: "#c5a8e0"
+  }
+};
+
+const uniformLabels = {
+  robeColor: "Blazer",
+  scarfColor: "Bow",
+  glassesColor: "Eyes",
+  heartColor: "Hair",
+  accentGlowColor: "Aura"
+};
+
+export const controls = {
+  "ralsei-classic": { variant: "Fur", light: "Light", shadow: "Shadow", accessory: "Wizard hat", colors },
+  megumin: {
+    variant: "Mantle",
+    light: "Dusk",
+    shadow: "Ember",
+    accessory: "Mage hat",
+    colors: {
+      ...uniformLabels,
+      robeColor: "Tunic",
+      hatColor: "Hat",
+      scarfColor: "Trim",
+      glassesColor: "Ruby"
+    }
+  },
+  azusa: {
+    variant: "Uniform",
+    light: "School",
+    shadow: "Encore",
+    accessory: "Guitar",
+    colors: { ...uniformLabels, hatColor: "Guitar" }
+  },
+  mio: {
+    variant: "Uniform",
+    light: "School",
+    shadow: "Jazz",
+    accessory: "Bass",
+    colors: { ...uniformLabels, hatColor: "Bass" }
+  },
+  mihari: {
+    variant: "Outfit",
+    light: "Lab",
+    shadow: "Casual",
+    accessory: "Tablet",
+    colors: { ...uniformLabels, robeColor: "Coat", hatColor: "Tablet", scarfColor: "Bows" }
+  }
+};
+
+function paletteKey(id: string, model: Character) {
+  return "requena.palette." + model + "." + id;
+}
+
+export function readPalette(storage: Pick<Storage, "getItem">, id: string, model: Character) {
+  try {
+    const raw: unknown = JSON.parse(storage.getItem(paletteKey(id, model)) ?? "null");
+    if (
+      raw &&
+      typeof raw === "object" &&
+      Object.keys(presets[model]).every((key) => Object.hasOwn(raw, key))
+    )
+      return RalseiAppearanceSchema.safeParse(raw).data ?? presets[model];
+  } catch {
+    return presets[model];
+  }
+  return presets[model];
+}
+
+export function savePalette(
+  storage: Pick<Storage, "setItem">,
+  id: string,
+  model: Character,
+  appearance: RalseiAppearanceConfig
+) {
+  storage.setItem(paletteKey(id, model), JSON.stringify(appearance));
 }

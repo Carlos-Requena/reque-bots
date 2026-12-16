@@ -6,7 +6,7 @@ import { groupRequest, localSession, previewGroup, sampleConversation } from "./
 import { Settings } from "./Inspectors.js";
 import { Studio } from "./Studio.js";
 import { localDaemon } from "./daemonClient.js";
-import { avatarStyles } from "./preferences.js";
+import { avatarStyles, controls, models, type Model } from "./preferences.js";
 import { latest, useWorkspace } from "./useWorkspace.js";
 
 function Surface({
@@ -53,8 +53,10 @@ function Surface({
 }
 
 describe("workspace controls", () => {
-  function render(panel: Parameters<typeof Surface>[0]["panel"]) {
-    vi.stubGlobal("localStorage", { getItem: () => null });
+  function render(panel: Parameters<typeof Surface>[0]["panel"], model?: Model) {
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => (key.startsWith("requena.model.") ? (model ?? null) : null)
+    });
     try {
       return renderToStaticMarkup(<Surface panel={panel} />);
     } finally {
@@ -94,7 +96,17 @@ describe("workspace controls", () => {
     const markup = render(panel);
     for (const style of avatarStyles) expect(markup).toContain(`class="mark ${style}"`);
     expect(markup).toContain('aria-label="2D avatar"');
-    expect(markup).toContain('aria-label="Ralsei-Bot.');
+    expect(markup).toContain('aria-label="Ralsei.');
+  });
+  it.each(Object.keys(models) as Model[])("shows %s controls with all six swatches", (model) => {
+    const html = render("customize", model);
+    expect(html).toContain(controls[model].accessory);
+    expect(html).toContain(controls[model].shadow);
+    expect(html).toContain("Restore preset");
+    expect(html.match(/type="color"/g)).toHaveLength(6);
+    expect(html).not.toContain("/models/");
+    const bean = html.match(/class="mark bean-grin"[\s\S]*?<\/svg>/)?.[0] ?? "";
+    expect(bean).toContain("#3b7ff4");
   });
   it("shows Stop, tokens, the 3D control and both active marks in mobile chat", () => {
     const markup = render("chat");

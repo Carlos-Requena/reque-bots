@@ -167,7 +167,7 @@ function Sidebar({
         }}
       >
         <BotMark
-          appearance={b.appearance}
+          appearance={w.markAppearance(b)}
           variant={w.variants.get(b.id)}
           botId={b.id}
           mood={
@@ -464,7 +464,7 @@ export function App() {
             <>
               <div className="tool-owner">
                 <BotMark
-                  appearance={w.bot.appearance}
+                  appearance={w.markAppearance(w.bot)}
                   variant={w.variants.get(w.bot.id)}
                   botId={w.bot.id}
                   mood={w.mood}

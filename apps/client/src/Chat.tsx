@@ -154,7 +154,7 @@ function Bubble({
         {w.session?.isGroupChat && author && (
           <small className="speaker">
             <BotMark
-              appearance={author.appearance}
+              appearance={w.markAppearance(author)}
               variant={w.variants.get(author.id)}
               botId={author.id}
               mood={
@@ -189,7 +189,7 @@ function Computer({ workspace: w, domain }: { workspace: Workspace; domain: stri
         <h3>Computer</h3>
         <span>
           <BotMark
-            appearance={w.bot.appearance}
+            appearance={w.markAppearance(w.bot)}
             botId={w.bot.id}
             variant={w.variants.get(w.bot.id)}
             mood={w.mood}
@@ -242,7 +242,12 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
   const limit = bot.compaction.autoCompactAtTokens;
   const tokens = session?.activeTokens ?? 0;
   const mark = (
-    <BotMark appearance={bot.appearance} botId={bot.id} variant={w.variants.get(bot.id)} mood={w.mood} />
+    <BotMark
+      appearance={w.markAppearance(bot)}
+      botId={bot.id}
+      variant={w.variants.get(bot.id)}
+      mood={w.mood}
+    />
   );
   function setDraft(text: string) {
     setDrafts((old) => new Map(old).set(key, text));

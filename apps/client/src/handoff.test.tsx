@@ -61,11 +61,12 @@ class ElementStub extends EventTarget {
 
 function mount(
   responses: Map<string, unknown>,
-  override?: (path: string, method: string) => Response | undefined
+  override?: (path: string, method: string, body?: string) => Response | undefined
 ) {
   vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
     const path = url.split("/api/")[1] ?? "";
-    const response = override?.(path, options.method ?? "GET");
+    const rawBody = typeof options.body === "string" ? options.body : undefined;
+    const response = override?.(path, options.method ?? "GET", rawBody);
     if (response) return response;
     if (path === "health") return Response.json({ status: "ok", authenticated: true, providers: [] });
     if (path === "bots") return Response.json({ bots: fleet });
@@ -358,6 +359,42 @@ it("shows tool results and one-time approval decisions inline during a chat", as
     await click("Allow once");
     expect(get("small", "Allowed once").text).toContain("retry in this chat");
     expect(get("main").text).not.toContain("Needs your OK");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves unsaved Ralsei edits when switching to another character before saving", async () => {
+  const patches: unknown[] = [];
+  const storage = new Map<string, string>();
+  const responses = new Map<string, unknown>([["sessions", { sessions: [] }]]);
+  const { root, click, dispatch, get } = mount(responses, (path, method, rawBody) => {
+    if (path === "bots/" + research.id && method === "PATCH" && rawBody) {
+      const body: unknown = JSON.parse(rawBody);
+      patches.push(body);
+      const appearance =
+        body && typeof body === "object" && "appearance" in body ? body.appearance : research.appearance;
+      return Response.json({ ...research, appearance });
+    }
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value)
+  });
+  try {
+    await act(async () => root.render(<App />));
+    const studio = get("form", "2D avatar");
+    await click("Shadow");
+    const mioButton = studio.find(
+      (element) => element.tagName === "button" && element.attributes.get("title") === "mio"
+    );
+    expect(mioButton).toBeDefined();
+    if (mioButton) await dispatch(mioButton, "click");
+    await dispatch(studio, "submit");
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).toMatchObject({ appearance: { furVariant: "shadow" } });
+    expect(storage.get("requena.model." + research.id)).toBe("mio");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

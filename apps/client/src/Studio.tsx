@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import {
   BotProfileSchema,
   BotVisualMoodSchema,
   CONTEXT_COMPACTION_MAX_TOKENS,
   CONTEXT_COMPACTION_MIN_TOKENS,
+  DEFAULT_SPECIALIST_FLEET,
   SubscriptionProviderSchema,
   type BotVisualMood,
   type RalseiAppearanceConfig
@@ -12,10 +13,16 @@ import {
 import { BotMark } from "./Avatar.js";
 import {
   avatarStyles,
+  controls,
+  isCharacter,
   isModel,
+  modelForStyle,
   models,
+  presets,
   readModel,
   saveModel,
+  savePalette,
+  styleForModel,
   validateGlb,
   type AvatarStyle,
   type Model
@@ -55,6 +62,19 @@ export function Studio({
   const [saved, setSaved] = useState(false);
   const [initialModel, setInitialModel] = useState(() => readModel(localStorage, original.id));
   const [model, setModel] = useState(initialModel);
+  const [drafts, setDrafts] = useState<Partial<Record<Model, RalseiAppearanceConfig>>>({});
+  const labels = controls[model];
+  const appearance = useMemo(
+    () =>
+      drafts[model] ??
+      (model === "ralsei-classic" ? original.appearance : w.markAppearance(original, model)),
+    [drafts, model, original, w]
+  );
+  const ralseiAppearance = drafts["ralsei-classic"] ?? original.appearance;
+  const restoreTarget =
+    model === "ralsei-classic"
+      ? (DEFAULT_SPECIALIST_FLEET.find((item) => item.id === original.id)?.appearance ?? presets[model])
+      : presets[model];
   const [local, setLocal] = useState<{ url: string; name: string }>();
   const [fileError, setFileError] = useState("");
   const picker = useRef<HTMLInputElement>(null);
@@ -71,20 +91,27 @@ export function Studio({
     },
     [local]
   );
-  function persistModel(value: Model) {
+  function persistModel(value: Model, palette?: RalseiAppearanceConfig) {
     try {
+      if (palette && value !== "ralsei-classic") savePalette(localStorage, original.id, value, palette);
       saveModel(localStorage, original.id, value);
     } catch {
       setFileError("Model changed for this session. Device storage is unavailable.");
     }
   }
-  function selectModel(value: string) {
+  function selectModel(value: string, reset = false) {
     if (!isModel(value)) return;
     request.current++;
     setFileError("");
     setLocal(undefined);
+    if (reset) setDrafts({});
     setModel(value);
     if (!creating) persistModel(value);
+    if (!reset && modelForStyle(variant) !== null) {
+      const matched = styleForModel(value);
+      setVariant(matched);
+      if (!creating) w.chooseAvatar(original, matched);
+    }
   }
   async function upload(file: File) {
     const version = ++request.current;
@@ -98,20 +125,25 @@ export function Studio({
         setFileError(error instanceof Error ? error.message : "Cannot read this file.");
     }
   }
-  const classic = !local && model === "ralsei-classic";
-  const source =
-    local?.url ?? (classic ? null : "/models/" + (model === "ralsei-3d" ? "ralsei" : model) + ".glb");
   function choose(style: AvatarStyle) {
     setVariant(style);
     if (!creating) w.chooseAvatar(original, style);
+    const matched = modelForStyle(style);
+    if (matched && (local || matched !== model)) {
+      request.current++;
+      setFileError("");
+      setLocal(undefined);
+      setModel(matched);
+      if (!creating) persistModel(matched);
+    }
   }
   const [name, rename] = useState(creating ? "" : original.name);
   const [threshold, setThreshold] = useState(String(original.compaction.autoCompactAtTokens));
   const [demo, preview] = useState<BotVisualMood>("idle");
-  const { appearance } = bot;
+
   function paint(patch: Partial<RalseiAppearanceConfig>) {
     setSaved(false);
-    edit({ ...bot, appearance: { ...appearance, ...patch } });
+    setDrafts({ ...drafts, [model]: { ...appearance, ...patch } });
   }
   const mood = creating || w.mood === "idle" ? demo : w.mood;
   return (
@@ -122,6 +154,7 @@ export function Studio({
         e.preventDefault();
         const next = {
           ...bot,
+          appearance: ralseiAppearance,
           name: name.trim(),
           roleTitle: bot.roleTitle.trim(),
           compaction: { ...bot.compaction, autoCompactAtTokens: Number(threshold) }
@@ -129,7 +162,11 @@ export function Studio({
         if (await w.saveBot(next, creating, variant)) {
           setOriginal(next);
           setInitialStyle(variant);
-          persistModel(model);
+          for (const [key, value] of Object.entries(drafts)) {
+            if (isCharacter(key) && value) w.setPalette(next.id, key, value);
+          }
+          if (isCharacter(model)) w.setPalette(next.id, model, appearance);
+          persistModel(model, appearance);
           setInitialModel(model);
           setSaved(true);
           done?.();
@@ -137,7 +174,8 @@ export function Studio({
       }}
     >
       <Stage
-        source={source}
+        model={model}
+        source={local?.url ?? null}
         label={local?.name ?? models[model]}
         appearance={appearance}
         mood={mood}
@@ -184,13 +222,7 @@ export function Studio({
           Load local .glb…
         </button>
         {fileError && <small role="alert">{fileError}</small>}
-        {!classic && (
-          <small>
-            {local
-              ? "Local preview only. Closing Studio restores " + models[model] + "."
-              : "These v1.0 models have fixed colors. Preview a replacement .glb up to 40 MB."}
-          </small>
-        )}
+        {local && <small>Local preview only. Closing Studio restores {models[model]}.</small>}
       </div>
       <div className="avatar-picker">
         <div className="row">
@@ -207,7 +239,9 @@ export function Studio({
               onClick={() => choose(style)}
             >
               <BotMark
-                appearance={appearance}
+                appearance={
+                  isCharacter(style) ? (drafts[style] ?? w.markAppearance(original, style)) : ralseiAppearance
+                }
                 botId={bot.id}
                 variant={style}
                 mood={style === variant ? mood : "idle"}
@@ -247,10 +281,10 @@ export function Studio({
               </button>
             ))}
           </div>
-          {classic && (
+          {!local && (
             <>
               <div className="row">
-                <div className="segment" role="group" aria-label="Fur">
+                <div className="segment" role="group" aria-label={labels.variant}>
                   {(["light", "shadow"] as const).map((furVariant) => (
                     <button
                       type="button"
@@ -258,12 +292,12 @@ export function Studio({
                       aria-pressed={appearance.furVariant === furVariant}
                       onClick={() => paint({ furVariant })}
                     >
-                      {furVariant === "light" ? "Light" : "Shadow"}
+                      {labels[furVariant]}
                     </button>
                   ))}
                 </div>
                 <label className="switch">
-                  Wizard hat
+                  {labels.accessory}
                   <input
                     type="checkbox"
                     checked={appearance.wearingHat}
@@ -281,10 +315,13 @@ export function Studio({
                         onChange={(e) => paint({ [key]: e.target.value })}
                       />
                     </span>
-                    {colors[key]}
+                    {labels.colors[key]}
                   </label>
                 ))}
               </div>
+              <button type="button" className="pill" onClick={() => paint(restoreTarget)}>
+                Restore preset
+              </button>
             </>
           )}
           <details>
@@ -346,8 +383,10 @@ export function Studio({
               className="icon"
               onClick={() => {
                 edit(original);
-                choose(initialStyle);
-                selectModel(initialModel);
+                setDrafts({});
+                setVariant(initialStyle);
+                if (!creating) w.chooseAvatar(original, initialStyle);
+                selectModel(initialModel, true);
                 setSaved(false);
                 setThreshold(String(original.compaction.autoCompactAtTokens));
                 preview("idle");
@@ -361,7 +400,8 @@ export function Studio({
           </div>
           {!w.api && (
             <small>
-              Avatar settings stay on this device. Other preview changes last until you connect or reload.
+              Avatar and model settings stay on this device. Other preview changes last until you connect or
+              reload.
             </small>
           )}
         </div>

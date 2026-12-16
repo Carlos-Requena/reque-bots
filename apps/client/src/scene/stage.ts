@@ -1,3 +1,5 @@
+import type { Model } from "../preferences.js";
+import { createCharacter } from "./character.js";
 import {
   Color,
   DirectionalLight,
@@ -22,6 +24,7 @@ import { ball, group, mesh } from "./shapes.js";
 export type StageStatus = "ready" | "loading" | "offline" | "invalid";
 
 export interface SceneState {
+  model: Model;
   source: string | null;
   appearance: RalseiAppearanceConfig;
   mood: BotVisualMood;
@@ -58,7 +61,9 @@ function atmosphere(scene: Scene) {
   const dots = new MeshBasicMaterial();
   for (let i = 0; i < 3; i++) ball(thought, dots, i * 0.175, 0.138 * Math.sin(i), 0, 0.049 + i * 0.011);
   return (time: number, mood: BotVisualMood, config: RalseiAppearanceConfig) => {
-    tint.set(mood === "waiting_approval" ? "#ffb13e" : mood === "error" ? "#ff675e" : config.accentGlowColor);
+    tint.set(
+      mood === "waiting_approval" ? "#ffb13e" : mood === "error" ? "#ff675e" : config.accentGlowColor
+    );
     const pulse = Math.sin(time * (mood === "working" ? 9 : mood === "idle" ? 2 : 5));
     intensity.value = (mood === "idle" ? 0.55 : 1) + 0.26 * pulse;
     floor.scale.setScalar(1 + 0.016 * pulse + (mood === "happy" ? 0.1 : 0));
@@ -85,7 +90,11 @@ export function mountStage(
   const scene = new Scene();
   const camera = new OrthographicCamera(-3, 3, 3, -3, 0.1, 60);
   const rig = new Group();
-  const bot = initial.source ? null : createBot();
+  const bot = initial.source
+    ? null
+    : initial.model === "ralsei-classic"
+      ? createBot()
+      : createCharacter(initial.model);
   const controller = new AbortController();
   const figure = new Group();
   const stageScale = 3.95 / 1.68;
@@ -110,6 +119,12 @@ export function mountStage(
   const rim = new DirectionalLight(0x9deaff, initial.source ? 2.45 : 3.5);
   rim.position.set(-4, 4, -3);
   scene.add(key, rim, new HemisphereLight(0xf3f4ff, 0xffd5ec, 1.47));
+  if (bot && "pose" in bot) {
+    const fill = new DirectionalLight(0xfff4ef, 1.31);
+    fill.position.set(-2, 1.8, 6);
+    scene.add(fill);
+    rim.intensity = 2.67;
+  }
   const animate = bot && motion(bot, initial.appearance.wearingHat);
   const glow = atmosphere(scene);
   let state = initial;
@@ -189,7 +204,8 @@ export function mountStage(
     const dt = MathUtils.clamp((now - last) / 1000, 0, 0.04);
     last = now;
     const { mood, appearance } = state;
-    if (!reduced.matches) time += dt;
+    if (reduced.matches) leave();
+    else time += dt;
     const t = reduced.matches ? 0 : time;
     const hat = animate?.(t, dt, mood, appearance.wearingHat, lookX, lookY, reduced.matches) ?? 0;
     if (loaded) sway(figure, t, dt, mood, reduced.matches);

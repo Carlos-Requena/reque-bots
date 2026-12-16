@@ -1,8 +1,9 @@
+import type { createCharacter } from "./character.js";
 import { MathUtils } from "three";
 import type { BotVisualMood } from "@requena-bots/shared";
 import type { createBot } from "./model.js";
 
-export function motion(bot: ReturnType<typeof createBot>, wearingHat: boolean) {
+export function motion(bot: ReturnType<typeof createBot | typeof createCharacter>, wearingHat: boolean) {
   let hat = Number(wearingHat);
   let hatVelocity = 0;
   let nextBlink = 2.8;
@@ -15,7 +16,7 @@ export function motion(bot: ReturnType<typeof createBot>, wearingHat: boolean) {
     lookY: number,
     reduced: boolean
   ) {
-    const { head, body, ears, eyes, paws, tail } = bot;
+    const { head, body } = bot;
     const happy = mood === "happy";
     const curious = mood === "thinking";
     const alert = mood === "waiting_approval";
@@ -25,15 +26,8 @@ export function motion(bot: ReturnType<typeof createBot>, wearingHat: boolean) {
     const hop = happy ? Math.pow(Math.max(0, Math.sin(t * 5)), 1.6) : 0;
     const ease = (value: number, target: number) =>
       reduced ? target : MathUtils.damp(value, target, 10, dt);
-    hatVelocity += ((Number(targetHat) - hat) * 190 - 18 * hatVelocity) * dt;
+    hatVelocity = reduced ? 0 : hatVelocity + ((Number(targetHat) - hat) * 190 - 18 * hatVelocity) * dt;
     hat = reduced ? Number(targetHat) : hat + hatVelocity * dt;
-    bot.hat.visible = hat > 0.01;
-    bot.hat.scale.setScalar(Math.max(0.001, hat));
-    bot.horns.scale.setScalar(Math.max(0.001, 1 - hat));
-    bot.tuft.position.z = 0.392 + 0.347 * hat;
-    bot.tuft.position.y = 0.711 - 0.196 * hat;
-    bot.tuft.scale.setScalar(1 - 0.49 * hat);
-    bot.tuft.rotation.x = 0.771 * hat;
     body.position.y = ease(body.position.y, 0.026 + 0.021 * beat + 0.274 * hop + (alert ? 0.059 : 0));
     body.rotation.x = ease(body.rotation.x, active ? 0.104 : worried ? 0.061 : 0);
     body.scale.y = ease(body.scale.y, 1 + 0.009 * beat + (alert ? 0.024 : 0));
@@ -46,9 +40,21 @@ export function motion(bot: ReturnType<typeof createBot>, wearingHat: boolean) {
       head.rotation.x,
       curious ? -0.163 : alert ? -0.119 : active ? -0.062 : -0.054 - lookY * 0.12
     );
-    tail.rotation.z = 0.099 * Math.sin(t * 3) - 0.081 - hop * 0.317;
     if (t > nextBlink + 0.16) nextBlink = t + 2.1 + Math.random() * 3;
     const blink = t < nextBlink ? 1 : Math.max(0.056, Math.abs((t - nextBlink) / 0.08 - 1));
+    if ("pose" in bot) {
+      bot.pose(mood, hat, t, beat, hop, blink, lookX, lookY, ease);
+      return 0;
+    }
+    const { ears, eyes, paws, tail } = bot;
+    bot.hat.visible = hat > 0.01;
+    bot.hat.scale.setScalar(Math.max(0.001, hat));
+    bot.horns.scale.setScalar(Math.max(0.001, 1 - hat));
+    bot.tuft.position.z = 0.392 + 0.347 * hat;
+    bot.tuft.position.y = 0.711 - 0.196 * hat;
+    bot.tuft.scale.setScalar(1 - 0.49 * hat);
+    bot.tuft.rotation.x = 0.771 * hat;
+    tail.rotation.z = 0.099 * Math.sin(t * 3) - 0.081 - hop * 0.317;
     for (const [i, eye] of eyes.entries()) {
       const { s, pupil, gaze, brow, cheek } = eye;
       eye.dizzy.visible = worried;

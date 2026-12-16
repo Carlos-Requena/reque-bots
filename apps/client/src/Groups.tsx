@@ -14,7 +14,7 @@ export function Faces({ workspace: w, ids }: { workspace: Workspace; ids: string
               key={id}
               botId={id}
               variant={w.variants.get(id)}
-              appearance={bot.appearance}
+              appearance={w.markAppearance(bot)}
               mood={w.session?.isGroupChat && id === w.selected ? w.mood : "idle"}
             />
           )
@@ -48,7 +48,7 @@ export function NewGroup({ workspace: w, done }: { workspace: Workspace; done: (
       <div className="group-picker">
         {w.bots.map((bot) => (
           <label key={bot.id}>
-            <BotMark botId={bot.id} variant={w.variants.get(bot.id)} appearance={bot.appearance} />
+            <BotMark botId={bot.id} variant={w.variants.get(bot.id)} appearance={w.markAppearance(bot)} />
             <span>{bot.name}</span>
             <input
               type="checkbox"

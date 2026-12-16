@@ -6,6 +6,7 @@ import {
   type PendingApprovalRecord,
   type ProviderHealthStatus,
   type ProactivityState,
+  type RalseiAppearanceConfig,
   type SessionRecord,
   type SubscriptionProvider
 } from "@requena-bots/shared";
@@ -27,7 +28,17 @@ import {
   sampleConversation,
   type Conversation
 } from "./conversation.js";
-import { readAvatar, saveAvatar, type AvatarStyle } from "./preferences.js";
+import {
+  characters,
+  isCharacter,
+  presets,
+  readAvatar,
+  readPalette,
+  saveAvatar,
+  savePalette,
+  type AvatarStyle,
+  type Character
+} from "./preferences.js";
 import { previewControls } from "./previewControls.js";
 import { fleet, research, updateTokens } from "./preview.js";
 
@@ -53,6 +64,7 @@ interface WorkspaceData {
   connected?: Connection;
   bots: BotProfile[];
   variants: Map<string, AvatarStyle>;
+  palettes: Map<string, Partial<Record<Character, RalseiAppearanceConfig>>>;
   sessions: SessionRecord[];
   providers: ProviderHealthStatus[];
   approvals: PendingApprovalRecord[];
@@ -64,12 +76,16 @@ interface WorkspaceData {
 
 function avatarPreferences(profiles: BotProfile[], local: boolean) {
   const variants = new Map<string, AvatarStyle>();
+  const palettes = new Map<string, Partial<Record<Character, RalseiAppearanceConfig>>>();
   const bots = profiles.map((bot) => {
     const { variant, appearance } = readAvatar(localStorage, bot.id);
     variants.set(bot.id, variant);
+    const saved: Partial<Record<Character, RalseiAppearanceConfig>> = {};
+    for (const character of characters) saved[character] = readPalette(localStorage, bot.id, character);
+    palettes.set(bot.id, saved);
     return local && appearance ? { ...bot, appearance } : bot;
   });
-  return { variants, bots };
+  return { variants, palettes, bots };
 }
 
 function preview(): WorkspaceData {
@@ -488,6 +504,23 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       setError("Avatar changed for this session. Device storage is unavailable.");
     }
   }
+  function setPalette(botId: string, character: Character, appearance: RalseiAppearanceConfig) {
+    setData((d) => {
+      const next = new Map(d.palettes);
+      next.set(botId, { ...next.get(botId), [character]: appearance });
+      return { ...d, palettes: next };
+    });
+    try {
+      savePalette(localStorage, botId, character, appearance);
+    } catch {
+      setError("Palette changed for this session. Device storage is unavailable.");
+    }
+  }
+  function markAppearance(profile: BotProfile, variant?: AvatarStyle): RalseiAppearanceConfig {
+    const style = variant ?? data.variants.get(profile.id) ?? "ralsei";
+    if (isCharacter(style)) return data.palettes.get(profile.id)?.[style] ?? presets[style];
+    return profile.appearance;
+  }
   function saveBot(next: BotProfile, creating: boolean, variant: AvatarStyle) {
     return run(async () => {
       const saved = !api
@@ -563,6 +596,8 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     decide,
     saveBot,
     chooseAvatar,
+    setPalette,
+    markAppearance,
     switchProvider,
     snippets,
     snippet
