@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_OWNER_USER, type DaemonSseEvent } from "@requena-bots/shared";
+import { DEFAULT_OWNER_USER, type DaemonStreamEvent } from "@requena-bots/shared";
 import { daemonClient, daemonOrigin, localDaemon, readEvents, canDecide } from "./daemonClient.js";
-import { applyEvent, conversation, localMessage, localSession, sampleConversation } from "./conversation.js";
+import {
+  applyEvent,
+  conversation,
+  localMessage,
+  localSession,
+  sampleConversation
+} from "./conversation.js";
 import { readConnection, readTheme, resolveTheme, saveConnection } from "./preferences.js";
 import { research } from "./preview.js";
 
@@ -49,7 +55,7 @@ function mock(...responses: Response[]) {
 
 describe("SSE", () => {
   it("reassembles split UTF-8, CRLF and multi-line data and ignores keep-alives", async () => {
-    const result: DaemonSseEvent[] = [];
+    const result: DaemonStreamEvent[] = [];
     const input =
       ': keep-alive\r\n\r\nevent: text_delta\r\ndata: {"type":"text_delta",\r\ndata: "turnId":"turn","text":"A 🐐"}\r\n\r\n';
     await readEvents(bytes(input + "data:" + JSON.stringify(event) + "\n\n"), (item) => result.push(item));
@@ -62,7 +68,9 @@ describe("SSE", () => {
   ])("discards an unterminated event at EOF (%s)", async (fragment) => {
     const emit = vi.fn();
     const { client } = mock(
-      new Response(bytes("data: " + JSON.stringify(started) + "\n\n" + fragment), { headers: streamHeaders })
+      new Response(bytes("data: " + JSON.stringify(started) + "\n\n" + fragment), {
+        headers: streamHeaders
+      })
     );
     await expect(client.send(session.id, research.id, "Hi", emit)).rejects.toThrow("Turn interrupted");
     expect(emit.mock.calls).toEqual([[started]]);
@@ -196,7 +204,7 @@ describe("SSE", () => {
         headers: streamHeaders
       })
     );
-    const output: DaemonSseEvent[] = [];
+    const output: DaemonStreamEvent[] = [];
     await client.send(session.id, research.id, "Hello", (item) => output.push(item));
     expect(output).toEqual(events);
     expect(transport).toHaveBeenCalledWith(
@@ -275,11 +283,36 @@ describe("daemon HTTP contract", () => {
     await expect(daemonClient(localDaemon, undefined, transport).health()).rejects.toThrow(/token/);
     expect(new Headers(transport.mock.calls[0]?.[1]?.headers).has("Authorization")).toBe(false);
   });
-  it.each([401, 403, 409, 500])("keeps error payloads out of the UI for HTTP %i", async (status) => {
-    const { client } = mock(Response.json({ error: { message: connection.token } }, { status }));
+  it.each([401, 403, 409, 500])("keeps echoed credentials out of errors for HTTP %i", async (status) => {
+    const { client } = mock(
+      Response.json(
+        { error: { code: "invalid", message: connection.token, issues: [connection.token] } },
+        { status }
+      )
+    );
     const request = client.bots();
     await expect(request).rejects.toThrow();
     await expect(request).rejects.not.toThrow(connection.token);
+  });
+  it.each([400, 403])("reports the daemon message and field issues as text for HTTP %i", async (status) => {
+    const error = {
+      code: "invalid",
+      message: "Invalid page.",
+      issues: ["title is empty", "block <total> is missing"]
+    };
+    const { client } = mock(Response.json({ error }, { status }));
+    await expect(client.bots()).rejects.toMatchObject({
+      name: "DaemonError",
+      message: "Invalid page. title is empty; block <total> is missing"
+    });
+  });
+  it("uses safe fallbacks for non-JSON and malformed daemon errors", async () => {
+    const { client } = mock(
+      new Response("<html>error</html>", { status: 403 }),
+      Response.json({ error: { code: "invalid", message: {} } }, { status: 400 })
+    );
+    await expect(client.bots()).rejects.toThrow("Permission denied");
+    await expect(client.bots()).rejects.toThrow("Check the submitted values");
   });
   it.each([
     "http://100.64.1.1",
@@ -321,6 +354,37 @@ describe("daemon HTTP contract", () => {
     ]);
     expect(transport.mock.calls.every(([, init]) => init?.method === "POST")).toBe(true);
   });
+  it.each(["mcp.pages.write", "MCP.pages.write"])(
+    "requires both bindings to always allow %s",
+    async (actionKey) => {
+      const target = {
+        serverId: "pages",
+        toolName: "write",
+        host: "example.org",
+        path: "/pages",
+        method: "POST"
+      };
+      const destination = "https://example.org/pages#POST";
+      const skillHash = "sha256:abc";
+      const request = (bindings: Record<string, string>) => ({
+        ...sampleConversation().approval,
+        actionKey,
+        parameters: { arguments: {}, target: { ...target, ...bindings } }
+      });
+      const page = request({ destination });
+      expect(canDecide(page, "allow_once")).toBe(true);
+      expect(canDecide(page, "deny")).toBe(true);
+      const { client, transport } = mock();
+      await expect(client.decide(page, "always_allow")).rejects.toThrow("unavailable");
+      expect(transport).not.toHaveBeenCalled();
+      expect(canDecide(request({ skillHash }), "always_allow")).toBe(false);
+      expect(canDecide(request({ destination, skillHash: " " }), "always_allow")).toBe(false);
+      expect(canDecide(request({ destination: "", skillHash }), "always_allow")).toBe(false);
+      const bound = request({ destination, skillHash });
+      expect(canDecide(bound, "always_allow")).toBe(true);
+      expect(canDecide({ ...bound, isGroupChat: true }, "always_allow")).toBe(false);
+    }
+  );
   it("enforces group and originator restrictions before dispatching approval decisions", async () => {
     const record = { ...sampleConversation().approval, isGroupChat: true };
     const { client, transport } = mock(
@@ -361,5 +425,206 @@ describe("device preferences", () => {
     saveConnection(storage, connection, false);
     expect(readConnection(storage)).toEqual({ url: daemonOrigin(connection.url), token: "" });
     expect(readConnection({ getItem: () => "{broken" })).toEqual(localDaemon);
+  });
+});
+
+describe("group turn streams", () => {
+  function frames(events: unknown[]) {
+    return new Response(events.map((item) => "data: " + JSON.stringify(item) + "\n\n").join(""), {
+      headers: streamHeaders
+    });
+  }
+  const members = ["copy", "design", "code", "research", "ops"];
+  const events = members.flatMap((id, i) => {
+    const turnId = "turn-" + i;
+    const prev = members[i - 1];
+    return [
+      ...(prev
+        ? [
+            {
+              type: "bot_handoff",
+              sessionId: session.id,
+              turnId: "turn-" + (i - 1),
+              fromBotId: prev,
+              toBotId: id,
+              depth: i
+            }
+          ]
+        : []),
+      {
+        ...started,
+        turnId,
+        botId: id,
+        userMessage: i
+          ? { ...localMessage(session.id, "Pass", prev), role: "handoff", turnId }
+          : { ...userMessage, turnId }
+      },
+      { ...event, turnId },
+      { ...completed, turnId, message: { ...localMessage(session.id, "Response " + i, id), turnId } }
+    ];
+  });
+  it("accepts a rerouted first speaker, keeps all four handoffs and attributes each reply once", async () => {
+    const { client } = mock(frames(events));
+    let thread = conversation({ ...session, isGroupChat: true, botIds: members });
+    const speakers: string[] = [];
+    await client.send(
+      session.id,
+      "research",
+      "@Copy Bot",
+      (e) => {
+        thread = applyEvent(thread, e);
+        if (e.type === "bot_handoff") expect(thread.messages.at(-1)?.handoff).toEqual(e);
+        if (e.type === "text_delta") speakers.push(thread.speaker ?? "");
+      },
+      undefined,
+      members
+    );
+    expect(speakers).toEqual(members);
+    expect(thread.messages.filter((m) => m.role === "user")).toHaveLength(1);
+    expect(thread.messages.filter((m) => m.role === "handoff").map((m) => m.handoff?.depth)).toEqual([
+      1, 2, 3, 4
+    ]);
+    expect(thread.messages.filter((m) => m.role === "assistant").map((m) => m.authorBotId)).toEqual(
+      members
+    );
+    expect(thread.delta).toBe("");
+    expect(thread.speaker).toBe("ops");
+  });
+  it("rejects orphaned, incomplete, misdirected and foreign handoffs", async () => {
+    const first = events.slice(0, 3);
+    const handoff = events[3];
+    const cases = [
+      [handoff],
+      events.slice(0, 4),
+      [...first, events[4]],
+      [...first, { ...handoff, depth: 2 }],
+      [...first, { ...handoff, sessionId: "foreign" }],
+      [...first, { ...handoff, toBotId: "stranger" }],
+      [...first, handoff, { ...events[4], botId: "ops" }]
+    ];
+    for (const input of cases) {
+      const { client } = mock(frames(input));
+      await expect(client.send(session.id, "copy", "Go", vi.fn(), undefined, members)).rejects.toThrow(
+        /Unexpected|interrupted/
+      );
+    }
+  });
+  it.each(["policy_blocked", "aborted", "internal_error"] as const)(
+    "keeps %s messages intact",
+    async (code) => {
+      const message = "This action was stopped.";
+      const { client } = mock(frames([started, { type: "error", code, message, turnId: started.turnId }]));
+      let thread = conversation(session);
+      await client.send(session.id, "research", "Hello", (e) => {
+        thread = applyEvent(thread, e);
+      });
+      expect(thread.error).toBe(message);
+      expect(thread.mood).toBe("error");
+    }
+  );
+  it("creates titled groups and validates membership before posting", async () => {
+    const { client, transport } = mock(
+      Response.json({ ...session, isGroupChat: true, botIds: members, title: "Launch" })
+    );
+    await expect(client.createSession(["copy", "copy"])).rejects.toThrow();
+    await expect(client.createSession([...members, "extra", "seventh"])).rejects.toThrow();
+    expect((await client.createSession(members, undefined, " Launch ")).title).toBe("Launch");
+    expect(transport).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(transport.mock.calls[0]?.[1]?.body))).toEqual({
+      botIds: members,
+      title: "Launch"
+    });
+  });
+});
+
+describe("governed APIs", () => {
+  it("prompts for a token on 401 and never retries a 429", async () => {
+    const { client, transport } = mock(
+      new Response(null, { status: 401 }),
+      new Response(null, { status: 429 })
+    );
+    await expect(client.sandboxes()).rejects.toThrow(
+      "Enter your Daemon Bearer Token in Settings to manage governed features"
+    );
+    await expect(client.testRoutine("r")).rejects.toThrow(/429.*not be retried/);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+  it("enforces metadata-only responses and rejects invalid requests locally", async () => {
+    const { client, transport } = mock(
+      Response.json({
+        secrets: [
+          {
+            id: "id",
+            name: "API",
+            allowedHosts: ["app.example.org"],
+            createdAtIso: session.createdAtIso,
+            injectionHeader: "authorization",
+            injectionPrefix: "Bearer ",
+            value: "forbidden"
+          }
+        ]
+      })
+    );
+    await expect(client.vaultSecrets()).rejects.toThrow();
+    await expect(client.rotateSecret("id", { value: "short" })).rejects.toThrow();
+    await expect(client.addTrigger("r", { kind: "schedule", intervalMinutes: 4 })).rejects.toThrow();
+    await expect(
+      client.addTrigger("r", {
+        kind: "event",
+        source: "watch",
+        watchUrl: "https://example.org",
+        intervalMinutes: 14
+      })
+    ).rejects.toThrow();
+    await expect(client.updatePolicy("z", { idleHibernateSeconds: 59 })).rejects.toThrow();
+    await expect(client.createPage({ botId: "research", title: "<script>" })).rejects.toThrow();
+    expect(transport).toHaveBeenCalledOnce();
+  });
+  it("posts a surgical update and resumes just the authorized MCP action", async () => {
+    const page = {
+      id: "p/1",
+      title: "Dashboard",
+      botId: "research",
+      summary: "",
+      version: 2,
+      createdAtIso: session.createdAtIso,
+      updatedAtIso: session.updatedAtIso,
+      lastRefreshedAtIso: session.updatedAtIso,
+      comments: [],
+      blocks: []
+    };
+    const updatedBlock = { id: "total", kind: "metric", label: "Count", value: "12" } as const;
+    const approval = sampleConversation().approval;
+    const ids = { sessionId: approval.sessionId, turnId: approval.turnId, toolCallId: approval.toolCallId };
+    const pending = {
+      kind: "invoke_mcp",
+      ...ids,
+      outcome: { status: "approval_required", approval, toolClass: "write" }
+    };
+    const done = {
+      kind: "invoke_mcp",
+      ...ids,
+      outcome: {
+        status: "completed",
+        toolClass: "write",
+        result: { ok: true },
+        traceparent: "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01"
+      }
+    };
+    const { client, transport } = mock(
+      Response.json({ ...page, blocks: [updatedBlock] }),
+      Response.json(pending, { status: 202 }),
+      Response.json({ ...approval, status: "allow_once" }),
+      Response.json(done)
+    );
+    expect(
+      (await client.commentBlock(page.id, "total", { updatedBlock, comment: "Count corrected" })).blocks
+    ).toEqual([updatedBlock]);
+    expect(await client.triggerBlock(page.id, "save")).toEqual(pending);
+    await client.decide(approval, "allow_once");
+    expect(await client.triggerBlock(page.id, "save", ids)).toEqual(done);
+    expect(transport.mock.calls[0]?.[0]).toContain("pages/p%2F1/blocks/total/comment");
+    expect(transport.mock.calls[3]?.[0]).toContain("pages/p%2F1/blocks/save/trigger");
+    expect(JSON.parse(String(transport.mock.calls[3]?.[1]?.body))).toEqual(ids);
   });
 });

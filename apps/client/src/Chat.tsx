@@ -9,7 +9,7 @@ import {
 import { BotMark } from "./Avatar.js";
 import { canDecide } from "./daemonClient.js";
 import { tokenLabel } from "./preview.js";
-import { providers, type Workspace } from "./useWorkspace.js";
+import { describe, providers, type Workspace } from "./useWorkspace.js";
 
 const labels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
 export function Approval({ record, workspace: w }: { record: PendingApprovalRecord; workspace: Workspace }) {
@@ -38,7 +38,7 @@ export function Approval({ record, workspace: w }: { record: PendingApprovalReco
             key={action}
             className={action === "allow_once" ? "primary" : "pill"}
             disabled={w.deciding || w.connecting || !canDecide(record, action)}
-            onClick={() => w.decide(record, action)}
+            onClick={() => w.decide(record, action).catch((error: unknown) => w.setError(describe(error)))}
           >
             {labels[action]}
           </button>
@@ -56,6 +56,12 @@ export function Approval({ record, workspace: w }: { record: PendingApprovalReco
 }
 
 export type Panel =
+  | "New group"
+  | "Computer"
+  | "Plugins & Security"
+  | "Skills & Routines"
+  | "Pages"
+  | "Proactivity"
   | "Settings"
   | "Memory"
   | "Approvals"
@@ -109,7 +115,19 @@ function Bubble({
         </time>
       )}
       <div className={"bubble " + (user ? "mine" : "theirs")}>
-        {w.session?.isGroupChat && author && <small>{author.name}</small>}
+        {w.session?.isGroupChat && author && (
+          <small className="speaker">
+            <BotMark
+              appearance={author.appearance}
+              variant={w.variants.get(author.id)}
+              botId={author.id}
+              mood={
+                message.id === w.current?.messages.at(-1)?.id && w.selected === author.id ? w.mood : "idle"
+              }
+            />
+            {author.name}
+          </small>
+        )}
         {message.role === "system" && <small>System</small>}
         {user ? message.content : <MentionText text={message.content} />}
         {user && (
@@ -156,13 +174,14 @@ function Computer({ workspace: w, domain }: { workspace: Workspace; domain: stri
 interface Props {
   workspace: Workspace;
   mobile: boolean;
+  visible?: boolean;
   studio: boolean;
   open: (panel: Panel) => void;
   back: () => void;
   domain: string;
 }
 
-export function Chat({ workspace: w, mobile, studio, open, back, domain }: Props) {
+export function Chat({ workspace: w, mobile, studio, open, back, domain, visible = true }: Props) {
   const { bot, current, session, busy } = w;
   const [drafts, setDrafts] = useState(new Map<string, string>());
   const [reactions, react] = useState(new Map<string, boolean>());
@@ -171,7 +190,11 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain }: Props
   const follow = useRef(true);
   const key = session?.id ?? bot.id;
   const draft = drafts.get(key) ?? "";
-  const disabled = w.api && !w.provider?.available;
+  const group = session?.isGroupChat;
+  const title = group ? session.title : bot.name;
+  const members = w.bots.filter((b) => session?.botIds.includes(b.id));
+  const disabled = w.api && !w.provider?.available && !group;
+  let depth = 0;
   const messages = current?.messages ?? [];
   const sample = !w.api && w.pending.some((a) => a.id === "sample");
   const limit = bot.compaction.autoCompactAtTokens;
@@ -184,18 +207,18 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain }: Props
   }
   useLayoutEffect(() => {
     follow.current = true;
-  }, [key]);
+  }, [key, visible]);
   useLayoutEffect(() => {
     const list = stream.current;
     if (list && follow.current) list.scrollTop = list.scrollHeight;
-  }, [key, current, w.pending.length, studio]);
+  }, [key, current, w.pending.length, studio, visible]);
   useLayoutEffect(() => {
     const el = input.current;
     if (el) {
       el.style.height = "auto";
       el.style.height = el.scrollHeight + "px";
     }
-  }, [draft]);
+  }, [draft, visible]);
   function send() {
     if (busy || disabled || !draft.trim()) return;
     follow.current = true;
@@ -212,6 +235,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain }: Props
         })
     );
   }
+  if (!visible) return null;
   return (
     <main className="chat">
       <header>
@@ -222,7 +246,10 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain }: Props
         )}
         <button className="identity" title="Open 3D Studio" onClick={() => open("3D Studio")}>
           {mark}
-          <b>{session?.isGroupChat ? session.title : bot.name}</b>
+          <b>
+            {title}
+            {mobile && !w.api && <small>Preview</small>}
+          </b>
         </button>
         <div className="utilities">
           <button
@@ -282,12 +309,28 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain }: Props
         {!messages.length && (
           <div className="empty">
             {mark}
-            <h2>{bot.name}</h2>
-            <p>{bot.roleTitle}</p>
+            <h2>{title}</h2>
+            <p>{group ? members.map((b) => b.name).join(" · ") : bot.roleTitle}</p>
           </div>
         )}
         <div className="transcript" role="log" aria-live="polite">
           {messages.map((message, i) => {
+            if (message.role === "user") depth = 0;
+            if (message.role === "handoff") {
+              depth++;
+              const to =
+                message.handoff?.toBotId ??
+                messages[i + 1]?.authorBotId ??
+                members.find((b) => message.content.startsWith("@" + b.name + ","))?.id;
+              const from = message.handoff?.fromBotId ?? message.authorBotId ?? messages[i - 1]?.authorBotId;
+              const name = (id: string) => members.find((b) => b.id === id)?.name ?? id;
+              return (
+                <small className="handoff" key={message.id}>
+                  {from && to ? name(from) + " → " + name(to) : message.content} · Handoff{" "}
+                  {message.handoff?.depth ?? depth}
+                </small>
+              );
+            }
             const reacted = reactions.get(message.id) ?? (sample && i === 0);
             return (
               <Bubble
@@ -306,6 +349,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain }: Props
             <div className="bubble theirs typing">
               {mark}
               <span>
+                {group && <small>{bot.name}</small>}
                 <MentionText text={current.delta} />
               </span>
             </div>
@@ -329,6 +373,27 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain }: Props
           )}
         </div>
       </section>
+      {group && (
+        <div className="mentions" aria-label="Mention a bot">
+          {members.map((b) => (
+            <button
+              key={b.id}
+              disabled={busy}
+              onClick={() => {
+                const el = input.current;
+                if (!el) return;
+                const before = draft.slice(0, el.selectionStart);
+                const prefix = before + (before && !/\s$/.test(before) ? " " : "") + "@" + b.name + " ";
+                setDraft((prefix + draft.slice(el.selectionEnd)).slice(0, MAX_MESSAGE_CHARS));
+                el.focus();
+                requestAnimationFrame(() => el.setSelectionRange(prefix.length, prefix.length));
+              }}
+            >
+              @{b.name}
+            </button>
+          ))}
+        </div>
+      )}
       <form
         className="composer"
         onSubmit={(e) => {
@@ -346,8 +411,8 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain }: Props
           maxLength={MAX_MESSAGE_CHARS}
           readOnly={busy}
           disabled={!!disabled}
-          placeholder={(mobile ? "Ask " : "Message ") + bot.name}
-          aria-label={"Message " + bot.name}
+          placeholder={(mobile ? "Ask " : "Message ") + title}
+          aria-label={"Message " + title}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (

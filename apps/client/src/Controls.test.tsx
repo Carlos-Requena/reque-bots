@@ -1,0 +1,167 @@
+import { Children, isValidElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import {
+  InferenceHookWithSecretSchema,
+  RoutineTriggerWithSecretSchema,
+  type PageBlock
+} from "@requena-bots/shared";
+import { SecretBanner, TokenNotice } from "./Controls.js";
+import { PasswordField, takePassword } from "./Plugins.js";
+import { BlockView, buildBlock, commentRequest, correlation } from "./Pages.js";
+import { tokenPrompt } from "./daemonClient.js";
+import { previewControls } from "./previewControls.js";
+
+function buttonAction(node: ReactNode): (() => void) | undefined {
+  for (const item of Children.toArray(node)) {
+    if (!isValidElement<{ children?: ReactNode; onClick?: () => void }>(item)) continue;
+    if (item.type === "button") return item.props.onClick;
+    const action = buttonAction(item.props.children);
+    if (action) return action;
+  }
+}
+
+describe("governed controls", () => {
+  it("offers a one-click Settings prompt without a loading spinner", () => {
+    const settings = vi.fn();
+    const notice = TokenNotice({ settings });
+    expect(renderToStaticMarkup(notice)).toContain(tokenPrompt);
+    buttonAction(notice)?.();
+    expect(settings).toHaveBeenCalledOnce();
+  });
+  it("clears the uncontrolled password synchronously on add and rotate, even on invalid input", async () => {
+    const markup = renderToStaticMarkup(<PasswordField />);
+    expect(markup).toContain('type="password"');
+    expect(markup).not.toMatch(/ (name|value)=/);
+    const api = previewControls();
+    const field = { value: "test-value-1234" };
+    const creation = api.createSecret({
+      value: takePassword(field),
+      name: "Preview card",
+      allowedHosts: ["app.example.org"]
+    });
+    expect(field.value).toBe("");
+    const card = await creation;
+    field.value = "new-test-value";
+    const rotation = api.rotateSecret(card.id, { value: takePassword(field) });
+    expect(field.value).toBe("");
+    await rotation;
+    expect(JSON.stringify(await api.vaultSecrets())).not.toContain("test-value");
+    field.value = "bad";
+    await expect(
+      api.createSecret({ name: "Rejected", value: takePassword(field), allowedHosts: [] })
+    ).rejects.toThrow();
+    expect(field.value).toBe("");
+  });
+  it("removes one-time hook and webhook values on dismiss and keeps them out of list records", async () => {
+    const api = previewControls();
+    const { signingSecret } = InferenceHookWithSecretSchema.parse(await api.rotateHook("review"));
+    const { webhookSecret } = RoutineTriggerWithSecretSchema.parse(
+      await api.addTrigger("research", { kind: "webhook" })
+    );
+    if (!webhookSecret) throw new Error("Missing test webhook secret");
+    const records = JSON.stringify([await api.hooks(), await api.routines()]);
+    for (const secret of [signingSecret, webhookSecret]) {
+      let state = secret;
+      const view = SecretBanner({
+        value: state,
+        change: (value) => {
+          state = value;
+        }
+      });
+      expect(renderToStaticMarkup(view)).toContain(secret);
+      buttonAction(view)?.();
+      expect(state).toBe("");
+      expect(records).not.toContain(secret);
+    }
+  });
+});
+
+describe("native dashboard", () => {
+  it("escapes untrusted text in every block without fetching remote assets", () => {
+    const payload = '<img src="https://invalid.example" onerror="bad()"><script>bad()</script>';
+    const blocks: PageBlock[] = [
+      { kind: "metric", id: "a", label: "Views", value: payload },
+      {
+        kind: "markdown",
+        id: "b",
+        markdown: "Summary\n- " + payload + "\n![image](https://invalid.example)"
+      },
+      { kind: "table", id: "c", columns: ["Title"], rows: [[payload]] },
+      {
+        kind: "action_button",
+        id: "d",
+        label: payload,
+        action: { kind: "run_routine", routineId: "research" }
+      }
+    ];
+    const html = renderToStaticMarkup(
+      <>
+        {blocks.map((block) => (
+          <BlockView key={block.id} block={block} trigger={vi.fn()} />
+        ))}
+      </>
+    );
+    expect(html).toContain("<li>");
+    expect(html).toContain("<table>");
+    expect(html.match(/&lt;script&gt;/g)).toHaveLength(4);
+    expect(html).not.toMatch(/<(img|script|iframe|a)\b/);
+  });
+  it("surgically replaces the commented metric and leaves all other blocks intact", async () => {
+    const api = previewControls();
+    const page = await api.page("research");
+    const form = new FormData();
+    for (const [key, val] of Object.entries({
+      comment: "Correct count",
+      edit: "on",
+      replieskind: "metric",
+      replieslabel: "Replies",
+      repliesvalue: "56",
+      repliestone: "positive"
+    }))
+      form.set(key, val);
+    const input = commentRequest(form, "replies", { routines: [], tools: [] });
+    const result = await api.commentBlock(page.id, "replies", input);
+    expect(result.version).toBe(page.version + 1);
+    expect(result.comments.at(-1)).toMatchObject({ comment: "Correct count", replacedBlock: true });
+    expect(result.blocks[0]).toMatchObject({ id: "replies", value: "56" });
+    expect(result.blocks.slice(1)).toEqual(page.blocks.slice(1));
+    form.delete("edit");
+    expect(commentRequest(form, "replies", { routines: [], tools: [] }).updatedBlock).toBeUndefined();
+  });
+  it("validates table dimensions and rejects markup during block creation", () => {
+    const data = new FormData();
+    data.set("xkind", "table");
+    data.set("xcolumns", "A | B");
+    data.set("xrows", "1");
+    const targets = { routines: [], tools: [] };
+    expect(() => buildBlock(data, "x", targets)).toThrow(/cell per column/);
+    data.set("xrows", "1 | 2");
+    expect(buildBlock(data, "x", targets)).toMatchObject({ rows: [["1", "2"]] });
+    data.set("xkind", "markdown");
+    data.set("xbody", "<iframe>");
+    expect(() => buildBlock(data, "x", targets)).toThrow();
+  });
+  it("dispatches a native action only on click and preserves MCP correlation IDs", async () => {
+    const api = previewControls();
+    const page = await api.page("research");
+    const block = page.blocks.find((b) => b.kind === "action_button");
+    if (!block) throw new Error("Missing button");
+    const trigger = vi.fn(() => api.triggerBlock(page.id, block.id));
+    const view = BlockView({ block, trigger });
+    expect(trigger).not.toHaveBeenCalled();
+    buttonAction(view)?.();
+    expect(trigger).toHaveBeenCalledOnce();
+    await expect(trigger.mock.results[0]?.value).resolves.toMatchObject({
+      kind: "run_routine",
+      run: { origin: "page" }
+    });
+    const result = await api.triggerBlock(page.id, "news");
+    if (result.kind !== "invoke_mcp") throw new Error("Missing MCP response");
+    expect(correlation(result)).toEqual({
+      sessionId: result.sessionId,
+      turnId: result.turnId,
+      toolCallId: result.toolCallId
+    });
+  });
+});

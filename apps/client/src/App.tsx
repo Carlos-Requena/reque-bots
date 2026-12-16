@@ -3,6 +3,13 @@ import {
   BookOpen,
   Box,
   ChevronRight,
+  ChevronLeft,
+  PanelsTopLeft,
+  Plug,
+  LibraryBig,
+  Radar,
+  Square,
+  LayoutGrid,
   ClipboardList,
   Gauge,
   Monitor,
@@ -17,12 +24,27 @@ import {
 import { BotMark } from "./Avatar.js";
 import { Approval, Chat, type Panel } from "./Chat.js";
 import { Audit, Context, Memory, Online, Settings } from "./Inspectors.js";
+import { Faces, NewGroup } from "./Groups.js";
+import { Computer, Proactivity } from "./Computer.js";
+import { Plugins } from "./Plugins.js";
+import { Library } from "./Library.js";
+import { Pages } from "./Pages.js";
+import { TokenNotice } from "./Controls.js";
 import { Studio } from "./Studio.js";
 import { readConnection, readTheme, resolveTheme, saveConnection, type Theme } from "./preferences.js";
 import { useWorkspace, type Workspace } from "./useWorkspace.js";
-import type { Connection } from "./daemonClient.js";
+import { tokenPrompt, type Connection } from "./daemonClient.js";
+
+const management = [
+  ["Computer", Monitor, Computer],
+  ["Plugins & Security", Plug, Plugins],
+  ["Skills & Routines", LibraryBig, Library],
+  ["Pages", PanelsTopLeft, Pages],
+  ["Proactivity", Radar, Proactivity]
+] as const;
 
 const tools = [
+  ...management,
   ["3D Studio", Box],
   ["Context window", Gauge],
   ["Memory", BookOpen],
@@ -47,7 +69,19 @@ function subscribeVisibility(callback: () => void) {
   return () => document.removeEventListener("visibilitychange", callback);
 }
 
-function Drawer({ label, close, children }: { label: string; close: () => void; children: ReactNode }) {
+function Drawer({
+  label,
+  close,
+  children,
+  back,
+  stop
+}: {
+  label: string;
+  close: () => void;
+  children: ReactNode;
+  back: (() => void) | null;
+  stop: Workspace["stop"];
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -65,7 +99,18 @@ function Drawer({ label, close, children }: { label: string; close: () => void; 
     >
       <div className="sheet">
         <div className="row sheet-head">
+          {back && (
+            <button className="icon" title="Back to tools" onClick={back}>
+              <ChevronLeft />
+            </button>
+          )}
           <h2>{label}</h2>
+          {stop && (
+            <button type="button" className="stop" onClick={stop}>
+              <Square />
+              Stop
+            </button>
+          )}
           <button className="icon" title="Close" onClick={close}>
             <X />
           </button>
@@ -104,14 +149,15 @@ function Sidebar({
     resize(Math.min(460, Math.max(252, n)));
   }
   function entry(b: Workspace["bot"], tile: boolean) {
+    const active = b.id === w.selected && !w.session?.isGroupChat;
     return (
       <button
         key={b.id}
         className={tile ? "tile" : "contact"}
-        aria-pressed={!mobile && b.id === w.selected}
-        disabled={w.busy && b.id !== w.selected}
+        aria-pressed={!mobile && active}
+        disabled={w.busy && !active}
         onClick={async () => {
-          if (b.id === w.selected) {
+          if (active) {
             enter();
             return;
           }
@@ -175,7 +221,67 @@ function Sidebar({
         {!query && <div className="pins">{items.slice(0, pinned).map((b) => entry(b, true))}</div>}
         {items.slice(query ? 0 : pinned).map((b) => entry(b, false))}
         {!items.length && <small>No bots found.</small>}
+        <div className="row roster-title">
+          <h3>Group chats</h3>
+          <button disabled={w.busy} onClick={() => open("New group")}>
+            <Plus />
+            New group
+          </button>
+        </div>
+        {w.sessions
+          .filter((s) => s.isGroupChat && s.title.toLowerCase().includes(query.toLowerCase()))
+          .map((s) => {
+            const active = w.session?.id === s.id;
+            return (
+              <button
+                key={s.id}
+                className="contact"
+                aria-pressed={active && !mobile}
+                disabled={w.busy && !active}
+                onClick={async () => {
+                  if (active || (await w.select(s.botIds[0] ?? w.selected, s))) enter();
+                }}
+              >
+                <Faces workspace={w} ids={s.botIds} />
+                <span>
+                  <b>{s.title}</b>
+                  <small>
+                    {(active ? w.current?.messages.at(-1)?.content : w.snippets.get(s.id)) ??
+                      s.botIds.map((id) => w.bots.find((b) => b.id === id)?.name ?? id).join(", ")}
+                  </small>
+                </span>
+              </button>
+            );
+          })}
+        {!query && (
+          <div className="workspace-nav">
+            <div className="row roster-title">
+              <h3>Workspace</h3>
+              <button onClick={() => open("Tools")}>
+                <LayoutGrid />
+                All tools
+              </button>
+            </div>
+            {management.map(([name, Icon]) => (
+              <button key={name} onClick={() => open(name)}>
+                <Icon />
+                {name}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+      {mobile && w.stop && (
+        <div className="row">
+          <button className="pill" onClick={enter}>
+            Return to chat
+          </button>
+          <button className="stop" onClick={w.stop}>
+            <Square />
+            Stop
+          </button>
+        </div>
+      )}
       <footer>
         <button className="account" onClick={() => open("Settings")}>
           <span>O</span>Owner
@@ -213,11 +319,32 @@ function Sidebar({
   );
 }
 
+function forBot(w: Workspace, id: string | undefined): Workspace {
+  if (!id || id === w.selected) return w;
+  const bot = w.bots.find((b) => b.id === id);
+  if (!bot) return w;
+  return {
+    ...w,
+    bot,
+    selected: id,
+    context: (action) => w.context(action, bot),
+    provider: w.providers.find((p) => p.provider === bot.provider),
+    mood: w.pending.some((a) => a.botId === id) ? "waiting_approval" : "idle"
+  };
+}
+
+function Companion({ workspace, paused }: { workspace: Workspace; paused: boolean }) {
+  const [id] = useState(workspace.selected);
+  const w = forBot(workspace, id);
+  return <Studio key={w.bot.provider} workspace={w} creating={false} paused={paused} />;
+}
+
 export function App() {
   const [theme, setTheme] = useState(() => readTheme(localStorage));
   const [connection, setConnection] = useState(() => readConnection(localStorage));
   const [remember, rememberToken] = useState(!!connection.token);
-  const [panel, setPanel] = useState<Panel | null>(null);
+  const [drawer, setDrawer] = useState<{ panel: Panel; botId: string } | null>(null);
+  const panel = drawer?.panel ?? null;
   const [studio, showStudio] = useState(true);
   const [chat, enter] = useState(false);
   const [generation, advance] = useState(0);
@@ -225,13 +352,14 @@ export function App() {
   const narrow = !useScreen("(min-width: 1180px)");
   const dark = useScreen("(prefers-color-scheme: dark)");
   const hidden = useSyncExternalStore(subscribeVisibility, () => document.hidden);
-  const w = useWorkspace(connection, panel === "Approvals");
+  const live = useWorkspace(connection, panel === "Approvals");
+  const w = forBot(live, drawer?.botId);
   const activeTheme = resolveTheme(theme, dark);
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = activeTheme;
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", activeTheme === "Dark" ? "#1c1c1e" : "#ffffff");
+      ?.setAttribute("content", activeTheme === "Dark" ? "#242424" : "#ffffff");
   }, [activeTheme]);
   function changeTheme(value: Theme) {
     localStorage.setItem("requena.theme", value);
@@ -244,30 +372,38 @@ export function App() {
     setConnection(value);
   }
   function close() {
-    setPanel(null);
+    setDrawer(null);
     w.setError("");
   }
   function open(next: Panel) {
     w.setError("");
     if (next === "3D Studio" && !narrow) {
       showStudio(panel !== null || !studio);
-      setPanel(null);
-    } else setPanel(next);
+      setDrawer(null);
+    } else setDrawer({ panel: next, botId: w.selected });
   }
-  const problem = w.error && (
-    <div className="banner" role="alert">
-      {w.error}
-      <button className="icon" title="Dismiss" onClick={() => w.setError("")}>
-        <X />
-      </button>
-    </div>
-  );
-  const key = generation + ":" + w.bot.id + ":" + w.bot.provider + ":" + (w.api ? "live" : "preview");
+  const Managed = management.find(([name]) => name === panel)?.[2];
+  const settings = () => open("Settings");
+  const problem =
+    w.error === tokenPrompt ? (
+      <TokenNotice settings={settings} />
+    ) : (
+      w.error && (
+        <div className="banner" role="alert">
+          {w.error}
+          <button className="icon" title="Dismiss" onClick={() => w.setError("")}>
+            <X />
+          </button>
+        </div>
+      )
+    );
+  const key = generation + ":" + (live.api ? "live" : "preview");
+  const companionId = live.session?.isGroupChat ? "group:" + live.session.id : "bot:" + live.selected;
   return (
     <>
       {(!mobile || !chat) && (
         <Sidebar
-          workspace={w}
+          workspace={live}
           mobile={mobile}
           enter={() => enter(true)}
           open={open}
@@ -275,22 +411,24 @@ export function App() {
           changeTheme={changeTheme}
         />
       )}
-      {(!mobile || chat) &&
-        (w.connecting ? (
+      {w.connecting ? (
+        (!mobile || chat) && (
           <main className="empty" role="status">
             Connecting…
           </main>
-        ) : (
-          <Chat
-            key={generation}
-            workspace={w}
-            mobile={mobile}
-            studio={studio && !narrow}
-            open={open}
-            back={() => enter(false)}
-            domain={new URL(connection.url).host}
-          />
-        ))}
+        )
+      ) : (
+        <Chat
+          key={generation}
+          visible={!mobile || chat}
+          workspace={live}
+          mobile={mobile}
+          studio={studio && !narrow}
+          open={open}
+          back={() => enter(false)}
+          domain={new URL(connection.url).host}
+        />
+      )}
       {studio && !narrow && panel !== "3D Studio" && (
         <aside className="companion">
           <div className="row">
@@ -299,12 +437,52 @@ export function App() {
               <X />
             </button>
           </div>
-          <Studio key={key} workspace={w} creating={false} paused={hidden || panel !== null} />
+          <Companion key={key + ":" + companionId} workspace={live} paused={hidden || panel !== null} />
         </aside>
       )}
       {!panel && problem}
       {panel && (
-        <Drawer label={panel} close={close} key={panel}>
+        <Drawer
+          label={panel}
+          close={close}
+          key={panel}
+          back={Managed ? () => open("Tools") : null}
+          stop={w.stop}
+        >
+          {panel === "New group" && (
+            <NewGroup
+              workspace={w}
+              done={() => {
+                close();
+                enter(true);
+              }}
+            />
+          )}
+          {Managed && (
+            <>
+              <div className="tool-owner">
+                <BotMark
+                  appearance={w.bot.appearance}
+                  variant={w.variants.get(w.bot.id)}
+                  botId={w.bot.id}
+                  mood={w.mood}
+                />
+                <b>{w.bot.name}</b>
+                {!w.api && (
+                  <button className="badge" onClick={settings}>
+                    Preview · Local only
+                  </button>
+                )}
+              </div>
+              {w.connecting ? (
+                <small role="status">Connecting…</small>
+              ) : !w.api && w.connectionError.toLowerCase().includes("token") ? (
+                <TokenNotice settings={settings} />
+              ) : (
+                <Managed key={key} w={w} settings={settings} />
+              )}
+            </>
+          )}
           {problem}
           {panel === "Tools" && (
             <nav>

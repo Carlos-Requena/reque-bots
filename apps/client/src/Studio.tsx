@@ -206,16 +206,9 @@ export function Studio({
                   onChange={(e) => setThreshold(e.target.value)}
                 />
               </label>
-              <label className="switch">
-                Proactive checks · Read-only
-                <input
-                  type="checkbox"
-                  checked={bot.proactivity.enabled}
-                  onChange={(e) =>
-                    edit({ ...bot, proactivity: { ...bot.proactivity, enabled: e.target.checked } })
-                  }
-                />
-              </label>
+              <small>
+                Proactivity · {w.bot.proactivity.enabled && !creating ? "Read-only" : "Off"} · Manage in Tools
+              </small>
               <label>
                 Preview mood
                 <select

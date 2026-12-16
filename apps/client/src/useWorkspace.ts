@@ -5,6 +5,7 @@ import {
   type BotVisualMood,
   type PendingApprovalRecord,
   type ProviderHealthStatus,
+  type ProactivityState,
   type SessionRecord,
   type SubscriptionProvider
 } from "@requena-bots/shared";
@@ -12,12 +13,15 @@ import { canDecide, daemonClient, type Connection, type Daemon } from "./daemonC
 import {
   applyEvent,
   conversation,
+  groupRequest,
+  previewGroup,
   localMessage,
   localSession,
   sampleConversation,
   type Conversation
 } from "./conversation.js";
 import { readAvatar, saveAvatar, type AvatarStyle } from "./preferences.js";
+import { previewControls } from "./previewControls.js";
 import { fleet, research, updateTokens } from "./preview.js";
 
 export const providers = { codex: "Codex", claude: "Claude", antigravity: "Antigravity" };
@@ -30,8 +34,15 @@ export function describe(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong. Please retry.";
 }
 
-function latest(sessions: SessionRecord[], botId: string) {
-  return sessions.find((item) => !item.isGroupChat && item.botIds.includes(botId));
+export function latest(sessions: SessionRecord[], botId: string) {
+  return sessions.find(
+    ({ isGroupChat, botIds, title }) =>
+      !isGroupChat &&
+      botIds.includes(botId) &&
+      title !== "Proactive checks" &&
+      !title.startsWith("Routine: ") &&
+      !title.startsWith("Page: ")
+  );
 }
 
 interface WorkspaceData {
@@ -43,6 +54,8 @@ interface WorkspaceData {
   approvals: PendingApprovalRecord[];
   selected: string;
   current: Conversation | null;
+  sampleGroup?: Conversation;
+  activity: Map<string, ProactivityState>;
 }
 
 function avatarPreferences(profiles: BotProfile[], local: boolean) {
@@ -57,10 +70,13 @@ function avatarPreferences(profiles: BotProfile[], local: boolean) {
 
 function preview(): WorkspaceData {
   const { thread, approval } = sampleConversation();
+  const sampleGroup = previewGroup();
   return {
     api: null,
     ...avatarPreferences(fleet, true),
-    sessions: [thread.session],
+    sessions: [thread.session, sampleGroup.session],
+    sampleGroup,
+    activity: new Map(),
     providers: [],
     approvals: [approval],
     selected: research.id,
@@ -77,6 +93,7 @@ async function live(api: Daemon, previous: string): Promise<WorkspaceData> {
   const detail = session && (await api.session(session.id));
   return {
     api,
+    activity: new Map(),
     providers,
     ...avatarPreferences(bots, false),
     sessions,
@@ -91,6 +108,7 @@ function replaceSession(sessions: SessionRecord[], session: SessionRecord) {
 }
 
 export function useWorkspace(connection: Connection, inspectingApprovals: boolean) {
+  const [demo] = useState(previewControls);
   const [data, setData] = useState(preview);
   const [connecting, setConnecting] = useState(true);
   const [connectionError, setConnectionError] = useState("");
@@ -230,22 +248,38 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
         return;
       }
       const detail = api && (await api.session(target.id));
-      show(
-        detail ? conversation(detail.session, detail.messages) : (cache.current.get(target.id) ?? null),
-        id
-      );
+      const next = detail
+        ? conversation(detail.session, detail.messages)
+        : (cache.current.get(target.id) ??
+          (data.sampleGroup?.session.id === target.id ? data.sampleGroup : null));
+      show(next, next?.session.isGroupChat ? (next.speaker ?? id) : id);
     });
   }
-  async function create(signal?: AbortSignal) {
-    const next = api ? await api.createSession([selected], signal) : localSession(selected, bot.name);
+  function createGroup(ids: string[], title: string) {
+    return run(async () => {
+      const request = groupRequest(ids, title);
+      const first = request.botIds[0];
+      if (!first) return;
+      const next = api
+        ? await api.createSession(request.botIds, undefined, request.title)
+        : {
+            ...localSession(first, request.title ?? "Group chat"),
+            botIds: request.botIds,
+            isGroupChat: true
+          };
+      show(conversation(next), first);
+    });
+  }
+  async function create(signal?: AbortSignal, target = bot) {
+    const next = api ? await api.createSession([target.id], signal) : localSession(target.id, target.name);
     const thread = conversation(next);
-    show(thread);
+    show(thread, target.id);
     return thread;
   }
-  function context(action: "compact" | "reset" | "new") {
+  function context(action: "compact" | "reset" | "new", target = bot) {
     return run(async () => {
       if (action === "new") {
-        await create();
+        await create(undefined, target);
         return;
       }
       if (!current) return;
@@ -280,26 +314,36 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
         const thread = current ?? (await create());
         const sessionId = thread.session.id;
         const ask = localMessage(sessionId, text);
+        const speaker =
+          bots
+            .filter((b) => thread.session.botIds.includes(b.id))
+            .map((b) => ({ bot: b, index: text.toLowerCase().indexOf("@" + b.name.toLowerCase()) }))
+            .filter((b) => b.index >= 0)
+            .sort((a, b) => a.index - b.index)[0]?.bot ?? bot;
         const reply = localMessage(
           sessionId,
           "I can help with " +
-            bot.roleTitle.toLowerCase() +
+            speaker.roleTitle.toLowerCase() +
             ". Connect a daemon in Settings for a live response.",
-          bot.id
+          speaker.id
         );
         accepted();
-        show({
-          ...thread,
-          messages: [...thread.messages, ask, reply],
-          mood: "happy",
-          session: {
-            ...thread.session,
-            activeTokens: updateTokens(
-              thread.session.activeTokens,
-              ask.estimatedTokens + reply.estimatedTokens
-            )
-          }
-        });
+        show(
+          {
+            ...thread,
+            messages: [...thread.messages, ask, reply],
+            speaker: speaker.id,
+            mood: "happy",
+            session: {
+              ...thread.session,
+              activeTokens: updateTokens(
+                thread.session.activeTokens,
+                ask.estimatedTokens + reply.estimatedTokens
+              )
+            }
+          },
+          speaker.id
+        );
         setSnippets((old) => new Map(old).set(sessionId, reply.content));
         return;
       }
@@ -315,7 +359,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
           selected,
           text,
           (event) => {
-            if (event.type === "turn_started") {
+            if (event.type === "turn_started" && !started) {
               started = true;
               accepted();
             }
@@ -329,6 +373,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
               return {
                 ...d,
                 current,
+                selected: current.speaker ?? d.selected,
                 approvals:
                   event.type === "approval_required"
                     ? [event.approval, ...d.approvals.filter((a) => a.id !== event.approval.id)]
@@ -338,7 +383,8 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
               };
             });
           },
-          controller.signal
+          controller.signal,
+          session?.botIds ?? [selected]
         );
         if (compacted) {
           const detail = await api.session(sessionId, controller.signal);
@@ -370,7 +416,9 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
                   status: "",
                   delta: "",
                   error: stopped ? "" : describe(failure),
-                  notice: stopped ? "Stream stopped" : d.current.notice
+                  notice: stopped
+                    ? "Stopped listening — the daemon may still finish this reply and any handoffs."
+                    : d.current.notice
                 }
               }
         );
@@ -381,7 +429,8 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     });
   }
   async function decide(record: PendingApprovalRecord, action: ApprovalUserAction) {
-    if (deciding || connecting || !canDecide(record, action)) return;
+    if (deciding || connecting || !canDecide(record, action))
+      throw new Error("This approval action is unavailable.");
     setDeciding(true);
     setError("");
     try {
@@ -404,8 +453,6 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
               }
             : d.current
       }));
-    } catch (failure) {
-      setError(describe(failure));
     } finally {
       setDeciding(false);
     }
@@ -421,7 +468,9 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   function saveBot(next: BotProfile, creating: boolean, variant: AvatarStyle) {
     return run(async () => {
       const saved = !api
-        ? next
+        ? creating
+          ? next
+          : { ...next, proactivity: bots.find((b) => b.id === next.id)?.proactivity ?? next.proactivity }
         : creating
           ? await api.createBot(next)
           : await api.patchBot(next.id, {
@@ -429,7 +478,6 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
               modelHint: next.modelHint ?? null,
               roleTitle: next.roleTitle,
               appearance: next.appearance,
-              proactivity: { enabled: next.proactivity.enabled },
               compaction: { autoCompactAtTokens: next.compaction.autoCompactAtTokens }
             });
       setData((d) => ({
@@ -447,6 +495,15 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       setData((d) => ({ ...d, bots: d.bots.map((b) => (b.id === saved.id ? saved : b)) }));
     });
   }
+  function recordActivity(state: ProactivityState) {
+    setData((d) => ({
+      ...d,
+      activity: new Map(d.activity).set(state.botId, state),
+      bots: d.bots.map((b) =>
+        b.id === state.botId ? { ...b, proactivity: { ...b.proactivity, enabled: state.enabled } } : b
+      )
+    }));
+  }
   function snippet(b: BotProfile) {
     const item = latest(sessions, b.id);
     if (item && item.id === session?.id)
@@ -455,6 +512,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   }
   return {
     ...data,
+    controls: api ?? demo,
     bot,
     session,
     mood,
@@ -468,12 +526,16 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     deciding,
     select,
     context,
+    createGroup,
+    ensureSession: async () => session ?? (await create()).session,
+    recordActivity,
     send,
     stop: turn ? () => turn.abort() : null,
     decide,
     saveBot,
     chooseAvatar,
     switchProvider,
+    snippets,
     snippet
   };
 }

@@ -1,7 +1,9 @@
 import {
   DEFAULT_OWNER_USER,
+  CreateSessionRequestSchema,
+  type BotHandoffEvent,
   type BotVisualMood,
-  type DaemonSseEvent,
+  type DaemonStreamEvent,
   type MessageRecord,
   type PendingApprovalRecord,
   type SessionRecord
@@ -10,7 +12,8 @@ import { initialTokens, research } from "./preview.js";
 
 export interface Conversation {
   session: SessionRecord;
-  messages: MessageRecord[];
+  messages: (MessageRecord & { handoff?: BotHandoffEvent | undefined })[];
+  speaker?: string | undefined;
   mood: BotVisualMood;
   delta: string;
   status: string;
@@ -19,17 +22,67 @@ export interface Conversation {
 }
 
 export function conversation(session: SessionRecord, messages: MessageRecord[] = []): Conversation {
-  return { session, messages, mood: "idle", delta: "", status: "", notice: "", error: "" };
+  return {
+    session,
+    messages,
+    speaker: messages.findLast((m) => m.role === "assistant")?.authorBotId,
+    mood: "idle",
+    delta: "",
+    status: "",
+    notice: "",
+    error: ""
+  };
 }
 
-export function applyEvent(current: Conversation, event: DaemonSseEvent): Conversation {
+export function applyEvent(current: Conversation, event: DaemonStreamEvent): Conversation {
   const { session, messages } = current;
   switch (event.type) {
-    case "turn_started":
+    case "bot_handoff":
       return {
-        ...conversation({ ...session, activeTokens: event.activeTokens }, [...messages, event.userMessage]),
+        ...current,
+        speaker: event.toBotId,
+        mood: "thinking",
+        messages: [
+          ...messages,
+          {
+            id: "handoff-" + event.turnId,
+            turnId: event.turnId,
+            sessionId: session.id,
+            role: "handoff",
+            authorBotId: event.fromBotId,
+            content: event.fromBotId + " → " + event.toBotId,
+            createdAtIso: session.updatedAtIso,
+            estimatedTokens: 0,
+            handoff: event
+          }
+        ]
+      };
+    case "turn_started": {
+      const handoff = current.mood === "thinking" ? messages.at(-1)?.handoff : undefined;
+      const transcript = handoff
+        ? [
+            ...messages.slice(0, -1),
+            {
+              ...event.userMessage,
+              role: "handoff" as const,
+              authorBotId: handoff.fromBotId,
+              handoff,
+              id: event.userMessage.role === "handoff" ? event.userMessage.id : "handoff-" + handoff.turnId
+            }
+          ]
+        : [...messages, event.userMessage];
+      return {
+        ...current,
+        session: { ...session, activeTokens: event.activeTokens },
+        messages: transcript,
+        status: "",
+        error: "",
+        delta: "",
+        speaker: event.botId,
+        notice: handoff ? current.notice : "",
         mood: "thinking"
       };
+    }
     case "status":
       return { ...current, mood: "working", status: event.message };
     case "text_delta":
@@ -52,7 +105,10 @@ export function applyEvent(current: Conversation, event: DaemonSseEvent): Conver
       return {
         ...current,
         session: { ...session, activeTokens: event.activeTokens, updatedAtIso: event.message.createdAtIso },
-        messages: [...messages, event.message],
+        messages: [
+          ...messages,
+          { ...event.message, authorBotId: event.message.authorBotId ?? current.speaker }
+        ],
         delta: "",
         status: "",
         mood: "happy"
@@ -63,7 +119,9 @@ export function applyEvent(current: Conversation, event: DaemonSseEvent): Conver
         mood: "error",
         status: "",
         delta: "",
-        error: event.message + " Check your provider in Settings and try again."
+        error:
+          event.message +
+          (event.code === "provider_error" ? " Check your provider in Settings and try again." : "")
       };
   }
 }
@@ -131,4 +189,31 @@ export function sampleConversation() {
     createdAtIso: session.createdAtIso
   };
   return { thread: conversation(session, messages), approval };
+}
+
+export function groupRequest(botIds: string[], title: string) {
+  return CreateSessionRequestSchema.parse({ botIds, isGroupChat: true, title: title.trim() || undefined });
+}
+
+export function previewGroup() {
+  const session = {
+    ...localSession(research.id, "Launch room"),
+    botIds: [research.id, "copy", "design"],
+    isGroupChat: true
+  };
+  const last = localMessage(session.id, "Here’s the new headline. “A full day on one charge.”", "copy");
+  return conversation(session, [
+    localMessage(session.id, "What should we lead with?"),
+    localMessage(
+      session.id,
+      "Battery life came up in 28 replies. @Copy Bot, can you take the headline?",
+      research.id
+    ),
+    {
+      ...localMessage(session.id, "@Copy Bot, Research Bot handed this conversation to you.", research.id),
+      role: "handoff",
+      turnId: last.turnId
+    },
+    last
+  ]);
 }

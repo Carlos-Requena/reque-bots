@@ -1,15 +1,39 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { Chat } from "./Chat.js";
+import { Approval, Chat } from "./Chat.js";
+import { NewGroup } from "./Groups.js";
+import { groupRequest, localSession, previewGroup, sampleConversation } from "./conversation.js";
 import { Settings } from "./Inspectors.js";
 import { Studio } from "./Studio.js";
 import { localDaemon } from "./daemonClient.js";
 import { avatarStyles } from "./preferences.js";
-import { useWorkspace } from "./useWorkspace.js";
+import { latest, useWorkspace } from "./useWorkspace.js";
 
-function Surface({ panel }: { panel: "create" | "customize" | "chat" | "settings" }) {
+function Surface({
+  panel
+}: {
+  panel: "create" | "customize" | "chat" | "settings" | "group" | "newGroup" | "approval";
+}) {
   const preview = useWorkspace(localDaemon, false);
   const workspace = { ...preview, connecting: false, busy: true, stop: vi.fn(), mood: "thinking" as const };
+  if (panel === "newGroup") return <NewGroup workspace={workspace} done={vi.fn()} />;
+  if (panel === "approval")
+    return (
+      <Approval record={{ ...sampleConversation().approval, isGroupChat: true }} workspace={workspace} />
+    );
+  if (panel === "group") {
+    const current = previewGroup();
+    return (
+      <Chat
+        workspace={{ ...workspace, current, session: current.session, pending: [], mood: "idle" }}
+        mobile
+        studio={false}
+        open={vi.fn()}
+        back={vi.fn()}
+        domain="localhost"
+      />
+    );
+  }
   if (panel === "chat")
     return (
       <Chat workspace={workspace} mobile studio={false} open={vi.fn()} back={vi.fn()} domain="localhost" />
@@ -38,6 +62,34 @@ describe("workspace controls", () => {
     }
   }
 
+  it.each(["Proactive checks", "Routine: Daily", "Page: Ops"])(
+    "skips newer %s sessions in direct chat",
+    (title) => {
+      const chat = localSession("research", "Planning");
+      const automation = localSession("research", title);
+      const sessions = [automation, previewGroup().session, localSession("copy", "Notes")];
+      expect(latest(sessions, "research")).toBeUndefined();
+      expect(latest([...sessions, chat], "research")).toBe(chat);
+    }
+  );
+  it("limits group creation to two through six unique participants", () => {
+    const ids = ["research", "copy", "code", "design", "ops", "extra", "seventh"];
+    for (let n = 2; n <= 6; n++)
+      expect(groupRequest(ids.slice(0, n), " Team ")).toMatchObject({ title: "Team", isGroupChat: true });
+    for (const invalid of [[], ["a"], ["a", "a"], ids]) expect(() => groupRequest(invalid, "")).toThrow();
+    expect(groupRequest(ids.slice(0, 2), "  ").title).toBeUndefined();
+    const form = render("newGroup");
+    expect(form.match(/type="checkbox"/g)).toHaveLength(5);
+    expect(form).toMatch(/disabled=""[^>]*>Create group/);
+  });
+  it("renders group mentions, both speaking avatars and one persisted handoff", () => {
+    const markup = render("group");
+    expect(markup).toContain("Launch room");
+    expect(markup.match(/class="speaker"/g)).toHaveLength(2);
+    expect(markup).toContain("Research Bot → Copy Bot · Handoff 1");
+    expect(markup).toContain("@Design Bot");
+    expect(render("approval")).toMatch(/disabled=""[^>]*>Always allow/);
+  });
   it.each(["create", "customize"] as const)("offers all ten avatars in %s", (panel) => {
     const markup = render(panel);
     for (const style of avatarStyles) expect(markup).toContain(`class="mark ${style}"`);

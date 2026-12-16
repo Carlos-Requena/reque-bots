@@ -1,0 +1,385 @@
+import * as S from "@requena-bots/shared";
+import type { governed } from "./governed.js";
+import { fleet } from "./preview.js";
+
+export type Controls = ReturnType<typeof governed>;
+
+function collection<T extends { id: string }>(items: T[]) {
+  const values = new Map(items.map((item) => [item.id, item]));
+  function get(id: string) {
+    const value = values.get(id);
+    if (!value) throw new Error("Preview item unavailable.");
+    return value;
+  }
+  function save(item: T) {
+    values.set(item.id, item);
+    return item;
+  }
+  return {
+    get,
+    save,
+    list: async () => Array.from(values.values()),
+    remove: async (id: string) => {
+      values.delete(id);
+    },
+    update: (id: string, patch: Partial<T>) => save({ ...get(id), ...patch })
+  };
+}
+
+export function previewControls(): Controls {
+  const now = () => new Date().toISOString();
+  const uid = () => crypto.randomUUID();
+  const dates = () => ({ createdAtIso: now(), updatedAtIso: now() });
+  const zones = S.SandboxZoneSummarySchema.array().parse(
+    S.DEFAULT_SANDBOX_ZONES.map((z, i) => ({
+      ...z,
+      status: i === 0 ? "running" : "hibernated",
+      activeLocksCleared: 0
+    }))
+  );
+  const zone = (id: string) => {
+    const found = zones.find((z) => z.zoneId === id);
+    if (!found) throw new Error("Unknown zone.");
+    return found;
+  };
+  const secrets = collection<S.VaultSecretMetadata>([
+    {
+      id: "news",
+      name: "News API",
+      allowedHosts: ["news.example.org"],
+      injectionHeader: "authorization",
+      injectionPrefix: "Bearer ",
+      createdAtIso: now(),
+      lastUsedAtIso: now()
+    }
+  ]);
+  const servers = collection<S.McpServerRecord>([
+    S.McpServerRecordSchema.parse({
+      ...dates(),
+      id: "briefs",
+      name: "Press room",
+      transport: "streamable_http",
+      endpointUrl: "https://news.example.org/mcp",
+      networkPolicy: "allowlist",
+      allowedHosts: ["news.example.org"],
+      enabled: true,
+      vaultSecretId: "news",
+      tools: [
+        { name: "headlines", readOnlyHint: true },
+        { name: "save_brief", destructiveHint: false }
+      ]
+    })
+  ]);
+  const hooks = collection<S.InferenceHookRecord>([
+    {
+      ...dates(),
+      id: "review",
+      consecutiveFailures: 0,
+      lastProbeStatus: "healthy",
+      lastProbeLatencyMs: 38,
+      ...S.CreateInferenceHookRequestSchema.parse({
+        name: "Review drafts",
+        stage: "post_response",
+        shadowMode: true,
+        endpointUrl: "https://review.example.org/check"
+      })
+    }
+  ]);
+  const skills = collection<S.SkillRecord>([
+    {
+      ...dates(),
+      id: "brief",
+      scope: "team",
+      title: "Morning brief",
+      version: 3,
+      isPublished: true,
+      contentHash: "sha256:" + "c41f3d9b".repeat(8),
+      whenToApply: "Before the morning stand-up",
+      inputsAndAccess: "Approved headlines",
+      stepsAndDecisionRules: "Group similar stories. Keep the three most relevant.",
+      validation: "Check each source and publication date.",
+      deliveryFormat: "Three bullets in the team chat",
+      approvalActions: "Ask before sharing externally."
+    }
+  ]);
+  const routines = collection<S.RoutineRecord>(
+    fleet.map((b) => ({
+      ...dates(),
+      id: b.id,
+      botId: b.id,
+      name: "Daily digest",
+      skillId: "brief",
+      instructions: "Prepare today's three most important updates.",
+      enabled: true,
+      triggers: [
+        {
+          id: uid(),
+          routineId: b.id,
+          enabled: true,
+          createdAtIso: now(),
+          kind: "schedule",
+          intervalMinutes: 1440,
+          nextRunAtIso: new Date(Date.now() + 86400000).toISOString()
+        },
+        { id: uid(), routineId: b.id, enabled: true, createdAtIso: now(), kind: "webhook" }
+      ]
+    }))
+  );
+  const pages = collection<S.PageRecord>(
+    fleet.map((b) => ({
+      ...dates(),
+      id: b.id,
+      botId: b.id,
+      title: "Launch report",
+      summary: "First 24 hours",
+      version: 2,
+      lastRefreshedAtIso: now(),
+      comments: [],
+      blocks: [
+        {
+          kind: "metric",
+          id: "replies",
+          label: "Replies",
+          value: "42",
+          delta: "+18% today",
+          tone: "positive"
+        },
+        {
+          kind: "markdown",
+          id: "intro",
+          markdown: "Top questions\n- How long does the battery last?\n- When does shipping start?"
+        },
+        {
+          kind: "table",
+          id: "topics",
+          columns: ["Topic", "Mentions"],
+          rows: [
+            ["Battery", "28"],
+            ["Shipping", "14"]
+          ]
+        },
+        {
+          kind: "action_button",
+          id: "run",
+          label: "Prepare digest",
+          action: { kind: "run_routine", routineId: b.id }
+        },
+        {
+          kind: "action_button",
+          id: "news",
+          label: "Check headlines",
+          action: { kind: "invoke_mcp", serverId: "briefs", toolName: "headlines" }
+        }
+      ]
+    }))
+  );
+  const history: S.RoutineRunRecord[] = [];
+  function run(routineId: string, origin: S.RoutineRunOrigin) {
+    const result: S.RoutineRunRecord = {
+      id: uid(),
+      routineId,
+      origin,
+      status: "succeeded",
+      startedAtIso: now(),
+      finishedAtIso: now(),
+      sessionId: "preview"
+    };
+    history.unshift(result);
+    return result;
+  }
+  for (const bot of fleet) run(bot.id, "schedule");
+  const activity = new Map<string, S.ProactivityState>();
+  function record(state: S.ProactivityState) {
+    activity.set(state.botId, state);
+    return state;
+  }
+  const signingSecret = () => "whsec_" + btoa("preview_" + uid().slice(0, 24));
+  const webhookSecret = () => "whrt_" + uid().replaceAll("-", "");
+  const result: S.McpInvocationOutcome = {
+    status: "completed",
+    toolClass: "read",
+    traceparent: "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01",
+    result: { preview: "Launch coverage continues with 6 new stories." }
+  };
+  function changePage(id: string, patch: S.PatchPageRequest) {
+    return pages.save(
+      S.PageRecordSchema.parse({
+        ...pages.get(id),
+        ...S.PatchPageRequestSchema.parse(patch),
+        version: pages.get(id).version + 1,
+        updatedAtIso: now()
+      })
+    );
+  }
+  return {
+    sandboxes: async () => ({ runtime: { runtime: "orbstack", available: true, detail: "Preview" }, zones }),
+    wake: async (id) => Object.assign(zone(id), { status: "running" as const }),
+    hibernate: async (id) => Object.assign(zone(id), { status: "hibernated" as const }),
+    updatePolicy: async (id, input) =>
+      Object.assign(zone(id), S.UpdateSandboxPolicyRequestSchema.parse(input)),
+    vaultSecrets: secrets.list,
+    createSecret: async (input) => {
+      const { value: _value, ...metadata } = S.CreateVaultSecretRequestSchema.parse(input);
+      return secrets.save({ ...metadata, id: uid(), createdAtIso: now() });
+    },
+    rotateSecret: async (id, input) => {
+      S.RotateVaultSecretRequestSchema.parse(input);
+      return secrets.update(id, { rotatedAtIso: now() });
+    },
+    deleteSecret: secrets.remove,
+    mcpServers: servers.list,
+    createServer: async (input) =>
+      servers.save(
+        S.McpServerRecordSchema.parse({
+          ...dates(),
+          id: uid(),
+          ...S.CreateMcpServerRequestSchema.parse(input)
+        })
+      ),
+    patchServer: async (id, patch) =>
+      servers.save(
+        S.McpServerRecordSchema.parse({
+          ...servers.get(id),
+          ...patch,
+          vaultSecretId:
+            patch.vaultSecretId === null ? undefined : (patch.vaultSecretId ?? servers.get(id).vaultSecretId)
+        })
+      ),
+    deleteServer: servers.remove,
+    invokeTool: async () => result,
+    hooks: hooks.list,
+    createHook: async (input) => ({
+      hook: hooks.save({
+        ...dates(),
+        id: uid(),
+        consecutiveFailures: 0,
+        ...S.CreateInferenceHookRequestSchema.parse(input)
+      }),
+      signingSecret: signingSecret()
+    }),
+    rotateHook: async (id) => ({ hook: hooks.get(id), signingSecret: signingSecret() }),
+    patchHook: async (id, patch) =>
+      hooks.save(S.InferenceHookRecordSchema.parse({ ...hooks.get(id), ...patch })),
+    probeHook: async (id) => hooks.update(id, { lastProbeStatus: "healthy", lastProbeLatencyMs: 34 }),
+    deleteHook: hooks.remove,
+    skills: skills.list,
+    createSkill: async (input) =>
+      skills.save({
+        ...dates(),
+        id: uid(),
+        version: 1,
+        isPublished: false,
+        contentHash: "sha256:" + "0".repeat(64),
+        ...S.CreateSkillRequestSchema.parse(input)
+      }),
+    patchSkill: async (id, patch) =>
+      skills.save(
+        S.SkillRecordSchema.parse({
+          ...skills.get(id),
+          ...S.PatchSkillRequestSchema.parse(patch),
+          version: skills.get(id).version + 1
+        })
+      ),
+    publishSkill: async (id) => skills.update(id, { isPublished: true }),
+    unpublishSkill: async (id) => skills.update(id, { isPublished: false }),
+    syncSkill: async (id, botId) =>
+      skills.save({
+        ...skills.get(id),
+        scope: "bot",
+        id: uid(),
+        botId,
+        isPublished: false,
+        syncedFromSkillId: id
+      }),
+    deleteSkill: skills.remove,
+    routines: async (botId) => (await routines.list()).filter((r) => !botId || r.botId === botId),
+    createRoutine: async (input) =>
+      routines.save({ ...dates(), id: uid(), triggers: [], ...S.CreateRoutineRequestSchema.parse(input) }),
+    patchRoutine: async (id, patch) =>
+      routines.save(
+        S.RoutineRecordSchema.parse({
+          ...routines.get(id),
+          ...patch,
+          skillId: patch.skillId === null ? undefined : (patch.skillId ?? routines.get(id).skillId)
+        })
+      ),
+    deleteRoutine: routines.remove,
+    addTrigger: async (id, input) => {
+      const trigger = S.RoutineTriggerRecordSchema.parse({
+        ...S.CreateRoutineTriggerRequestSchema.parse(input),
+        id: uid(),
+        routineId: id,
+        createdAtIso: now(),
+        ...(input.kind === "schedule" ? { nextRunAtIso: now() } : {})
+      });
+      routines.update(id, { triggers: [...routines.get(id).triggers, trigger] });
+      return { trigger, webhookSecret: input.kind === "webhook" ? webhookSecret() : undefined };
+    },
+    rotateTrigger: async (id, tid) => {
+      const trigger = routines.get(id).triggers.find((t) => t.id === tid);
+      if (!trigger) throw new Error("Missing trigger.");
+      return { trigger, webhookSecret: webhookSecret() };
+    },
+    deleteTrigger: async (id, tid) => {
+      routines.update(id, { triggers: routines.get(id).triggers.filter((t) => t.id !== tid) });
+    },
+    runs: async (id) => history.filter((r) => r.routineId === id).slice(0, 20),
+    testRoutine: async (id) => run(id, "test"),
+    tickRoutines: async () => ({ tickedAtIso: now(), started: [], rateLimited: [] }),
+    setProactivity: async (botId, enabled) => record({ botId, enabled }),
+    rejectProactivity: async (botId) => record({ botId, enabled: false, rejectedAtIso: now() }),
+    tickProactivity: async ({ botId = "", candidateActions }) => {
+      const enabled = activity.get(botId)?.enabled;
+      return {
+        tickedAtIso: now(),
+        bots: [
+          {
+            botId,
+            status: enabled ? "evaluated" : "skipped",
+            calls: enabled
+              ? candidateActions.map(({ serverId, toolName }) => ({
+                  serverId,
+                  toolName,
+                  toolCallId: uid(),
+                  status: "completed" as const
+                }))
+              : []
+          }
+        ]
+      };
+    },
+    pages: async (botId) => (await pages.list()).filter((p) => !botId || p.botId === botId),
+    page: async (id) => pages.get(id),
+    createPage: async (input) =>
+      pages.save({
+        ...dates(),
+        id: uid(),
+        version: 1,
+        lastRefreshedAtIso: now(),
+        comments: [],
+        ...S.CreatePageRequestSchema.parse(input)
+      }),
+    patchPage: async (id, patch) => changePage(id, patch),
+    refreshPage: async (id) => pages.update(id, { lastRefreshedAtIso: now() }),
+    deletePage: pages.remove,
+    commentBlock: async (id, blockId, input) => {
+      const { updatedBlock, comment, author } = S.CommentOnPageBlockRequestSchema.parse(input);
+      const page = pages.get(id);
+      if (updatedBlock)
+        changePage(id, { blocks: page.blocks.map((b) => (b.id === blockId ? updatedBlock : b)) });
+      return pages.update(id, {
+        comments: [
+          ...page.comments,
+          { id: uid(), blockId, comment, author, replacedBlock: !!updatedBlock, createdAtIso: now() }
+        ]
+      });
+    },
+    triggerBlock: async (id, blockId) => {
+      const block = pages.get(id).blocks.find((b) => b.id === blockId);
+      if (block?.kind !== "action_button") throw new Error("Choose an action.");
+      return block.action.kind === "run_routine"
+        ? { kind: "run_routine", run: run(block.action.routineId, "page") }
+        : { kind: "invoke_mcp", sessionId: uid(), turnId: uid(), toolCallId: uid(), outcome: result };
+    }
+  };
+}

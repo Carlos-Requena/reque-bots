@@ -7,10 +7,11 @@ import {
   BotProfileSchema,
   CreateBotMemoryRequestSchema,
   CreateSessionRequestSchema,
-  DaemonSseEventSchema,
+  DaemonStreamEventSchema,
   DEFAULT_OWNER_USER,
   DecideApprovalRequestSchema,
   isApprovalActionAllowed,
+  McpApprovalParametersSchema,
   PendingApprovalRecordSchema,
   PutAccountMemoryRequestSchema,
   ReviewKnowledgeRequestSchema,
@@ -23,12 +24,16 @@ import {
   type BotMemoryCategory,
   type BotPatch,
   type BotProfile,
-  type DaemonSseEvent,
+  type DaemonStreamEvent,
   type PendingApprovalRecord,
   type ProviderHealthStatus,
   type ReviewKnowledgeRequest
 } from "@requena-bots/shared";
+import { governed } from "./governed.js";
 import { INITIAL_CLIENT_SHELL } from "./index.js";
+
+export const tokenPrompt = "Enter your Daemon Bearer Token in Settings to manage governed features";
+export const rateLimit = "429 · Automation run rate limit exceeded. This run will not be retried.";
 
 export interface Connection {
   url: string;
@@ -57,6 +62,10 @@ export function daemonOrigin(value: string) {
 }
 
 export function canDecide(record: PendingApprovalRecord, action: ApprovalUserAction) {
+  if (action === "always_allow" && /^mcp\./i.test(record.actionKey)) {
+    const parsed = McpApprovalParametersSchema.safeParse(record.parameters);
+    if (!parsed.success || !parsed.data.target.skillHash || !parsed.data.target.destination) return false;
+  }
   return (
     record.status === "pending" &&
     isApprovalActionAllowed(action, {
@@ -64,6 +73,33 @@ export function canDecide(record: PendingApprovalRecord, action: ApprovalUserAct
       isOriginatingUser: record.originatingUser === DEFAULT_OWNER_USER
     })
   );
+}
+
+export class DaemonError extends Error {
+  override name = "DaemonError";
+}
+
+async function errorMessage(response: Response, token: string) {
+  if (response.status === 401) return tokenPrompt;
+  const body: unknown = await response.json().catch(() => null);
+  if (!body || typeof body !== "object" || !("error" in body)) return;
+  const { error } = body;
+  if (
+    !error ||
+    typeof error !== "object" ||
+    !("code" in error) ||
+    typeof error.code !== "string" ||
+    !("message" in error) ||
+    typeof error.message !== "string" ||
+    !error.message.trim()
+  )
+    return;
+  const issues = "issues" in error ? error.issues : undefined;
+  const detail =
+    Array.isArray(issues) && issues.every((issue) => typeof issue === "string") ? issues.join("; ") : "";
+  const message = detail ? error.message + " " + detail : error.message;
+  const safe = token ? message.replaceAll(token, "[redacted]") : message;
+  return response.status === 429 ? "429 · " + safe + " · This run will not be retried." : safe;
 }
 
 function segment(value: string) {
@@ -124,7 +160,7 @@ function deadline(ms: number, ...sources: (AbortSignal | undefined)[]) {
 
 export async function readEvents(
   body: ReadableStream<Uint8Array>,
-  emit: (e: DaemonSseEvent) => void,
+  emit: (e: DaemonStreamEvent) => void,
   requestTimeout?: ReturnType<typeof deadline>
 ) {
   const reader = body.getReader();
@@ -137,7 +173,7 @@ export async function readEvents(
   function line(text: string) {
     if (text.startsWith("data:")) lines.push(text.slice(5).replace(/^ /, ""));
     if (text === "" && lines.length) {
-      const parsed = DaemonSseEventSchema.safeParse(JSON.parse(lines.join("\n")));
+      const parsed = DaemonStreamEventSchema.safeParse(JSON.parse(lines.join("\n")));
       if (!parsed.success) throw new Error("Invalid event from daemon.");
       lines = [];
       emit(parsed.data);
@@ -197,13 +233,17 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       if (!response.ok) {
         const message: Record<number, string> = {
           400: "Check the submitted values.",
-          401: "Check the bearer token in Settings.",
+          429: rateLimit,
+          503: "Service unavailable. For sandbox actions, start OrbStack or Docker Desktop.",
           403: "Permission denied. Check the origin and approval owner.",
           404: "Record unavailable. Refresh the connection.",
           409: "The session is busy or this record changed. Refresh and retry.",
           413: "Message too long. Send a shorter message."
         };
-        throw new Error(message[response.status] ?? "Daemon request failed (" + response.status + ").");
+        const detail = await errorMessage(response, token);
+        throw new DaemonError(
+          detail ?? message[response.status] ?? "Daemon request failed (" + response.status + ")."
+        );
       }
       return await consume(response, timeout);
     } finally {
@@ -215,6 +255,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
   }
   const sessionPath = (id: string) => "sessions/" + segment(id);
   return {
+    ...governed(json, segment),
     health: async () => parseHealth(await json("health")),
     bots: async () => BotProfileSchema.array().parse(field(await json("bots"), "bots")),
     createBot: async (bot: BotProfile) =>
@@ -222,9 +263,9 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
     patchBot: async (id: string, patch: BotPatch) =>
       BotProfileSchema.parse(await json("bots/" + segment(id), "PATCH", BotPatchSchema.parse(patch))),
     sessions: async () => SessionRecordSchema.array().parse(field(await json("sessions"), "sessions")),
-    createSession: async (botIds: string[], turn?: AbortSignal) =>
+    createSession: async (botIds: string[], turn?: AbortSignal, title?: string) =>
       SessionRecordSchema.parse(
-        await json("sessions", "POST", CreateSessionRequestSchema.parse({ botIds }), turn)
+        await json("sessions", "POST", CreateSessionRequestSchema.parse({ botIds, title }), turn)
       ),
     session: async (id: string, turn?: AbortSignal) =>
       SessionDetailSchema.parse(await json(sessionPath(id), "GET", undefined, turn)),
@@ -241,37 +282,82 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       id: string,
       botId: string,
       content: string,
-      emit: (e: DaemonSseEvent) => void,
-      turnSignal?: AbortSignal
+      emit: (e: DaemonStreamEvent) => void,
+      turnSignal?: AbortSignal,
+      members?: readonly string[]
     ) {
       return request(
         sessionPath(id) + "/messages",
         async (response, timeout) => {
           if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream"))
             throw new Error("Expected an event stream from the daemon.");
-          let finished = false;
           let turn: string | undefined;
+          let speaker: string | undefined;
+          let next: string | undefined;
+          let depth = 0;
+          let completed = false;
+          let failed = false;
+          const seen = new Set<string>();
+          const unexpected = () => {
+            throw new Error("Unexpected turn event.");
+          };
           await readEvents(
             response.body,
             (event) => {
-              if (
-                finished ||
-                ("sessionId" in event && event.sessionId !== id) ||
-                (turn !== undefined && turn !== event.turnId) ||
-                (event.type === "approval_required" &&
-                  (event.approval.sessionId !== id || event.approval.turnId !== event.turnId)) ||
-                (event.type === "turn_started" &&
-                  (event.botId !== botId || event.userMessage.sessionId !== id)) ||
-                (event.type === "turn_completed" && event.message.sessionId !== id)
-              )
-                throw new Error("Unexpected turn event.");
-              turn = event.turnId;
-              finished = event.type === "turn_completed" || event.type === "error";
+              if (failed || ("sessionId" in event && event.sessionId !== id)) unexpected();
+              if (event.type === "bot_handoff") {
+                if (
+                  !completed ||
+                  event.turnId !== turn ||
+                  event.fromBotId !== speaker ||
+                  event.toBotId === speaker ||
+                  event.depth !== depth + 1 ||
+                  (members && !members.includes(event.toBotId))
+                )
+                  unexpected();
+                depth = event.depth;
+                completed = false;
+                next = event.toBotId;
+                turn = undefined;
+              } else if (event.type === "turn_started") {
+                if (
+                  turn ||
+                  seen.has(event.turnId) ||
+                  event.userMessage.sessionId !== id ||
+                  (members && !members.includes(event.botId)) ||
+                  (next && event.botId !== next)
+                )
+                  unexpected();
+                seen.add(event.turnId);
+                speaker = event.botId;
+                turn = event.turnId;
+                next = undefined;
+              } else {
+                if (completed || (turn !== undefined && turn !== event.turnId)) unexpected();
+                if (event.type === "error") failed = true;
+                else if (!turn) throw new Error(interrupted);
+                if (
+                  event.type === "approval_required" &&
+                  (event.approval.sessionId !== id ||
+                    event.approval.turnId !== turn ||
+                    event.approval.botId !== speaker)
+                )
+                  unexpected();
+                if (event.type === "turn_completed") {
+                  if (
+                    event.message.sessionId !== id ||
+                    event.message.role !== "assistant" ||
+                    (event.message.authorBotId && event.message.authorBotId !== speaker)
+                  )
+                    unexpected();
+                  completed = true;
+                }
+              }
               emit(event);
             },
             timeout
           );
-          if (!finished) throw new Error(interrupted);
+          if (!failed && !completed) throw new Error(interrupted);
         },
         "POST",
         SendMessageRequestSchema.parse({ content, botId }),

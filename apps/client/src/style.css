@@ -27,16 +27,16 @@
 }
 :root[data-theme="Dark"] {
   color-scheme: dark;
-  --canvas: #1c1c1e;
-  --side: #141416;
-  --line: #323236;
+  --canvas: #242424;
+  --side: #1b1b1a;
+  --line: #40403e;
   --ink: #f6f6f7;
   --muted: #a2a2a9;
-  --card: #212124;
-  --bubble: #262629;
-  --selected: #2b2b2e;
+  --card: #292928;
+  --bubble: #313130;
+  --selected: #313130;
   --hover: #ffffff0b;
-  --button: #fff;
+  --button: #efeeeb;
   --on-button: #111113;
   --blue: #69aaff;
   --alert: #ff9292;
@@ -857,7 +857,7 @@ label {
 .customize .row {
   flex-wrap: wrap;
 }
-.studio .switch input {
+:is(.controls, .studio) .switch input {
   appearance: none;
   position: relative;
   width: 36px;
@@ -866,7 +866,7 @@ label {
   background: var(--selected);
   cursor: pointer;
 }
-.studio .switch input:before {
+:is(.controls, .studio) .switch input:before {
   content: "";
   position: absolute;
   left: 3px;
@@ -877,10 +877,10 @@ label {
   background: white;
   box-shadow: 0 1px 3px #0003;
 }
-.studio .switch input:checked {
+:is(.controls, .studio) .switch input:checked {
   background: #269e70;
 }
-.studio .switch input:checked:before {
+:is(.controls, .studio) .switch input:checked:before {
   left: 17px;
 }
 .studio .name,
@@ -1023,9 +1023,6 @@ label {
   }
   .meter {
     padding: 0 7px;
-  }
-  .meter svg {
-    display: none;
   }
 }
 @container (max-width: 355px) {
@@ -1185,5 +1182,419 @@ label {
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;
+  }
+}
+.roster-title {
+  margin: 18px 6px 6px;
+  min-height: 36px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.roster-title h3,
+.roster-title button {
+  color: var(--muted);
+  font-size: 13px;
+}
+.roster-title button {
+  min-height: 34px;
+  gap: 4px;
+  padding-inline: 5px;
+}
+.roster-title svg {
+  width: 15px;
+}
+.workspace-nav > button {
+  width: 100%;
+  justify-content: start;
+  gap: 13px;
+  padding: 10px 12px;
+  font-size: 14px;
+}
+.workspace-nav > button svg {
+  color: var(--muted);
+  width: 18px;
+}
+.workspace-nav > button:hover,
+.roster-title button:hover,
+.mentions button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.faces,
+.contact .faces {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding-left: 2px;
+}
+.faces .mark,
+.contact .faces .mark {
+  width: 29px;
+  height: 29px;
+  border-radius: 50%;
+  background: var(--side);
+}
+.faces .mark + .mark {
+  margin-left: -11px;
+}
+.contact .faces:has(:nth-child(4)) .mark {
+  width: 23px;
+  height: 23px;
+}
+.identity b small {
+  font-size: 11px;
+  text-align: left;
+  font-weight: 450;
+}
+
+.group-picker {
+  display: grid;
+  gap: 4px;
+}
+.group-picker label {
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  align-items: center;
+  padding: 7px 12px;
+  border-radius: 15px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.group-picker label:has(input:checked) {
+  background: var(--bubble);
+}
+.group-picker .mark {
+  width: 34px;
+  height: 34px;
+}
+.mentions {
+  display: flex;
+  padding: 4px var(--gap);
+  gap: 6px;
+  flex: none;
+  overflow: auto;
+  scrollbar-width: none;
+}
+.mentions button {
+  color: var(--blue);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  min-height: 33px;
+  border-radius: 30px;
+  padding: 4px 11px;
+  white-space: nowrap;
+}
+.mentions + .composer {
+  box-shadow: none;
+}
+.speaker,
+.handoff,
+.badge,
+.tool-owner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.speaker {
+  font-weight: 550;
+  margin-bottom: 4px;
+  color: var(--ink);
+}
+.speaker .mark,
+.tool-owner .mark {
+  width: 24px;
+  height: 24px;
+}
+.handoff {
+  align-self: center;
+  border: 1px solid var(--line);
+  padding: 5px 12px;
+  margin: 17px 0;
+  border-radius: 22px;
+  text-align: center;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.sheet-head h2 {
+  margin-right: auto;
+}
+.tool-owner {
+  margin: 0 0 15px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.tool-owner button {
+  margin-left: auto;
+  flex: none;
+}
+dialog:has(.tool-owner) {
+  width: min(510px, 100vw);
+}
+.controls {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.resource,
+.controls *,
+.resource .stack,
+.editor,
+.editor form {
+  min-width: 0;
+}
+.controls .stack,
+.resource {
+  gap: 12px;
+}
+.controls .card {
+  width: 100%;
+  padding: 17px;
+  box-shadow: 0 2px 6px #00000006;
+}
+.controls h3 {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+.controls .actions {
+  gap: 6px;
+}
+.controls :is(.primary, .pill),
+.feedback .pill {
+  font-size: 13px;
+  min-height: 35px;
+  padding: 7px 13px;
+}
+.controls button svg,
+.feedback svg {
+  width: 16px;
+  height: 16px;
+}
+.controls .switch input {
+  flex: none;
+}
+.controls textarea {
+  resize: vertical;
+  min-height: 75px;
+}
+.controls .card > p,
+.controls dd {
+  white-space: pre-wrap;
+}
+.controls .active-zone {
+  border-color: color-mix(in srgb, var(--blue) 65%, var(--line));
+}
+.controls pre,
+.secret code {
+  max-width: 100%;
+  font-size: 13px;
+  background: var(--canvas);
+  padding: 10px;
+  border-radius: 10px;
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 220px;
+  margin-top: 8px;
+}
+.secret code {
+  user-select: all;
+  -webkit-user-select: all;
+}
+.feedback {
+  scroll-margin-top: 86px;
+}
+.feedback:empty {
+  display: none;
+}
+.feedback > * + * {
+  margin-top: 8px;
+}
+.feedback .banner {
+  margin: 0;
+  text-align: center;
+  padding: 16px;
+}
+.badge {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--muted);
+  background: var(--bubble);
+  border-radius: 18px;
+  padding: 4px 9px;
+  font-size: 12px;
+  line-height: 1.35;
+  font-weight: 520;
+  overflow-wrap: anywhere;
+}
+.badge svg {
+  width: 14px;
+  height: 14px;
+}
+.badge.good {
+  color: #116e51;
+  background: #25b4851b;
+}
+[data-theme="Dark"] .badge.good {
+  color: #75dcb7;
+}
+.badge.warn {
+  color: var(--amber);
+  background: #fda1151c;
+}
+.danger {
+  color: var(--alert);
+}
+.editor.expanded {
+  flex-basis: 100%;
+}
+.editor.expanded form {
+  margin-top: 12px;
+}
+.field-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.controls dl {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+.controls dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+.controls dd {
+  margin: 3px 0 0;
+}
+.controls .metric strong {
+  display: block;
+  font-size: 36px;
+  font-weight: 550;
+  letter-spacing: -0.05em;
+  margin-block: 5px;
+}
+.controls .markdown p,
+.controls .markdown ul {
+  margin: 4px 0;
+}
+.controls .markdown ul {
+  padding-left: 20px;
+}
+.table-scroll {
+  max-width: 100%;
+  overflow: auto;
+}
+.controls table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+}
+.controls caption {
+  text-align: left;
+  font-weight: 560;
+}
+.controls th,
+.controls td {
+  padding: 9px 10px;
+  min-width: 88px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.controls th {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 540;
+}
+.block > .actions:last-child {
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.block > .actions:last-child .editor:not(.expanded) button {
+  border: none;
+  padding-inline: 0;
+}
+.block > .actions:last-child:has(.expanded) {
+  color: var(--ink);
+}
+.block > .actions:last-child:has(.expanded) > svg {
+  display: none;
+}
+.controls :is(button, input, textarea, select, summary) {
+  scroll-margin-top: 90px;
+}
+@media (min-width: 1001px) {
+  dialog:has(.tool-owner) {
+    margin: auto 14px auto auto;
+    height: calc(100dvh - 28px);
+    max-height: calc(100dvh - 28px);
+  }
+  dialog:has(.tool-owner) .sheet {
+    min-height: 100%;
+  }
+}
+@media (max-width: 760px), (max-height: 510px) and (max-width: 1000px) {
+  .workspace-nav > button,
+  .roster-title button,
+  .controls :is(.primary, .pill),
+  .sheet-head button {
+    min-height: 42px;
+  }
+  .sheet-head .icon {
+    width: 42px;
+  }
+  .sheet-head h2 {
+    font-size: 16px;
+  }
+  .controls .card {
+    padding: 14px;
+  }
+  .sheet {
+    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+  }
+  .controls .segment button,
+  .sheet .segment button {
+    padding-inline: 6px;
+    min-height: 38px;
+  }
+  .mentions button {
+    min-height: 36px;
+  }
+  .workspace-nav > button {
+    font-size: 15px;
+  }
+}
+@container (max-width: 374px) {
+  .utilities .meter span {
+    display: none;
+  }
+}
+@container (max-width: 410px) {
+  .utilities .meter {
+    min-width: 32px;
+    gap: 3px;
+    padding-inline: 5px;
+  }
+  .dock-toggle svg {
+    display: none;
+  }
+  header {
+    gap: 3px;
+    padding-inline: 7px;
+  }
+  .identity .mark {
+    width: 26px;
+    height: 26px;
+  }
+}
+@container (max-width:355px) {
+  .utilities .meter {
+    display: none;
   }
 }
