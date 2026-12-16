@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
-  DaemonSseEventSchema,
+  DaemonStreamEventSchema,
   DEFAULT_SPECIALIST_FLEET,
   SessionDetailSchema,
   SessionRecordSchema,
-  type DaemonSseEvent,
+  type DaemonStreamEvent,
   type ProviderStreamChunk,
   type ProviderTurnRequest,
   type SubscriptionProvider
@@ -114,13 +114,13 @@ async function createSession(
   return SessionRecordSchema.parse(await readJson(response)).id;
 }
 
-function parseSse(text: string): readonly DaemonSseEvent[] {
+function parseSse(text: string): readonly DaemonStreamEvent[] {
   return text
     .split("\n\n")
     .filter((block) => block.startsWith("event: "))
     .map((block) => {
       const [eventLine = "", dataLine = ""] = block.split("\n");
-      const event = DaemonSseEventSchema.parse(JSON.parse(dataLine.slice("data: ".length)));
+      const event = DaemonStreamEventSchema.parse(JSON.parse(dataLine.slice("data: ".length)));
       expect(eventLine).toBe(`event: ${event.type}`);
       return event;
     });
@@ -130,7 +130,7 @@ async function sendMessage(
   url: string,
   sessionId: string,
   content: string
-): Promise<readonly DaemonSseEvent[]> {
+): Promise<readonly DaemonStreamEvent[]> {
   const response = await send(`${url}/api/sessions/${sessionId}/messages`, "POST", { content });
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toContain("text/event-stream");
@@ -179,12 +179,11 @@ describe("bots and health", () => {
     expect((await send(`${url}/api/bots`, "POST", { ...bot, id: "x", admin: true })).status).toBe(400);
 
     const patched = await send(`${url}/api/bots/legal`, "PATCH", {
-      compaction: { autoCompactAtTokens: 60_000 },
-      proactivity: { enabled: true }
+      compaction: { autoCompactAtTokens: 60_000 }
     });
     expect(await readJson(patched)).toMatchObject({
       compaction: { autoCompactAtTokens: 60_000 },
-      proactivity: { enabled: true, allowedToolAccess: "read_only" }
+      proactivity: { enabled: false, allowedToolAccess: "read_only" }
     });
     const invalid = await send(`${url}/api/bots/legal`, "PATCH", {
       compaction: { autoCompactAtTokens: 99_000 }

@@ -39,9 +39,16 @@ import {
   ReviewKnowledgeRequestSchema,
   SendMessageRequestSchema,
   type BotProfile,
-  type DaemonSseEvent,
+  type DaemonStreamEvent,
   type ProviderHealthStatus
 } from "@requena-bots/shared";
+import {
+  createPageRoutes,
+  createProactivityRoutes,
+  createRoutineRoutes,
+  createSkillRoutes,
+  isWebhookDelivery
+} from "./automation-routes.js";
 import {
   DEFAULT_DAEMON_CONFIG,
   isLoopbackBind,
@@ -57,7 +64,13 @@ import {
   createVaultRoutes,
   isGovernedPath
 } from "./governed-routes.js";
-import { isAuthorized, isTrustedHostHeader, isTrustedHostname, isTrustedOrigin } from "./network.js";
+import {
+  isAuthorized,
+  isTrustedHostHeader,
+  isTrustedHostname,
+  isTrustedOrigin,
+  parseBearer
+} from "./network.js";
 import { json, param, route, type Route, type RouteResult } from "./routing.js";
 import { SseWriter } from "./sse.js";
 
@@ -67,8 +80,9 @@ import { SseWriter } from "./sse.js";
  * waive one requirement each, for tests and local development only. `maxSseQueueBytes` bounds the
  * events held for a slow SSE client before it is disconnected.
  *
- * The sandbox, MCP, vault, and hook routes always require a configured `bearerToken`, even on
- * loopback. `dangerouslyAllowUnauthenticatedGovernedRoutesForTests` opens them on a daemon without
+ * The sandbox, MCP, vault, hook, rule, skill, routine, page, and proactivity routes always require a
+ * configured `bearerToken`, even on loopback. A webhook delivery carries the secret of its trigger
+ * instead. `dangerouslyAllowUnauthenticatedGovernedRoutesForTests` opens them on a daemon without
  * a token, for unit tests only. `allowStdioMcpServers` is an administrative switch, off by default:
  * a stdio MCP server runs a local command with the rights of the daemon.
  *
@@ -129,9 +143,11 @@ const HEALTH_PATH = "/api/health";
 
 const ERROR_STATUS: Readonly<Record<ControlPlaneErrorCode, number>> = {
   invalid: 400,
+  unauthorized: 401,
   forbidden: 403,
   not_found: 404,
   conflict: 409,
+  rate_limited: 429,
   upstream_failed: 502
 };
 
@@ -193,6 +209,12 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   }
 }
 
+function hasBody({ headers }: IncomingMessage): boolean {
+  return (
+    headers["transfer-encoding"] !== undefined || (headers["content-length"] ?? "0") !== "0"
+  );
+}
+
 function toHttpError(error: unknown): HttpError | undefined {
   if (error instanceof HttpError) {
     return error;
@@ -219,20 +241,20 @@ function createRoutes(
     ),
 
     route("GET", "/api/bots", () => json({ bots: controlPlane.listBots() })),
-    route("POST", "/api/bots", async (context) =>
-      json(
-        controlPlane.registerBot(parseInput(BotProfileSchema, await context.readBody())),
-        201
-      )
-    ),
-    route("PATCH", "/api/bots/:id", async (context) =>
-      json(
-        controlPlane.patchBot(
-          param(context, "id"),
-          parseInput(BotPatchSchema, await context.readBody())
-        )
-      )
-    ),
+    route("POST", "/api/bots", async (context) => {
+      const bot = parseInput(BotProfileSchema, await context.readBody());
+      if (bot.proactivity.enabled) {
+        context.requireGovernedAccess();
+      }
+      return json(controlPlane.registerBot(bot), 201);
+    }),
+    route("PATCH", "/api/bots/:id", async (context) => {
+      const patch = parseInput(BotPatchSchema, await context.readBody());
+      if (patch.proactivity !== undefined) {
+        context.requireGovernedAccess();
+      }
+      return json(controlPlane.patchBot(param(context, "id"), patch));
+    }),
 
     route("GET", "/api/sessions", () => json({ sessions: controlPlane.listSessions() })),
     route("POST", "/api/sessions", async (context) =>
@@ -435,7 +457,11 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     ...createSandboxRoutes(controlPlane, { zones: sandboxes, transport: sandboxTransport }),
     ...createMcpRoutes(controlPlane),
     ...createVaultRoutes(controlPlane),
-    ...createHookRoutes(controlPlane)
+    ...createHookRoutes(controlPlane),
+    ...createSkillRoutes(controlPlane),
+    ...createRoutineRoutes(controlPlane),
+    ...createProactivityRoutes(controlPlane),
+    ...createPageRoutes(controlPlane)
   ];
   const streams = new Set<Promise<void>>();
 
@@ -469,13 +495,12 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     response.writeHead(204).end();
   }
 
-  function assertGovernedAccess(request: IncomingMessage, response: ServerResponse): void {
+  function assertGovernedAccess(request: IncomingMessage): void {
     const isAllowed =
       token.length === 0
         ? options.dangerouslyAllowUnauthenticatedGovernedRoutesForTests === true
         : isAuthorized(request.headers.authorization, token);
     if (!isAllowed) {
-      response.setHeader("WWW-Authenticate", 'Bearer realm="requena-bots"');
       throw new HttpError(
         401,
         "unauthorized",
@@ -506,7 +531,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
 
   async function writeEventStream(
     response: ServerResponse,
-    events: AsyncGenerator<DaemonSseEvent, void, undefined>
+    events: AsyncGenerator<DaemonStreamEvent, void, undefined>
   ): Promise<void> {
     const first = await events.next();
     response.writeHead(200, {
@@ -518,7 +543,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
       response,
       options.maxSseQueueBytes ?? DEFAULT_MAX_SSE_QUEUE_BYTES
     );
-    const sendEvent = (event: DaemonSseEvent): void =>
+    const sendEvent = (event: DaemonStreamEvent): void =>
       writer.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     const heartbeat = setInterval(() => writer.write(": keep-alive\n\n"), SSE_HEARTBEAT_MS);
     try {
@@ -573,14 +598,15 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     const [pathname = "/", search = ""] = (request.url ?? "/").split("?", 2);
     const isAuthenticated =
       token.length === 0 || isAuthorized(request.headers.authorization, token);
-    if (!isAuthenticated && !(method === "GET" && pathname === HEALTH_PATH)) {
-      response.setHeader("WWW-Authenticate", 'Bearer realm="requena-bots"');
+    const isOpen =
+      (method === "GET" && pathname === HEALTH_PATH) || isWebhookDelivery(method, pathname);
+    if (!isAuthenticated && !isOpen) {
       throw new HttpError(401, "unauthorized", "A valid bearer token is required.");
     }
 
     const segments = decodePath(pathname);
     if (isGovernedPath(segments)) {
-      assertGovernedAccess(request, response);
+      assertGovernedAccess(request);
     }
     const match = findRoute(method, pathname, segments);
     await writeResult(
@@ -589,8 +615,10 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
         params: match.params,
         query: new URLSearchParams(search),
         isAuthenticated,
-        requireGovernedAccess: () => assertGovernedAccess(request, response),
-        readBody: () => readJsonBody(request)
+        presentedBearer: parseBearer(request.headers.authorization),
+        requireGovernedAccess: () => assertGovernedAccess(request),
+        readBody: () => readJsonBody(request),
+        readOptionalBody: async () => (hasBody(request) ? readJsonBody(request) : {})
       })
     );
   }
@@ -606,13 +634,23 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     }
     const { status, code, message, issues } =
       known ?? new HttpError(500, "internal_error", "The daemon hit an internal error.");
+    if (status === 401) {
+      response.setHeader("WWW-Authenticate", 'Bearer realm="requena-bots"');
+    }
     if (status === 413) {
       response.setHeader("Connection", "close");
     }
     await writeResult(response, {
       kind: "json",
       status,
-      body: { error: { code, message, ...(issues.length === 0 ? {} : { issues }) } }
+      body: {
+        error: {
+          code,
+          message,
+          ...(issues.length === 0 ? {} : { issues }),
+          ...(status === 429 ? { retry: false } : {})
+        }
+      }
     });
   }
 

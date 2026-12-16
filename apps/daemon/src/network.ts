@@ -61,8 +61,11 @@ function digest(value: string): Buffer {
   return createHash("sha256").update(value).digest();
 }
 
+export function parseBearer(header: string | undefined): string | undefined {
+  return /^Bearer +(\S+)$/i.exec(header ?? "")?.[1];
+}
+
 /** Compares fixed-length digests, so timing reveals neither the token nor its length. */
 export function isAuthorized(header: string | undefined, token: string): boolean {
-  const presented = /^Bearer +(\S+)$/i.exec(header ?? "")?.[1] ?? "";
-  return timingSafeEqual(digest(presented), digest(token));
+  return timingSafeEqual(digest(parseBearer(header) ?? ""), digest(token));
 }

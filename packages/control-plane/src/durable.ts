@@ -19,6 +19,7 @@ import {
   DEFAULT_SPECIALIST_FLEET,
   evaluateApprovalRules,
   isApprovalActionAllowed,
+  MAX_HANDOFF_DEPTH,
   McpApprovalParametersSchema,
   PutAccountMemoryRequestSchema,
   ReviewKnowledgeRequestSchema,
@@ -32,37 +33,59 @@ import {
   type BotPatch,
   type BotProfile,
   type CheckpointRecord,
+  type CommentOnPageBlockRequest,
   type CreateApprovalRequest,
   type CreateApprovalRuleRequest,
   type CreateBotMemoryRequest,
   type CreateInferenceHookRequest,
   type CreateKnowledgeProposalRequest,
   type CreateMcpServerRequest,
+  type CreatePageRequest,
+  type CreateRoutineRequest,
+  type CreateRoutineTriggerRequest,
   type CreateSessionRequest,
+  type CreateSkillRequest,
   type CreateVaultSecretRequest,
-  type DaemonSseEvent,
+  type DaemonStreamEvent,
   type InferenceHookRecord,
   type InferenceHookWithSecret,
   type InvokeMcpToolRequest,
   type McpInvocationOutcome,
   type McpServerRecord,
   type MessageRecord,
+  type PageActionResult,
+  type PageRecord,
   type PatchInferenceHookRequest,
   type PatchMcpServerRequest,
+  type PatchPageRequest,
+  type PatchRoutineRequest,
+  type PatchSkillRequest,
   type PendingApprovalRecord,
   type PendingApprovalStatus,
   type PolicyEvaluationResult,
+  type ProactivityState,
+  type ProactivityTickRequest,
+  type ProactivityTickResult,
   type PutAccountMemoryRequest,
   type ReviewKnowledgeRequest,
   type RotateVaultSecretRequest,
+  type RoutineRecord,
+  type RoutineRunRecord,
+  type RoutineTickResult,
+  type RoutineTriggerWithSecret,
   type SandboxZoneSpec,
   type SendMessageRequest,
   type SessionDetail,
   type SessionRecord,
+  type SetProactivityRequest,
+  type SkillFilter,
+  type SkillRecord,
   type SubscriptionProvider,
   type TeamKnowledgeProposal,
   type ToolActionDescriptor,
-  type VaultSecretMetadata
+  type TriggerPageActionRequest,
+  type VaultSecretMetadata,
+  type WebhookAccepted
 } from "@requena-bots/shared";
 import { canonicalJson } from "./canonical.js";
 import {
@@ -86,6 +109,7 @@ import {
   type EgressTransport
 } from "./egress.js";
 import { ControlPlaneError, describeError, parseInput } from "./errors.js";
+import { findMentions, HandoffChain } from "./handoff.js";
 import { InferenceHookEngine, type InferenceHookSnapshot } from "./hooks.js";
 import { McpGateway, type IssuedCapability, type McpCallIdentity } from "./mcp-gateway.js";
 import { JsonRpcMcpTransport, type McpTransport } from "./mcp-transport.js";
@@ -95,10 +119,14 @@ import {
   sanitizeMetadata,
   sanitizeShellExcerpt
 } from "./observability.js";
+import { PageLibrary } from "./pages.js";
+import { ProactivityRunner } from "./proactivity.js";
 import { buildTurnPrompt, type TurnPrompt } from "./prompt.js";
+import { RoutineEngine, type RoutineTurnOutcome } from "./routines.js";
 import { selectRuleEviction } from "./rules.js";
 import { RuntimeLease } from "./runtime-lease.js";
-import { SqliteStore } from "./sqlite-store.js";
+import { SkillLibrary } from "./skills.js";
+import { SqliteStore, type AutomationSessionOwner } from "./sqlite-store.js";
 import { estimateTokens } from "./text.js";
 import { VaultCipher } from "./vault-cipher.js";
 import {
@@ -166,9 +194,13 @@ interface ActiveTurn {
   readonly session: SessionRecord;
   readonly bot: BotProfile;
   readonly user: string;
-  readonly events: AsyncEventQueue<DaemonSseEvent>;
+  readonly events: AsyncEventQueue<DaemonStreamEvent>;
   readonly controller: AbortController;
 }
+
+type TurnTrigger = Pick<MessageRecord, "content" | "authorBotId"> & {
+  readonly role: "user" | "handoff";
+};
 
 type ResponseReview =
   | { readonly ok: true; readonly text: string }
@@ -241,6 +273,12 @@ function summaryTokens(summary: string | null): number {
  *   because its details may quote the unchecked reply. A hook changed during a turn applies to the
  *   next one.
  * - Sandbox zone policies are stored, so an edited policy survives a restart.
+ * - In a group chat, `sendMessage` goes to the first bot that the message mentions as `@<id>` or
+ *   `@<name>`, then to `botId`, then to the first bot. A reply that mentions another bot of the chat
+ *   hands the conversation to it, in the same stream and as a new turn for the same user. At most
+ *   `MAX_HANDOFF_DEPTH` handoffs follow one message, and a bot speaks again only if the user
+ *   mentioned it again. Every turn is prompted with the private memory of its own bot only.
+ * - Routines, proactive checks, and page actions keep their transcripts in sessions of their own.
  */
 export class DurableControlPlane {
   private readonly store: SqliteStore;
@@ -255,6 +293,10 @@ export class DurableControlPlane {
   private readonly credentialProxy: VaultCredentialProxy;
   private readonly hooks: InferenceHookEngine;
   private readonly mcp: McpGateway;
+  private readonly skills: SkillLibrary;
+  private readonly routines: RoutineEngine;
+  private readonly proactivity: ProactivityRunner;
+  private readonly pages: PageLibrary;
   private readonly shutdown = new AbortController();
   private readonly busySessions = new Set<string>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
@@ -307,8 +349,41 @@ export class DurableControlPlane {
       evaluateToolCall: (botId, action) => this.evaluateToolCall(botId, action),
       revokeStandingGrants: (prefix) => this.revokeStandingGrants(prefix)
     });
+    const assertBot = (botId: string): void => void this.getBot(botId);
+    this.skills = new SkillLibrary({
+      context,
+      assertBot,
+      revokeSkillGrants: (skillHash) => this.revokeSkillGrants(skillHash)
+    });
+    this.routines = new RoutineEngine({
+      context,
+      cipher,
+      assertBot,
+      lease: this.lease,
+      openSession: ({ id, botId, name }) =>
+        this.openAutomationSession("routine", id, botId, `Routine: ${name}`),
+      runTurn: (sessionId, content) => this.runRoutineTurn(sessionId, content),
+      track: (work) => this.track(work)
+    });
+    this.proactivity = new ProactivityRunner({
+      context,
+      listBotIds: () => this.listBots().map((bot) => bot.id),
+      openSession: (botId) =>
+        this.openAutomationSession("proactivity", botId, botId, "Proactive checks"),
+      invoke: (serverId, request) => this.invokeMcpTool(serverId, request)
+    });
+    this.pages = new PageLibrary({
+      context,
+      assertBot,
+      openSession: ({ id, botId, title }) =>
+        this.openAutomationSession("page", id, botId, `Page: ${title}`),
+      startRoutine: (routineId, expectedBotId) =>
+        this.routines.startFromPage(routineId, expectedBotId),
+      invoke: (serverId, request) => this.invokeMcpTool(serverId, request)
+    });
     this.seedDefaultFleet();
     this.failInterruptedTurns();
+    this.routines.failInterruptedRuns();
   }
 
   async close(): Promise<void> {
@@ -393,6 +468,15 @@ export class DurableControlPlane {
     const patch = parseInput(BotPatchSchema, input);
     return this.store.transaction(() => {
       const current = this.getBot(id);
+      if (
+        patch.proactivity?.enabled === true &&
+        this.proactivity.get(id).rejectedAtIso !== undefined
+      ) {
+        throw new ControlPlaneError(
+          "forbidden",
+          "The owner rejected proactivity for this bot. Only an explicit new opt-in turns it on."
+        );
+      }
       const provider = patch.provider ?? current.provider;
       const inheritedHint = provider === current.provider ? current.modelHint : undefined;
       const next = parseInput(BotProfileSchema, {
@@ -409,6 +493,12 @@ export class DurableControlPlane {
         "bot_lifecycle",
         `Updated bot '${id}': ${Object.keys(patch).join(", ")}.`
       );
+      if (next.proactivity.enabled !== current.proactivity.enabled) {
+        this.auditControlPlane(
+          "proactivity_policy",
+          `The owner turned proactivity ${next.proactivity.enabled ? "on" : "off"} for bot '${id}'.`
+        );
+      }
       return next;
     });
   }
@@ -839,6 +929,57 @@ export class DurableControlPlane {
     }
   }
 
+  private revokeSkillGrants(skillHash: string): void {
+    for (const rule of this.store.listRules()) {
+      if (rule.kind === "allow_automatically" && rule.boundSkillHash === skillHash) {
+        this.store.deleteRule(rule.id);
+        this.auditControlPlane(
+          "rule_change",
+          `Revoked '${rule.id}' for '${rule.actionPattern}' after its skill changed.`
+        );
+      }
+    }
+    for (const expired of this.store.expirePendingApprovalsBySkillHash(skillHash, this.nowIso())) {
+      this.audit(
+        "approval_decision",
+        this.approvalCorrelation(expired),
+        `Expired pending approval '${expired.id}' for '${expired.actionKey}' after its skill changed.`
+      );
+    }
+  }
+
+  private openAutomationSession(
+    owner: AutomationSessionOwner,
+    ownerId: string,
+    botId: string,
+    title: string
+  ): string {
+    return this.store.transaction(() => {
+      const existing = this.store.getAutomationSession(owner, ownerId);
+      if (existing !== undefined) {
+        return existing;
+      }
+      const { id } = this.createSession({ botIds: [botId], title: title.slice(0, 200) });
+      this.store.insertAutomationSession(owner, ownerId, id);
+      return id;
+    });
+  }
+
+  private async runRoutineTurn(sessionId: string, content: string): Promise<RoutineTurnOutcome> {
+    let turnId: string | undefined;
+    try {
+      for await (const event of this.sendMessage(sessionId, { content })) {
+        turnId = event.turnId;
+        if (event.type === "error") {
+          return { turnId, error: `The bot turn failed (${event.code}).` };
+        }
+      }
+      return { turnId };
+    } catch {
+      return { turnId, error: "The bot turn could not start. Its session may be busy." };
+    }
+  }
+
   private resolveOriginatingUser(
     request: Pick<CreateApprovalRequest, "turnId" | "sessionId" | "originatingUser">
   ): string {
@@ -1172,6 +1313,138 @@ export class DurableControlPlane {
     return this.track(this.hooks.probe(id));
   }
 
+  listSkills(filter: SkillFilter = {}): readonly SkillRecord[] {
+    return this.skills.list(filter);
+  }
+
+  getSkill(id: string): SkillRecord {
+    return this.skills.get(id);
+  }
+
+  createSkill(input: CreateSkillRequest): SkillRecord {
+    return this.skills.create(input);
+  }
+
+  updateSkill(id: string, input: PatchSkillRequest): SkillRecord {
+    return this.skills.update(id, input);
+  }
+
+  deleteSkill(id: string): void {
+    this.skills.delete(id);
+  }
+
+  publishSkill(id: string): SkillRecord {
+    return this.skills.setPublished(id, true);
+  }
+
+  unpublishSkill(id: string): SkillRecord {
+    return this.skills.setPublished(id, false);
+  }
+
+  syncSkillFromCatalog(sourceTeamSkillId: string, targetBotId: string): SkillRecord {
+    return this.skills.sync(sourceTeamSkillId, targetBotId);
+  }
+
+  listRoutines(botId?: string): readonly RoutineRecord[] {
+    return this.routines.list(botId);
+  }
+
+  getRoutine(id: string): RoutineRecord {
+    return this.routines.get(id);
+  }
+
+  createRoutine(input: CreateRoutineRequest): RoutineRecord {
+    return this.routines.create(input);
+  }
+
+  updateRoutine(id: string, input: PatchRoutineRequest): RoutineRecord {
+    return this.routines.update(id, input);
+  }
+
+  deleteRoutine(id: string): void {
+    this.routines.delete(id);
+  }
+
+  addRoutineTrigger(id: string, input: CreateRoutineTriggerRequest): RoutineTriggerWithSecret {
+    return this.routines.addTrigger(id, input);
+  }
+
+  deleteRoutineTrigger(id: string, triggerId: string): void {
+    this.routines.deleteTrigger(id, triggerId);
+  }
+
+  rotateRoutineTriggerSecret(id: string, triggerId: string): RoutineTriggerWithSecret {
+    return this.routines.rotateSecret(id, triggerId);
+  }
+
+  listRoutineRuns(id: string): readonly RoutineRunRecord[] {
+    return this.routines.listRuns(id);
+  }
+
+  testRoutine(id: string): Promise<RoutineRunRecord> {
+    return this.routines.test(id);
+  }
+
+  tickRoutines(now?: Date): RoutineTickResult {
+    return this.routines.tick(now);
+  }
+
+  triggerRoutineWebhook(routineId: string, presentedSecret: string | undefined): WebhookAccepted {
+    return this.routines.triggerWebhook(routineId, presentedSecret);
+  }
+
+  getBotProactivity(botId: string): ProactivityState {
+    return this.proactivity.get(botId);
+  }
+
+  setBotProactivity(botId: string, input: SetProactivityRequest): ProactivityState {
+    return this.proactivity.set(botId, input);
+  }
+
+  rejectBotProactivity(botId: string, reason?: string): ProactivityState {
+    return this.proactivity.reject(botId, { reason });
+  }
+
+  runProactivityTick(input: ProactivityTickRequest): Promise<ProactivityTickResult> {
+    return this.track(this.proactivity.tick(input));
+  }
+
+  listPages(botId?: string): readonly PageRecord[] {
+    return this.pages.list(botId);
+  }
+
+  getPage(id: string): PageRecord {
+    return this.pages.get(id);
+  }
+
+  createPage(input: CreatePageRequest): PageRecord {
+    return this.pages.create(input);
+  }
+
+  updatePage(id: string, input: PatchPageRequest): PageRecord {
+    return this.pages.update(id, input);
+  }
+
+  deletePage(id: string): void {
+    this.pages.delete(id);
+  }
+
+  refreshPage(id: string): PageRecord {
+    return this.pages.refresh(id);
+  }
+
+  commentOnPageBlock(id: string, blockId: string, input: CommentOnPageBlockRequest): PageRecord {
+    return this.pages.commentOnBlock(id, blockId, input);
+  }
+
+  triggerPageAction(
+    id: string,
+    blockId: string,
+    input: TriggerPageActionRequest = {}
+  ): Promise<PageActionResult> {
+    return this.track(this.pages.trigger(id, blockId, input));
+  }
+
   private respondingBot(session: SessionRecord, requestedId?: string): BotProfile {
     const botId = requestedId ?? session.botIds[0];
     if (botId === undefined || !session.botIds.includes(botId)) {
@@ -1183,23 +1456,24 @@ export class DurableControlPlane {
   async *sendMessage(
     sessionId: string,
     input: SendMessageRequest
-  ): AsyncGenerator<DaemonSseEvent, void, undefined> {
+  ): AsyncGenerator<DaemonStreamEvent, void, undefined> {
     const request = parseInput(SendMessageRequestSchema, input);
     const session = this.requireSession(sessionId);
+    const defaultBot = this.respondingBot(session, request.botId);
+    const bots = session.isGroupChat ? session.botIds.map((id) => this.getBot(id)) : [];
+    const mentions = findMentions(request.content, bots);
     const turn: ActiveTurn = {
       id: newId("turn"),
       session,
-      bot: this.respondingBot(session, request.botId),
+      bot: bots.find((bot) => bot.id === mentions[0]) ?? defaultBot,
       user: request.user ?? DEFAULT_OWNER_USER,
       events: new AsyncEventQueue(),
       controller: new AbortController()
     };
     this.lockSession(sessionId);
-    this.activeTurns.set(turn.id, turn);
 
     const work = this.track(
-      this.runTurn(turn, request.content).finally(() => {
-        this.activeTurns.delete(turn.id);
+      this.runTurns(turn, request.content, new HandoffChain(bots, mentions)).finally(() => {
         this.busySessions.delete(sessionId);
         turn.events.end();
       })
@@ -1212,15 +1486,94 @@ export class DurableControlPlane {
     }
   }
 
-  private async runTurn(turn: ActiveTurn, content: string): Promise<void> {
+  private async runTurns(first: ActiveTurn, content: string, chain: HandoffChain): Promise<void> {
+    let turn = first;
+    let trigger: TurnTrigger = { role: "user", content };
+    for (let depth = 1; ; depth += 1) {
+      chain.recordTurn(turn.bot.id);
+      const reply = await this.runActiveTurn(turn, trigger);
+      const next =
+        reply === undefined || turn.controller.signal.aborted || this.shutdown.signal.aborted
+          ? undefined
+          : this.handOff(turn, reply, chain, depth);
+      if (next === undefined) {
+        return;
+      }
+      trigger = {
+        role: "handoff",
+        content: `@${next.bot.name}, ${turn.bot.name} handed this conversation to you.`,
+        authorBotId: turn.bot.id
+      };
+      turn = next;
+    }
+  }
+
+  private async runActiveTurn(
+    turn: ActiveTurn,
+    trigger: TurnTrigger
+  ): Promise<string | undefined> {
+    this.activeTurns.set(turn.id, turn);
+    try {
+      return await this.runTurn(turn, trigger);
+    } finally {
+      this.activeTurns.delete(turn.id);
+    }
+  }
+
+  private handOff(
+    turn: ActiveTurn,
+    reply: string,
+    chain: HandoffChain,
+    depth: number
+  ): ActiveTurn | undefined {
+    const { target, refused } = chain.resolve(turn.bot.id, reply);
+    const correlation: CorrelationInput = {
+      conversationId: turn.session.id,
+      turnId: turn.id
+    };
+    if (target === undefined || depth > MAX_HANDOFF_DEPTH) {
+      const stopped = target ?? refused[0];
+      if (stopped !== undefined) {
+        const reason =
+          target === undefined ? "that bot already spoke" : `the limit is ${MAX_HANDOFF_DEPTH}`;
+        this.audit(
+          "bot_handoff",
+          correlation,
+          `Stopped a handoff from bot '${turn.bot.id}' to '${stopped}': ${reason}.`
+        );
+      }
+      return undefined;
+    }
+    this.audit(
+      "bot_handoff",
+      correlation,
+      `Bot '${turn.bot.id}' handed the conversation to '${target}' (handoff ${depth} of ${MAX_HANDOFF_DEPTH}).`
+    );
+    turn.events.push({
+      type: "bot_handoff",
+      sessionId: turn.session.id,
+      turnId: turn.id,
+      fromBotId: turn.bot.id,
+      toBotId: target,
+      depth
+    });
+    return { ...turn, id: newId("turn"), bot: this.getBot(target) };
+  }
+
+  private async runTurn(turn: ActiveTurn, trigger: TurnTrigger): Promise<string | undefined> {
     const startedAt = this.now().getTime();
     try {
       const responseHooks = this.hooks.snapshot("post_response");
       const isHeld = this.hooks.isEnforcing(responseHooks);
-      const userMessage = this.createMessage(turn, "user", content);
+      const userMessage = this.createMessage(turn, trigger);
       const { activeTokens } = this.appendMessage(userMessage, () => {
         this.saveTurnCheckpoint(turn, "running", { user: turn.user });
-        this.auditTurn(turn, `User '${turn.user}' messaged bot '${turn.bot.id}'.`);
+        this.auditTurn(
+          turn,
+          trigger.role === "user"
+            ? `User '${turn.user}' messaged bot '${turn.bot.id}'.`
+            : `Bot '${turn.bot.id}' took over from '${trigger.authorBotId ?? ""}'.`
+        );
       });
       turn.events.push({
         type: "turn_started",
@@ -1234,7 +1587,7 @@ export class DurableControlPlane {
       const prompt = await this.preparePrompt(turn, userMessage.id);
       const isPromptAllowed = await this.reviewPrompt(turn, prompt);
       if (!isPromptAllowed) {
-        return;
+        return undefined;
       }
       const outcome = await this.streamProvider(turn, prompt, isHeld);
       this.recordDelegation(turn, outcome, this.now().getTime() - startedAt);
@@ -1246,19 +1599,23 @@ export class DurableControlPlane {
           isAborted ? "aborted" : "provider_error",
           isHeld ? HELD_PROVIDER_FAILURE : outcome.message
         );
-        return;
+        return undefined;
       }
 
       const review = await this.reviewResponse(turn, outcome.text, responseHooks);
       if (!review.ok) {
         await this.compactIfNeeded(turn);
         this.failTurn(turn, "policy_blocked", review.message);
-        return;
+        return undefined;
       }
       if (isHeld) {
         turn.events.push({ type: "text_delta", turnId: turn.id, text: review.text });
       }
-      const reply = this.createMessage(turn, "assistant", review.text);
+      const reply = this.createMessage(turn, {
+        role: "assistant",
+        content: review.text,
+        authorBotId: turn.bot.id
+      });
       this.appendMessage(reply, () => {
         this.saveTurnCheckpoint(turn, "completed", { messageId: reply.id });
         this.auditTurn(turn, `Bot '${turn.bot.id}' replied through ${turn.bot.provider}.`);
@@ -1273,8 +1630,10 @@ export class DurableControlPlane {
         providerInputTokens: outcome.inputTokens,
         providerOutputTokens: outcome.outputTokens
       });
+      return review.text;
     } catch (error) {
       this.failTurn(turn, "internal_error", describeError(error));
+      return undefined;
     }
   }
 
@@ -1329,7 +1688,7 @@ export class DurableControlPlane {
 
   private failTurn(
     turn: ActiveTurn,
-    code: Extract<DaemonSseEvent, { type: "error" }>["code"],
+    code: Extract<DaemonStreamEvent, { type: "error" }>["code"],
     rawMessage: string
   ): void {
     const message = redactSecrets(rawMessage);
@@ -1342,17 +1701,14 @@ export class DurableControlPlane {
 
   private createMessage(
     turn: ActiveTurn,
-    role: "user" | "assistant",
-    content: string
+    message: Pick<MessageRecord, "role" | "content" | "authorBotId">
   ): MessageRecord {
     return {
+      ...message,
       id: newId("message"),
       sessionId: turn.session.id,
       turnId: turn.id,
-      role,
-      ...(role === "assistant" ? { authorBotId: turn.bot.id } : {}),
-      content,
-      estimatedTokens: estimateTokens(content),
+      estimatedTokens: estimateTokens(message.content),
       createdAtIso: this.nowIso()
     };
   }
@@ -1460,6 +1816,9 @@ export class DurableControlPlane {
     prompt: string,
     isHeld: boolean
   ): Promise<ProviderOutcome> {
+    if (turn.controller.signal.aborted) {
+      return { ok: false, message: "The turn was cancelled before the provider started." };
+    }
     if (isHeld) {
       turn.events.push({
         type: "status",

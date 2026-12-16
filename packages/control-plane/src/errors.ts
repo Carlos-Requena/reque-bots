@@ -1,8 +1,10 @@
 export type ControlPlaneErrorCode =
   | "invalid"
+  | "unauthorized"
   | "not_found"
   | "conflict"
   | "forbidden"
+  | "rate_limited"
   | "upstream_failed";
 
 export class ControlPlaneError extends Error {

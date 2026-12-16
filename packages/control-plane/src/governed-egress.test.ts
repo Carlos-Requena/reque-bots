@@ -10,7 +10,7 @@ import { DEFAULT_SANDBOX_ZONES, DEFAULT_SPECIALIST_FLEET } from "@requena-bots/s
 import type {
   CreateInferenceHookRequest,
   CreateMcpServerRequest,
-  DaemonSseEvent,
+  DaemonStreamEvent,
   InferenceHookWithSecret,
   InvokeMcpToolRequest,
   PendingApprovalRecord,
@@ -1450,8 +1450,8 @@ describe("inference hooks", () => {
     });
   }
 
-  async function turn(): Promise<readonly DaemonSseEvent[]> {
-    const events: DaemonSseEvent[] = [];
+  async function turn(): Promise<readonly DaemonStreamEvent[]> {
+    const events: DaemonStreamEvent[] = [];
     for await (const event of controlPlane.sendMessage(sessionId, { content: "Hello" })) {
       events.push(event);
     }
@@ -1664,7 +1664,7 @@ describe("inference hooks", () => {
     );
     const second = open();
     const send = async (plane: DurableControlPlane, id: string): Promise<string | undefined> => {
-      let last: DaemonSseEvent | undefined;
+      let last: DaemonStreamEvent | undefined;
       for await (const event of plane.sendMessage(id, { content: "Hello" })) {
         last = event;
       }
@@ -1886,9 +1886,19 @@ describe("schema migration", () => {
     });
   }
 
-  it.each([3, 4])("upgrades a real v%i database to v5", async (version) => {
-    createLegacyDatabase(version, { ...LEGACY_ZONES, custom: "Web" });
-    if (version === 4) {
+  it.each([3, 4, 5])("upgrades a real v%i database to v6", async (version) => {
+    createLegacyDatabase(
+      version,
+      version < 5
+        ? { ...LEGACY_ZONES, custom: "Web" }
+        : {
+            ...Object.fromEntries(
+              DEFAULT_SPECIALIST_FLEET.map((bot) => [bot.id, bot.securityZoneId])
+            ),
+            custom: "Web"
+          }
+    );
+    if (version >= 4) {
       rawDatabase((database) =>
         database.exec(`
           INSERT INTO mcp_servers (id, name, transport, endpoint_url, network_policy,
@@ -1923,12 +1933,24 @@ describe("schema migration", () => {
       })
     ).toMatchObject({ status: "approval_required" });
     expect(upgraded.loadSandboxZones()).toEqual(DEFAULT_SANDBOX_ZONES);
+    expect(upgraded.getBotProactivity("ops")).toEqual({ botId: "ops", enabled: false });
+    upgraded.rejectBotProactivity("ops");
+    const routine = upgraded.createRoutine({ botId: "ops", name: "Check", instructions: "Check." });
+    upgraded.addRoutineTrigger(routine.id, { kind: "webhook" });
+    expect(upgraded.listSkills()).toEqual([]);
+    expect(upgraded.listPages()).toEqual([]);
     await upgraded.close();
     expect(
       rawDatabase((database) => database.prepare("PRAGMA user_version").get())
-    ).toEqual({ user_version: 5 });
+    ).toEqual({ user_version: 6 });
     rawDatabase((database) => database.exec("PRAGMA user_version = 3"));
-    expect(open().listMcpServers()).toHaveLength(1);
+    const replayed = open();
+    expect(replayed.listMcpServers()).toHaveLength(1);
+    expect(replayed.listRoutines().map(({ triggers }) => triggers.length)).toEqual([1]);
+    expect(replayed.getBotProactivity("ops")).toMatchObject({
+      enabled: false,
+      rejectedAtIso: clock.toISOString()
+    });
   });
 
   it("maps the alternative legacy names and seeds bots into existing zones", async () => {

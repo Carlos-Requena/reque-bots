@@ -2,10 +2,10 @@ import { z } from "zod";
 import { IdSchema, IsoTimestampSchema, PendingApprovalRecordSchema, UserSchema } from "./api.js";
 import { McpDestinationSchema } from "./governance.js";
 
-const ServerIdSchema = z
+export const McpServerIdSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9_-]{0,127}$/, "Server ids use lowercase letters, digits, '-' and '_'.");
-const ToolNameSchema = z
+export const McpToolNameSchema = z
   .string()
   .regex(/^[A-Za-z0-9_.-]{1,128}$/, "Tool names use letters, digits, '.', '-' and '_'.");
 const ProcessArgumentSchema = z
@@ -27,7 +27,7 @@ export type McpToolClass = z.infer<typeof McpToolClassSchema>;
 /** As in the MCP specification, a tool that is not read-only counts as destructive unless stated. */
 export const McpToolDescriptorSchema = z
   .object({
-    name: ToolNameSchema,
+    name: McpToolNameSchema,
     description: z.string().max(4000).default(""),
     readOnlyHint: z.boolean().default(false),
     destructiveHint: z.boolean().optional()
@@ -117,7 +117,7 @@ function checkServerShape(server: ServerShape, context: z.RefinementCtx): void {
 export const McpServerRecordSchema = z
   .object({
     ...ServerFields,
-    id: ServerIdSchema,
+    id: McpServerIdSchema,
     transport: z.enum(["streamable_http", "stdio"]),
     endpointUrl: ServerFields.endpointUrl.optional(),
     command: ServerFields.command.optional(),
@@ -132,7 +132,7 @@ export type McpServerRecord = z.output<typeof McpServerRecordSchema>;
 
 export const CreateMcpServerRequestSchema = z
   .object({
-    id: ServerIdSchema.optional(),
+    id: McpServerIdSchema.optional(),
     name: ServerFields.name,
     transport: z.enum(["streamable_http", "stdio"]),
     endpointUrl: ServerFields.endpointUrl.optional(),
@@ -162,8 +162,9 @@ export const PatchMcpServerRequestSchema = z
 export type PatchMcpServerRequest = z.input<typeof PatchMcpServerRequestSchema>;
 
 /**
- * A call driven by a skill sends the full `skillContent`, and the gateway derives the skill digest
- * from it. `skillHash` is only a claim to check against that digest, and is refused on its own.
+ * A call driven by a stored skill names its `skillId`, and the gateway uses the digest that the
+ * control plane stored. Any other skill is sent in full as `skillContent`, and the gateway derives
+ * its digest. `skillHash` is only a claim to check against that digest, and is refused on its own.
  */
 export const InvokeMcpToolRequestSchema = z
   .object({
@@ -171,16 +172,20 @@ export const InvokeMcpToolRequestSchema = z
     turnId: IdSchema,
     toolCallId: IdSchema,
     botId: IdSchema,
-    toolName: ToolNameSchema,
+    toolName: McpToolNameSchema,
     arguments: z.record(z.unknown()).default({}),
     skillHash: SkillHashSchema.optional(),
     skillContent: z.string().min(1).max(MAX_SKILL_CONTENT_CHARS).optional(),
+    skillId: IdSchema.optional(),
     originatingUser: UserSchema.optional(),
     isBackgroundRoutine: z.boolean().default(false),
     isProactiveBackground: z.boolean().default(false),
     traceparent: TraceparentSchema.optional()
   })
-  .strict();
+  .strict()
+  .refine((call) => call.skillId === undefined || call.skillContent === undefined, {
+    message: "Send either a skillId or the skillContent, not both."
+  });
 export type InvokeMcpToolRequest = z.input<typeof InvokeMcpToolRequestSchema>;
 
 /**
@@ -193,8 +198,8 @@ export const McpApprovalParametersSchema = z
     arguments: z.record(z.unknown()),
     target: z
       .object({
-        serverId: ServerIdSchema,
-        toolName: ToolNameSchema,
+        serverId: McpServerIdSchema,
+        toolName: McpToolNameSchema,
         host: z.string(),
         path: z.string(),
         method: z.string(),

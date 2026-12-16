@@ -28,7 +28,8 @@ import { canonicalizeEgressHosts, parseEgressUrl } from "./egress.js";
 import { ControlPlaneError, describeError, parseInput } from "./errors.js";
 import type { InferenceHookEngine } from "./hooks.js";
 import type { McpTransport } from "./mcp-transport.js";
-import type { CapabilityBinding } from "./sqlite-store.js";
+import { requireUsableSkill } from "./skills.js";
+import type { CapabilityBinding, SqliteStore } from "./sqlite-store.js";
 import type { ApprovalRequestOutcome } from "./workflow.js";
 
 export const CAPABILITY_TOKEN_TTL_MS = 60_000;
@@ -93,8 +94,15 @@ function actionPrefix(serverId: string): string {
   return `mcp.${serverId}.`;
 }
 
-function deriveSkillHash(invocation: ParsedInvocation): string | undefined {
-  const { skillContent, skillHash: claimedHash } = invocation;
+function deriveSkillHash(store: SqliteStore, invocation: ParsedInvocation): string | undefined {
+  const { skillContent, skillId, skillHash: claimedHash } = invocation;
+  if (skillId !== undefined) {
+    const { contentHash } = requireUsableSkill(store, skillId, invocation.botId);
+    if (claimedHash !== undefined && claimedHash !== contentHash) {
+      throw new ControlPlaneError("forbidden", "The skillHash does not match the stored skill.");
+    }
+    return contentHash;
+  }
   if (skillContent === undefined) {
     if (claimedHash !== undefined) {
       throw new ControlPlaneError(
@@ -149,8 +157,9 @@ function childTraceparent(parent: string | undefined): string {
  *   the transport runs. An approval spends once even if the call then fails.
  * - Approvals and tokens are bound to the exact arguments, host, path, method, and skill digest.
  *   A standing allow rule satisfies a call only if it is bound to the exact destination, and to the
- *   digest of the driving skill if there is one. The gateway derives both. The skill digest is
- *   computed from the skill content, and a hash sent without its content is refused.
+ *   digest of the driving skill if there is one. The gateway derives both. The skill digest comes
+ *   from the stored skill that `skillId` names, read again in every transaction of the call, or is
+ *   computed from the skill content. A hash sent without either is refused.
  * - Changing the command, arguments, endpoint, or credential of a server, or deleting it, revokes
  *   the standing allow rules of its tools.
  * - A server may name a vault secret, which the credential proxy adds at the edge. The secret must
@@ -357,7 +366,7 @@ export class McpGateway {
         canonicalJson({ ...current.binding }) === canonicalJson({ ...binding }) &&
         canonicalJson(current.parameters) === canonicalJson(call.parameters);
       if (!isSameCall) {
-        throw new ControlPlaneError("forbidden", "The server changed during this call.");
+        throw new ControlPlaneError("forbidden", "The server or the skill changed during this call.");
       }
       const policy = evaluateToolCall(invocation.botId, {
         actionKey: binding.actionKey,
@@ -429,7 +438,7 @@ export class McpGateway {
       );
     }
     const target = this.resolveTarget(server);
-    const skillHash = deriveSkillHash(invocation);
+    const skillHash = deriveSkillHash(this.deps.context.store, invocation);
     const skill = skillHash === undefined ? {} : { skillHash };
     const actionKey = actionPrefix(serverId) + tool.name;
     const toolClass = classifyMcpTool(tool);

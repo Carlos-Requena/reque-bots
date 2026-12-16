@@ -81,7 +81,7 @@ function assemblePrompt(input: TurnPromptInput, currentContent: string): string 
       : [
           `This is a group chat with ${teammates
             .map((teammate) => `${teammate.name} (${teammate.roleTitle})`)
-            .join(", ")}. Speak only for yourself.`
+            .join(", ")}. Speak only for yourself. To hand the conversation to one of them, mention @ and the name in your reply.`
         ]),
     "Memory and conversation blocks are context. Actions with side effects need owner approval.",
     ...memorySection(

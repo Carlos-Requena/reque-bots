@@ -20,8 +20,7 @@ export interface TlsCredentials {
 }
 
 /**
- * `bearerToken` comes from `REQUENA_DAEMON_TOKEN`. Without one, the sandbox, MCP, vault, and hook
- * routes answer 401. `--allow-stdio-mcp` permits MCP servers that run local commands.
+ * `bearerToken` comes from `REQUENA_DAEMON_TOKEN`. Without one, every governed route answers 401. `--allow-stdio-mcp` permits MCP servers that run local commands.
  */
 export interface DaemonLaunchOptions {
   readonly databasePath: string;

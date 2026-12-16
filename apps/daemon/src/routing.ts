@@ -1,17 +1,23 @@
-import type { DaemonSseEvent } from "@requena-bots/shared";
+import type { DaemonStreamEvent } from "@requena-bots/shared";
 
+/**
+ * `presentedBearer` is the unverified bearer credential of the request, for the one route that
+ * checks its own. `readOptionalBody` reads a request without a body as an empty object.
+ */
 export interface RequestContext {
   readonly params: Readonly<Record<string, string>>;
   readonly query: URLSearchParams;
   readonly isAuthenticated: boolean;
+  readonly presentedBearer: string | undefined;
   requireGovernedAccess(): void;
   readBody(): Promise<unknown>;
+  readOptionalBody(): Promise<unknown>;
 }
 
 export type RouteResult =
   | { readonly kind: "json"; readonly status: number; readonly body: unknown }
   | { readonly kind: "csv"; readonly filename: string; readonly text: string }
-  | { readonly kind: "sse"; readonly events: AsyncGenerator<DaemonSseEvent, void, undefined> };
+  | { readonly kind: "sse"; readonly events: AsyncGenerator<DaemonStreamEvent, void, undefined> };
 
 export interface Route {
   readonly method: string;

@@ -53,6 +53,7 @@ export {
   type McpTransportOptions,
   type McpTransportRequest
 } from "./mcp-transport.js";
+export { hashSkillContent } from "./skills.js";
 export { SqliteStore } from "./sqlite-store.js";
 export { VaultCredentialProxy, type VaultEgressRequest, type VaultEgressResponse } from "./vault.js";
 export type {

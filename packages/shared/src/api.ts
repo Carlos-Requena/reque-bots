@@ -21,6 +21,7 @@ import { RalseiAppearanceSchema } from "./ralsei.js";
 
 export const MIN_GROUP_CHAT_BOTS = 2;
 export const MAX_GROUP_CHAT_BOTS = 6;
+export const MAX_HANDOFF_DEPTH = 4;
 export const BACKGROUND_APPROVAL_TTL_MS = 30 * 60 * 1000;
 export const MAX_SHELL_EXCERPT_BYTES = 8 * 1024;
 export const MAX_MESSAGE_CHARS = 1_000_000;
@@ -36,8 +37,8 @@ const ModelHintSchema = z
   .regex(/^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/, "Model hints must be plain model identifiers.");
 const BotIdsSchema = z
   .array(IdSchema)
-  .min(1)
-  .max(MAX_GROUP_CHAT_BOTS)
+  .min(1, "A session needs at least one bot.")
+  .max(MAX_GROUP_CHAT_BOTS, `A group chat holds at most ${MAX_GROUP_CHAT_BOTS} bots.`)
   .refine((ids) => new Set(ids).size === ids.length, {
     message: "A session cannot contain the same bot twice."
   });
@@ -242,7 +243,14 @@ export const AuditLogRecordSchema = z
       "inference_hook_change",
       "inference_hook_decision",
       "inference_hook_kill_switch_active",
-      "inference_hooks_circuit_breaker_tripped"
+      "inference_hooks_circuit_breaker_tripped",
+      "bot_handoff",
+      "skill_change",
+      "routine_change",
+      "routine_run",
+      "automation_rate_limited",
+      "proactivity_policy",
+      "page_change"
     ]),
     correlation: AuditCorrelationSchema,
     summary: z.string().min(1)
@@ -276,7 +284,7 @@ export const ActionRecordingEventSchema = z
   .strict();
 export type ActionRecordingEvent = z.infer<typeof ActionRecordingEventSchema>;
 
-export const DaemonSseEventSchema = z.discriminatedUnion("type", [
+const TURN_EVENT_SCHEMAS = [
   z
     .object({
       type: z.literal("turn_started"),
@@ -325,8 +333,44 @@ export const DaemonSseEventSchema = z.discriminatedUnion("type", [
       message: z.string()
     })
     .strict()
+] as const;
+
+/**
+ * A bot of a group chat passed the conversation to another one. It follows the `turn_completed` of
+ * `turnId`, and the turn of `toBotId` starts next in the same stream. `depth` counts the handoffs
+ * since the last user message, from 1 to `MAX_HANDOFF_DEPTH`.
+ */
+export const BotHandoffEventSchema = z
+  .object({
+    type: z.literal("bot_handoff"),
+    sessionId: IdSchema,
+    turnId: IdSchema,
+    fromBotId: IdSchema,
+    toBotId: IdSchema,
+    depth: z.number().int().min(1).max(MAX_HANDOFF_DEPTH)
+  })
+  .strict();
+export type BotHandoffEvent = z.infer<typeof BotHandoffEventSchema>;
+
+/** Every event of a message stream. A 1:1 chat never sends `bot_handoff`. */
+export const DaemonStreamEventSchema = z.discriminatedUnion("type", [
+  ...TURN_EVENT_SCHEMAS,
+  BotHandoffEventSchema
 ]);
-export type DaemonSseEvent = z.infer<typeof DaemonSseEventSchema>;
+export type DaemonStreamEvent = z.infer<typeof DaemonStreamEventSchema>;
+
+/** The events of a single bot turn, which is all that a 1:1 chat streams. */
+export type DaemonSseEvent = Exclude<DaemonStreamEvent, BotHandoffEvent>;
+
+/**
+ * `DaemonStreamEventSchema`, typed for clients that read 1:1 chats. It accepts `bot_handoff` too,
+ * so a client that opens group chats must use `DaemonStreamEventSchema` and handle that event.
+ */
+export const DaemonSseEventSchema = DaemonStreamEventSchema as z.ZodType<
+  DaemonStreamEvent,
+  z.ZodTypeDef,
+  unknown
+> as z.ZodType<DaemonSseEvent, z.ZodTypeDef, unknown>;
 
 /** `modelHint: null` clears the hint so the provider CLI falls back to its own default model. */
 export const BotPatchSchema = z

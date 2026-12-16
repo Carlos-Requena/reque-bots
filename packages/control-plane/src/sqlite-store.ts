@@ -12,10 +12,18 @@ import {
   CheckpointRecordSchema,
   InferenceHookRecordSchema,
   McpServerRecordSchema,
+  MAX_RUN_HISTORY_PER_ROUTINE,
   MessageRecordSchema,
+  PageCommentRecordSchema,
+  PageRecordSchema,
   PendingApprovalRecordSchema,
+  ProactivityStateSchema,
+  RoutineRecordSchema,
+  RoutineRunRecordSchema,
+  RoutineTriggerRecordSchema,
   SandboxZoneSpecSchema,
   SessionRecordSchema,
+  SkillRecordSchema,
   TeamKnowledgeProposalSchema,
   VaultSecretMetadataSchema,
   type AccountMemoryFact,
@@ -29,10 +37,18 @@ import {
   type InferenceHookStage,
   type McpServerRecord,
   type MessageRecord,
+  type PageCommentRecord,
+  type PageRecord,
   type PendingApprovalRecord,
   type PendingApprovalStatus,
+  type ProactivityState,
+  type RoutineRecord,
+  type RoutineRunRecord,
+  type RoutineTriggerRecord,
   type SandboxZoneSpec,
   type SessionRecord,
+  type SkillFilter,
+  type SkillRecord,
   type TeamKnowledgeProposal,
   type VaultSecretMetadata
 } from "@requena-bots/shared";
@@ -304,6 +320,124 @@ UPDATE bots SET security_zone_id = 'zone-design' WHERE id = 'design' AND securit
 UPDATE bots SET security_zone_id = 'zone-ops' WHERE id = 'ops' AND security_zone_id IN ('Local', 'Ops');
 `;
 
+const AUTOMATION_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS skills (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('private', 'bot', 'team')),
+  bot_id TEXT REFERENCES bots(id),
+  when_to_apply TEXT NOT NULL,
+  inputs_and_access TEXT NOT NULL,
+  steps_and_decision_rules TEXT NOT NULL,
+  validation TEXT NOT NULL,
+  delivery_format TEXT NOT NULL,
+  approval_actions TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  version INTEGER NOT NULL CHECK (version >= 1),
+  is_published INTEGER NOT NULL DEFAULT 0 CHECK (is_published IN (0, 1)),
+  synced_from_skill_id TEXT,
+  synced_version INTEGER,
+  created_at_iso TEXT NOT NULL,
+  updated_at_iso TEXT NOT NULL,
+  CHECK ((scope = 'bot') = (bot_id IS NOT NULL)),
+  CHECK (is_published = 0 OR scope = 'team')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS skills_by_sync_source
+  ON skills (bot_id, synced_from_skill_id) WHERE synced_from_skill_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS routines (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  bot_id TEXT NOT NULL REFERENCES bots(id),
+  name TEXT NOT NULL,
+  instructions TEXT NOT NULL,
+  skill_id TEXT,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  created_at_iso TEXT NOT NULL,
+  updated_at_iso TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS routines_by_bot ON routines (bot_id);
+
+CREATE TABLE IF NOT EXISTS routine_triggers (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  routine_id TEXT NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('schedule', 'webhook', 'event')),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  source TEXT CHECK (source IN ('github', 'mail', 'watch')),
+  filter TEXT,
+  watch_url TEXT,
+  interval_minutes INTEGER,
+  next_run_at_iso TEXT,
+  sealed_secret TEXT,
+  secret_rotated_at_iso TEXT,
+  created_at_iso TEXT NOT NULL,
+  CHECK ((kind = 'webhook') = (sealed_secret IS NOT NULL)),
+  CHECK ((kind = 'event') = (source IS NOT NULL)),
+  CHECK (kind != 'schedule' OR (interval_minutes >= 5 AND next_run_at_iso IS NOT NULL)),
+  CHECK (source IS NOT 'watch' OR
+    (interval_minutes >= 15 AND next_run_at_iso IS NOT NULL AND watch_url IS NOT NULL))
+) STRICT;
+CREATE INDEX IF NOT EXISTS routine_triggers_by_routine ON routine_triggers (routine_id);
+CREATE INDEX IF NOT EXISTS routine_triggers_by_due_time ON routine_triggers (next_run_at_iso);
+
+CREATE TABLE IF NOT EXISTS routine_runs (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  routine_id TEXT NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+  origin TEXT NOT NULL,
+  trigger_id TEXT,
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  turn_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
+  error TEXT,
+  claim_owner TEXT NOT NULL,
+  started_at_iso TEXT NOT NULL,
+  finished_at_iso TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS routine_runs_by_routine ON routine_runs (routine_id, seq);
+
+CREATE TABLE IF NOT EXISTS routine_run_ledger (
+  run_id TEXT PRIMARY KEY,
+  routine_id TEXT NOT NULL,
+  reserved_at_iso TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS routine_run_ledger_by_time ON routine_run_ledger (reserved_at_iso);
+
+CREATE TABLE IF NOT EXISTS pages (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  bot_id TEXT NOT NULL REFERENCES bots(id),
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  blocks_json TEXT NOT NULL,
+  version INTEGER NOT NULL CHECK (version >= 1),
+  created_at_iso TEXT NOT NULL,
+  updated_at_iso TEXT NOT NULL,
+  last_refreshed_at_iso TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS page_comments (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+  block_id TEXT NOT NULL,
+  author TEXT NOT NULL,
+  comment TEXT NOT NULL,
+  replaced_block INTEGER NOT NULL CHECK (replaced_block IN (0, 1)),
+  created_at_iso TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS page_comments_by_page ON page_comments (page_id, seq);
+
+CREATE TABLE IF NOT EXISTS automation_sessions (
+  owner_kind TEXT NOT NULL CHECK (owner_kind IN ('routine', 'proactivity', 'page')),
+  owner_id TEXT NOT NULL,
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  PRIMARY KEY (owner_kind, owner_id)
+) STRICT;
+`;
+
 const AUDIT_FIX_COLUMNS = [
   ["approval_rules", "bound_destination"],
   ["mcp_servers", "vault_secret_id"],
@@ -314,14 +448,23 @@ function applySql(sql: string): (database: DatabaseSync) => void {
   return (database) => database.exec(sql);
 }
 
+function addTextColumn(database: DatabaseSync, table: string, column: string): void {
+  const columns = database.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some((info) => info["name"] === column)) {
+    database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+  }
+}
+
 function applyAuditFixes(database: DatabaseSync): void {
   for (const [table, column] of AUDIT_FIX_COLUMNS) {
-    const columns = database.prepare(`PRAGMA table_info(${table})`).all();
-    if (!columns.some((info) => info["name"] === column)) {
-      database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
-    }
+    addTextColumn(database, table, column);
   }
   database.exec(SANDBOX_ZONES_SCHEMA_SQL);
+}
+
+function applyAutomation(database: DatabaseSync): void {
+  addTextColumn(database, "bots", "proactivity_rejected_at");
+  database.exec(AUTOMATION_SCHEMA_SQL);
 }
 
 /** One step per schema version. Released steps never change; add a new one instead. */
@@ -330,7 +473,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(BINDING_SCHEMA_SQL),
   applySql(HARDEN_SCHEMA_SQL),
   applySql(GOVERNED_EGRESS_SCHEMA_SQL),
-  applyAuditFixes
+  applyAuditFixes,
+  applyAutomation
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -558,6 +702,115 @@ function toSandboxZone(row: Row): SandboxZoneSpec {
   return { ...spec, zoneId: asSecurityZoneId(spec.zoneId) };
 }
 
+function toSkill(row: Row): SkillRecord {
+  return SkillRecordSchema.parse({
+    id: row["id"],
+    title: row["title"],
+    scope: row["scope"],
+    botId: optional(row["bot_id"]),
+    whenToApply: row["when_to_apply"],
+    inputsAndAccess: row["inputs_and_access"],
+    stepsAndDecisionRules: row["steps_and_decision_rules"],
+    validation: row["validation"],
+    deliveryFormat: row["delivery_format"],
+    approvalActions: row["approval_actions"],
+    contentHash: row["content_hash"],
+    version: row["version"],
+    isPublished: row["is_published"] === 1,
+    syncedFromSkillId: optional(row["synced_from_skill_id"]),
+    syncedVersion: optional(row["synced_version"]),
+    createdAtIso: row["created_at_iso"],
+    updatedAtIso: row["updated_at_iso"]
+  });
+}
+
+function toRoutineTrigger(row: Row): RoutineTriggerRecord {
+  const base = {
+    id: row["id"],
+    routineId: row["routine_id"],
+    kind: row["kind"],
+    enabled: row["enabled"] === 1,
+    createdAtIso: row["created_at_iso"]
+  };
+  switch (row["kind"]) {
+    case "schedule":
+      return RoutineTriggerRecordSchema.parse({
+        ...base,
+        intervalMinutes: row["interval_minutes"],
+        nextRunAtIso: row["next_run_at_iso"]
+      });
+    case "webhook":
+      return RoutineTriggerRecordSchema.parse({
+        ...base,
+        secretRotatedAtIso: optional(row["secret_rotated_at_iso"])
+      });
+    default:
+      return RoutineTriggerRecordSchema.parse({
+        ...base,
+        source: row["source"],
+        filter: optional(row["filter"]),
+        watchUrl: optional(row["watch_url"]),
+        intervalMinutes: optional(row["interval_minutes"]),
+        nextRunAtIso: optional(row["next_run_at_iso"])
+      });
+  }
+}
+
+function toRoutine(row: Row, triggers: readonly RoutineTriggerRecord[]): RoutineRecord {
+  return RoutineRecordSchema.parse({
+    id: row["id"],
+    botId: row["bot_id"],
+    name: row["name"],
+    instructions: row["instructions"],
+    skillId: optional(row["skill_id"]),
+    enabled: row["enabled"] === 1,
+    triggers,
+    createdAtIso: row["created_at_iso"],
+    updatedAtIso: row["updated_at_iso"]
+  });
+}
+
+function toRoutineRun(row: Row): RoutineRunRecord {
+  return RoutineRunRecordSchema.parse({
+    id: row["id"],
+    routineId: row["routine_id"],
+    origin: row["origin"],
+    triggerId: optional(row["trigger_id"]),
+    sessionId: row["session_id"],
+    turnId: optional(row["turn_id"]),
+    status: row["status"],
+    error: optional(row["error"]),
+    startedAtIso: row["started_at_iso"],
+    finishedAtIso: optional(row["finished_at_iso"])
+  });
+}
+
+function toPageComment(row: Row): PageCommentRecord {
+  return PageCommentRecordSchema.parse({
+    id: row["id"],
+    blockId: row["block_id"],
+    author: row["author"],
+    comment: row["comment"],
+    replacedBlock: row["replaced_block"] === 1,
+    createdAtIso: row["created_at_iso"]
+  });
+}
+
+function toPage(row: Row, comments: readonly PageCommentRecord[]): PageRecord {
+  return PageRecordSchema.parse({
+    id: row["id"],
+    botId: row["bot_id"],
+    title: row["title"],
+    summary: row["summary"],
+    blocks: parseJson(row["blocks_json"]),
+    version: row["version"],
+    createdAtIso: row["created_at_iso"],
+    updatedAtIso: row["updated_at_iso"],
+    lastRefreshedAtIso: row["last_refreshed_at_iso"],
+    comments
+  });
+}
+
 function flag(value: boolean): number {
   return value ? 1 : 0;
 }
@@ -571,6 +824,15 @@ export interface SealedInferenceHook {
   readonly record: InferenceHookRecord;
   readonly encryptedSecret: string;
 }
+
+export interface SealedWebhookTrigger {
+  readonly triggerId: string;
+  readonly enabled: boolean;
+  readonly sealedSecret: string;
+}
+
+/** What owns a background session. Each owner keeps one session for all of its runs. */
+export type AutomationSessionOwner = "routine" | "proactivity" | "page";
 
 /**
  * The single trial call of an open circuit breaker. `leasedUntilIso` identifies the trial: only its
@@ -1016,6 +1278,19 @@ export class SqliteStore {
     ).map(toApproval);
   }
 
+  expirePendingApprovalsBySkillHash(
+    skillHash: string,
+    resolvedAtIso: string
+  ): readonly PendingApprovalRecord[] {
+    return this.rows(
+      `UPDATE approvals SET status = 'expired', resolved_at = ?
+       WHERE status = 'pending' AND lower(action_key) LIKE 'mcp.%'
+         AND json_extract(parameters_json, '$.target.skillHash') = ? RETURNING *`,
+      resolvedAtIso,
+      skillHash
+    ).map(toApproval);
+  }
+
   saveCheckpoint(checkpoint: CheckpointRecord): void {
     const changed = this.run(
       `INSERT INTO checkpoints (turn_id, step_index, idempotency_key, session_id, bot_id, status,
@@ -1274,7 +1549,8 @@ export class SqliteStore {
 
   hasSealedValues(): boolean {
     const row = this.row(
-      "SELECT EXISTS (SELECT 1 FROM vault_secrets) OR EXISTS (SELECT 1 FROM inference_hooks) AS found"
+      `SELECT EXISTS (SELECT 1 FROM vault_secrets) OR EXISTS (SELECT 1 FROM inference_hooks)
+         OR EXISTS (SELECT 1 FROM routine_triggers WHERE sealed_secret IS NOT NULL) AS found`
     );
     return row?.["found"] === 1;
   }
@@ -1439,6 +1715,444 @@ export class SqliteStore {
       probe.atIso,
       probe.latencyMs,
       id
+    );
+  }
+
+  getProactivity(botId: string): ProactivityState | undefined {
+    const row = this.row(
+      "SELECT proactivity_enabled, proactivity_rejected_at FROM bots WHERE id = ?",
+      botId
+    );
+    return row === undefined
+      ? undefined
+      : ProactivityStateSchema.parse({
+          botId,
+          enabled: row["proactivity_enabled"] === 1,
+          rejectedAtIso: optional(row["proactivity_rejected_at"])
+        });
+  }
+
+  setProactivity(state: ProactivityState): void {
+    this.run(
+      "UPDATE bots SET proactivity_enabled = ?, proactivity_rejected_at = ? WHERE id = ?",
+      flag(state.enabled),
+      state.rejectedAtIso ?? null,
+      state.botId
+    );
+  }
+
+  getAutomationSession(owner: AutomationSessionOwner, ownerId: string): string | undefined {
+    const row = this.row(
+      "SELECT session_id FROM automation_sessions WHERE owner_kind = ? AND owner_id = ?",
+      owner,
+      ownerId
+    );
+    return row === undefined ? undefined : String(row["session_id"]);
+  }
+
+  insertAutomationSession(
+    owner: AutomationSessionOwner,
+    ownerId: string,
+    sessionId: string
+  ): void {
+    this.run(
+      "INSERT INTO automation_sessions (owner_kind, owner_id, session_id) VALUES (?, ?, ?)",
+      owner,
+      ownerId,
+      sessionId
+    );
+  }
+
+  deleteAutomationSession(owner: AutomationSessionOwner, ownerId: string): void {
+    this.run(
+      "DELETE FROM automation_sessions WHERE owner_kind = ? AND owner_id = ?",
+      owner,
+      ownerId
+    );
+  }
+
+  insertSkill(skill: SkillRecord): void {
+    this.run(
+      `INSERT INTO skills (id, title, scope, bot_id, when_to_apply, inputs_and_access,
+         steps_and_decision_rules, validation, delivery_format, approval_actions, content_hash,
+         version, is_published, synced_from_skill_id, synced_version, created_at_iso,
+         updated_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      skill.id,
+      skill.title,
+      skill.scope,
+      skill.botId ?? null,
+      skill.whenToApply,
+      skill.inputsAndAccess,
+      skill.stepsAndDecisionRules,
+      skill.validation,
+      skill.deliveryFormat,
+      skill.approvalActions,
+      skill.contentHash,
+      skill.version,
+      flag(skill.isPublished),
+      skill.syncedFromSkillId ?? null,
+      skill.syncedVersion ?? null,
+      skill.createdAtIso,
+      skill.updatedAtIso
+    );
+  }
+
+  updateSkill(skill: SkillRecord): void {
+    this.run(
+      `UPDATE skills SET title = ?, when_to_apply = ?, inputs_and_access = ?,
+         steps_and_decision_rules = ?, validation = ?, delivery_format = ?, approval_actions = ?,
+         content_hash = ?, version = ?, is_published = ?, synced_version = ?, updated_at_iso = ?
+       WHERE id = ?`,
+      skill.title,
+      skill.whenToApply,
+      skill.inputsAndAccess,
+      skill.stepsAndDecisionRules,
+      skill.validation,
+      skill.deliveryFormat,
+      skill.approvalActions,
+      skill.contentHash,
+      skill.version,
+      flag(skill.isPublished),
+      skill.syncedVersion ?? null,
+      skill.updatedAtIso,
+      skill.id
+    );
+  }
+
+  getSkill(id: string): SkillRecord | undefined {
+    const row = this.row("SELECT * FROM skills WHERE id = ?", id);
+    return row === undefined ? undefined : toSkill(row);
+  }
+
+  findSyncedSkill(sourceSkillId: string, botId: string): SkillRecord | undefined {
+    const row = this.row(
+      "SELECT * FROM skills WHERE synced_from_skill_id = ? AND bot_id = ?",
+      sourceSkillId,
+      botId
+    );
+    return row === undefined ? undefined : toSkill(row);
+  }
+
+  listSkills(filter: SkillFilter): readonly SkillRecord[] {
+    const isPublished = filter.isPublished === undefined ? null : flag(filter.isPublished);
+    return this.rows(
+      `SELECT * FROM skills
+       WHERE scope = COALESCE(?, scope) AND (? IS NULL OR bot_id = ?)
+         AND is_published = COALESCE(?, is_published)
+       ORDER BY seq`,
+      filter.scope ?? null,
+      filter.botId ?? null,
+      filter.botId ?? null,
+      isPublished
+    ).map(toSkill);
+  }
+
+  deleteSkill(id: string): boolean {
+    return this.run("DELETE FROM skills WHERE id = ?", id) === 1;
+  }
+
+  detachSkillFromRoutines(skillId: string, atIso: string): number {
+    return this.run(
+      "UPDATE routines SET skill_id = NULL, updated_at_iso = ? WHERE skill_id = ?",
+      atIso,
+      skillId
+    );
+  }
+
+  insertRoutine(routine: RoutineRecord): void {
+    this.run(
+      `INSERT INTO routines (id, bot_id, name, instructions, skill_id, enabled, created_at_iso,
+         updated_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      routine.id,
+      routine.botId,
+      routine.name,
+      routine.instructions,
+      routine.skillId ?? null,
+      flag(routine.enabled),
+      routine.createdAtIso,
+      routine.updatedAtIso
+    );
+  }
+
+  updateRoutine(routine: RoutineRecord): void {
+    this.run(
+      `UPDATE routines SET name = ?, instructions = ?, skill_id = ?, enabled = ?,
+         updated_at_iso = ?
+       WHERE id = ?`,
+      routine.name,
+      routine.instructions,
+      routine.skillId ?? null,
+      flag(routine.enabled),
+      routine.updatedAtIso,
+      routine.id
+    );
+  }
+
+  getRoutine(id: string): RoutineRecord | undefined {
+    const row = this.row("SELECT * FROM routines WHERE id = ?", id);
+    return row === undefined ? undefined : toRoutine(row, this.listRoutineTriggers(id));
+  }
+
+  listRoutines(botId?: string): readonly RoutineRecord[] {
+    return this.rows(
+      "SELECT * FROM routines WHERE bot_id = COALESCE(?, bot_id) ORDER BY seq",
+      botId ?? null
+    ).map((row) => toRoutine(row, this.listRoutineTriggers(String(row["id"]))));
+  }
+
+  countRoutines(botId: string): number {
+    return this.count("SELECT COUNT(*) AS n FROM routines WHERE bot_id = ?", botId);
+  }
+
+  deleteRoutine(id: string): boolean {
+    return this.run("DELETE FROM routines WHERE id = ?", id) === 1;
+  }
+
+  private count(sql: string, ...parameters: SQLInputValue[]): number {
+    return Number(this.row(sql, ...parameters)?.["n"]);
+  }
+
+  insertRoutineTrigger(trigger: RoutineTriggerRecord, sealedSecret?: string): void {
+    const event = trigger.kind === "event" ? trigger : undefined;
+    const timed = trigger.kind === "webhook" ? undefined : trigger;
+    this.run(
+      `INSERT INTO routine_triggers (id, routine_id, kind, enabled, source, filter, watch_url,
+         interval_minutes, next_run_at_iso, sealed_secret, created_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      trigger.id,
+      trigger.routineId,
+      trigger.kind,
+      flag(trigger.enabled),
+      event?.source ?? null,
+      event?.filter ?? null,
+      event?.watchUrl ?? null,
+      timed?.intervalMinutes ?? null,
+      timed?.nextRunAtIso ?? null,
+      sealedSecret ?? null,
+      trigger.createdAtIso
+    );
+  }
+
+  getRoutineTrigger(routineId: string, triggerId: string): RoutineTriggerRecord | undefined {
+    const row = this.row(
+      "SELECT * FROM routine_triggers WHERE id = ? AND routine_id = ?",
+      triggerId,
+      routineId
+    );
+    return row === undefined ? undefined : toRoutineTrigger(row);
+  }
+
+  private listRoutineTriggers(routineId: string): readonly RoutineTriggerRecord[] {
+    return this.rows(
+      "SELECT * FROM routine_triggers WHERE routine_id = ? ORDER BY seq",
+      routineId
+    ).map(toRoutineTrigger);
+  }
+
+  listDueRoutineTriggers(atIso: string): readonly RoutineTriggerRecord[] {
+    return this.rows(
+      `SELECT routine_triggers.* FROM routine_triggers
+       JOIN routines ON routines.id = routine_triggers.routine_id
+       WHERE routine_triggers.enabled = 1 AND routines.enabled = 1 AND next_run_at_iso <= ?
+       ORDER BY next_run_at_iso, routine_triggers.seq`,
+      atIso
+    ).map(toRoutineTrigger);
+  }
+
+  countWatchTriggers(): number {
+    return this.count("SELECT COUNT(*) AS n FROM routine_triggers WHERE source = 'watch'");
+  }
+
+  claimDueRoutineTrigger(triggerId: string, dueAtIso: string, nextRunAtIso: string): boolean {
+    return (
+      this.run(
+        `UPDATE routine_triggers SET next_run_at_iso = ?
+         WHERE id = ? AND enabled = 1 AND next_run_at_iso = ?
+           AND EXISTS (
+             SELECT 1 FROM routines WHERE id = routine_triggers.routine_id AND enabled = 1
+           )`,
+        nextRunAtIso,
+        triggerId,
+        dueAtIso
+      ) === 1
+    );
+  }
+
+  deleteRoutineTrigger(triggerId: string): void {
+    this.run("DELETE FROM routine_triggers WHERE id = ?", triggerId);
+  }
+
+  listSealedWebhookTriggers(routineId: string): readonly SealedWebhookTrigger[] {
+    return this.rows(
+      "SELECT * FROM routine_triggers WHERE routine_id = ? AND kind = 'webhook' ORDER BY seq",
+      routineId
+    ).map((row) => ({
+      triggerId: String(row["id"]),
+      enabled: row["enabled"] === 1,
+      sealedSecret: String(row["sealed_secret"])
+    }));
+  }
+
+  rotateWebhookSecret(triggerId: string, sealedSecret: string, atIso: string): void {
+    this.run(
+      "UPDATE routine_triggers SET sealed_secret = ?, secret_rotated_at_iso = ? WHERE id = ?",
+      sealedSecret,
+      atIso,
+      triggerId
+    );
+  }
+
+  countReservedRuns(sinceIso: string, routineId?: string): number {
+    return this.count(
+      `SELECT COUNT(*) AS n FROM routine_run_ledger
+       WHERE reserved_at_iso > ? AND routine_id = COALESCE(?, routine_id)`,
+      sinceIso,
+      routineId ?? null
+    );
+  }
+
+  pruneRunLedger(beforeIso: string): void {
+    this.run("DELETE FROM routine_run_ledger WHERE reserved_at_iso < ?", beforeIso);
+  }
+
+  insertRoutineRun(run: RoutineRunRecord, claimOwner: string): void {
+    this.transaction(() => {
+      this.run(
+        "INSERT INTO routine_run_ledger (run_id, routine_id, reserved_at_iso) VALUES (?, ?, ?)",
+        run.id,
+        run.routineId,
+        run.startedAtIso
+      );
+      this.run(
+        `INSERT INTO routine_runs (id, routine_id, origin, trigger_id, session_id, status,
+           claim_owner, started_at_iso)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        run.id,
+        run.routineId,
+        run.origin,
+        run.triggerId ?? null,
+        run.sessionId,
+        run.status,
+        claimOwner,
+        run.startedAtIso
+      );
+      this.pruneRoutineRuns(run.routineId);
+    });
+  }
+
+  finishRoutineRun(run: RoutineRunRecord): boolean {
+    return this.transaction(() => {
+      const changed = this.run(
+        `UPDATE routine_runs SET status = ?, turn_id = ?, error = ?, finished_at_iso = ?
+         WHERE id = ? AND status = 'running'`,
+        run.status,
+        run.turnId ?? null,
+        run.error ?? null,
+        run.finishedAtIso ?? null,
+        run.id
+      );
+      this.pruneRoutineRuns(run.routineId);
+      return changed === 1;
+    });
+  }
+
+  private pruneRoutineRuns(routineId: string): void {
+    this.run(
+      `DELETE FROM routine_runs
+       WHERE routine_id = ? AND status != 'running' AND seq NOT IN (
+         SELECT seq FROM routine_runs WHERE routine_id = ? ORDER BY seq DESC LIMIT ?
+       )`,
+      routineId,
+      routineId,
+      MAX_RUN_HISTORY_PER_ROUTINE
+    );
+  }
+
+  listRoutineRuns(routineId: string): readonly RoutineRunRecord[] {
+    return this.rows(
+      "SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY seq DESC LIMIT ?",
+      routineId,
+      MAX_RUN_HISTORY_PER_ROUTINE
+    ).map(toRoutineRun);
+  }
+
+  listRunningRoutineRuns(): readonly {
+    readonly run: RoutineRunRecord;
+    readonly claimOwner: string;
+  }[] {
+    return this.rows("SELECT * FROM routine_runs WHERE status = 'running' ORDER BY seq").map(
+      (row) => ({ run: toRoutineRun(row), claimOwner: String(row["claim_owner"]) })
+    );
+  }
+
+  insertPage(page: PageRecord): void {
+    this.run(
+      `INSERT INTO pages (id, bot_id, title, summary, blocks_json, version, created_at_iso,
+         updated_at_iso, last_refreshed_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      page.id,
+      page.botId,
+      page.title,
+      page.summary,
+      JSON.stringify(page.blocks),
+      page.version,
+      page.createdAtIso,
+      page.updatedAtIso,
+      page.lastRefreshedAtIso
+    );
+  }
+
+  updatePage(page: PageRecord): void {
+    this.run(
+      `UPDATE pages SET title = ?, summary = ?, blocks_json = ?, version = ?, updated_at_iso = ?,
+         last_refreshed_at_iso = ?
+       WHERE id = ?`,
+      page.title,
+      page.summary,
+      JSON.stringify(page.blocks),
+      page.version,
+      page.updatedAtIso,
+      page.lastRefreshedAtIso,
+      page.id
+    );
+  }
+
+  getPage(id: string): PageRecord | undefined {
+    const row = this.row("SELECT * FROM pages WHERE id = ?", id);
+    return row === undefined ? undefined : toPage(row, this.listPageComments(id));
+  }
+
+  listPages(botId?: string): readonly PageRecord[] {
+    return this.rows(
+      "SELECT * FROM pages WHERE bot_id = COALESCE(?, bot_id) ORDER BY seq",
+      botId ?? null
+    ).map((row) => toPage(row, this.listPageComments(String(row["id"]))));
+  }
+
+  deletePage(id: string): boolean {
+    return this.run("DELETE FROM pages WHERE id = ?", id) === 1;
+  }
+
+  insertPageComment(pageId: string, comment: PageCommentRecord): void {
+    this.run(
+      `INSERT INTO page_comments (id, page_id, block_id, author, comment, replaced_block,
+         created_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      comment.id,
+      pageId,
+      comment.blockId,
+      comment.author,
+      comment.comment,
+      flag(comment.replacedBlock),
+      comment.createdAtIso
+    );
+  }
+
+  private listPageComments(pageId: string): readonly PageCommentRecord[] {
+    return this.rows("SELECT * FROM page_comments WHERE page_id = ? ORDER BY seq", pageId).map(
+      toPageComment
     );
   }
 }

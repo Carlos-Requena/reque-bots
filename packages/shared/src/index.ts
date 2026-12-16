@@ -8,3 +8,7 @@ export * from "./sandbox.js";
 export * from "./mcp.js";
 export * from "./vault.js";
 export * from "./hooks.js";
+export * from "./skills.js";
+export * from "./routines.js";
+export * from "./proactivity.js";
+export * from "./pages.js";

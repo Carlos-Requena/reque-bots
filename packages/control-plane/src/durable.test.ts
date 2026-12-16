@@ -7,12 +7,12 @@ import { DatabaseSync } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
   BACKGROUND_APPROVAL_TTL_MS,
-  DaemonSseEventSchema,
+  DaemonStreamEventSchema,
   DEFAULT_SPECIALIST_FLEET,
   MAX_RULES_PER_KIND,
   MAX_SHELL_EXCERPT_BYTES,
   type CreateApprovalRequest,
-  type DaemonSseEvent,
+  type DaemonStreamEvent,
   type ProviderStreamChunk,
   type ProviderTurnRequest,
   type SubscriptionProvider
@@ -124,10 +124,10 @@ function open(options: Partial<DurableControlPlaneOptions> = {}): DurableControl
   return controlPlane;
 }
 
-async function collect(events: AsyncIterable<DaemonSseEvent>): Promise<readonly DaemonSseEvent[]> {
-  const collected: DaemonSseEvent[] = [];
+async function collect(events: AsyncIterable<DaemonStreamEvent>): Promise<readonly DaemonStreamEvent[]> {
+  const collected: DaemonStreamEvent[] = [];
   for await (const event of events) {
-    collected.push(DaemonSseEventSchema.parse(event));
+    collected.push(DaemonStreamEventSchema.parse(event));
   }
   return collected;
 }
