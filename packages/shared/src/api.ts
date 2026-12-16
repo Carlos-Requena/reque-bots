@@ -1,0 +1,503 @@
+import { z } from "zod";
+import {
+  BotProfileSchema,
+  CONTEXT_COMPACTION_MAX_TOKENS,
+  CONTEXT_COMPACTION_MIN_TOKENS,
+  SubscriptionProviderSchema,
+  type BotProfile
+} from "./bot.js";
+import { ApprovalUserActionSchema } from "./governance.js";
+import {
+  asConversationId,
+  asDecisionId,
+  asToolCallId,
+  asTurnId,
+  type ConversationId,
+  type DecisionId,
+  type ToolCallId,
+  type TurnId
+} from "./ids.js";
+import { RalseiAppearanceSchema } from "./ralsei.js";
+
+export const MIN_GROUP_CHAT_BOTS = 2;
+export const MAX_GROUP_CHAT_BOTS = 6;
+export const BACKGROUND_APPROVAL_TTL_MS = 30 * 60 * 1000;
+export const MAX_SHELL_EXCERPT_BYTES = 8 * 1024;
+export const MAX_MESSAGE_CHARS = 1_000_000;
+export const DEFAULT_OWNER_USER = "owner";
+
+const IdSchema = z.string().trim().min(1).max(256);
+const UserSchema = z.string().trim().min(1).max(128);
+const MemoryContentSchema = z.string().trim().min(1).max(4000);
+const ModelHintSchema = z
+  .string()
+  .trim()
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/, "Model hints must be plain model identifiers.");
+const BotIdsSchema = z
+  .array(IdSchema)
+  .min(1)
+  .max(MAX_GROUP_CHAT_BOTS)
+  .refine((ids) => new Set(ids).size === ids.length, {
+    message: "A session cannot contain the same bot twice."
+  });
+
+/** Accepts any ISO-8601 instant and normalizes it to UTC so stored values sort chronologically. */
+export const IsoTimestampSchema = z
+  .string()
+  .datetime({ offset: true })
+  .transform((value) => new Date(value).toISOString());
+
+export const AccountMemoryKeySchema = z.string().trim().min(1).max(128);
+
+export const SessionRecordSchema = z
+  .object({
+    id: IdSchema,
+    botIds: BotIdsSchema,
+    isGroupChat: z.boolean(),
+    title: z.string().trim().min(1).max(200),
+    activeTokens: z.number().int().nonnegative(),
+    compactionCount: z.number().int().nonnegative(),
+    compactedSummary: z.string().nullable(),
+    createdAtIso: IsoTimestampSchema,
+    updatedAtIso: IsoTimestampSchema
+  })
+  .strict();
+export type SessionRecord = z.infer<typeof SessionRecordSchema>;
+
+export const MessageRecordSchema = z
+  .object({
+    id: IdSchema,
+    sessionId: IdSchema,
+    turnId: IdSchema,
+    role: z.enum(["user", "assistant", "system", "handoff"]),
+    authorBotId: IdSchema.optional(),
+    content: z.string().min(1),
+    estimatedTokens: z.number().int().nonnegative(),
+    createdAtIso: IsoTimestampSchema
+  })
+  .strict();
+export type MessageRecord = z.infer<typeof MessageRecordSchema>;
+
+/** `messages` is the full transcript; `activeMessageIds` lists those still inside the context window. */
+export const SessionDetailSchema = z
+  .object({
+    session: SessionRecordSchema,
+    messages: z.array(MessageRecordSchema),
+    activeMessageIds: z.array(IdSchema)
+  })
+  .strict();
+export type SessionDetail = z.infer<typeof SessionDetailSchema>;
+
+export const AccountMemoryFactSchema = z
+  .object({
+    key: AccountMemoryKeySchema,
+    value: MemoryContentSchema,
+    updatedAtIso: IsoTimestampSchema
+  })
+  .strict();
+export type AccountMemoryFact = z.infer<typeof AccountMemoryFactSchema>;
+
+export const BotMemoryCategorySchema = z.enum(["preference", "rule", "work_log"]);
+export type BotMemoryCategory = z.infer<typeof BotMemoryCategorySchema>;
+
+export const BotMemoryEntrySchema = z
+  .object({
+    id: IdSchema,
+    botId: IdSchema,
+    category: BotMemoryCategorySchema,
+    content: MemoryContentSchema,
+    validFromIso: IsoTimestampSchema,
+    validUntilIso: IsoTimestampSchema.optional(),
+    createdAtIso: IsoTimestampSchema
+  })
+  .strict();
+export type BotMemoryEntry = z.infer<typeof BotMemoryEntrySchema>;
+
+export const TeamKnowledgeStatusSchema = z.enum(["pending_review", "approved", "rejected"]);
+export type TeamKnowledgeStatus = z.infer<typeof TeamKnowledgeStatusSchema>;
+
+export const TeamKnowledgeProposalSchema = z
+  .object({
+    id: IdSchema,
+    botId: IdSchema,
+    proposedBy: UserSchema,
+    content: MemoryContentSchema,
+    status: TeamKnowledgeStatusSchema,
+    createdAtIso: IsoTimestampSchema,
+    reviewedAtIso: IsoTimestampSchema.optional()
+  })
+  .strict();
+export type TeamKnowledgeProposal = z.infer<typeof TeamKnowledgeProposalSchema>;
+
+export const ApprovalActionKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(1000)
+  .refine((value) => !value.includes("*"), {
+    message: "A requested actionKey must name one concrete action, not a wildcard pattern."
+  });
+
+export const PendingApprovalStatusSchema = z.enum([
+  "pending",
+  "allow_once",
+  "always_allow",
+  "deny",
+  "expired"
+]);
+export type PendingApprovalStatus = z.infer<typeof PendingApprovalStatusSchema>;
+
+export const PendingApprovalRecordSchema = z
+  .object({
+    id: IdSchema,
+    decisionId: IdSchema,
+    sessionId: IdSchema,
+    turnId: IdSchema,
+    toolCallId: IdSchema,
+    botId: IdSchema,
+    actionKey: ApprovalActionKeySchema,
+    parameters: z.record(z.unknown()),
+    readOnlyHint: z.boolean(),
+    isGroupChat: z.boolean(),
+    originatingUser: UserSchema,
+    isBackgroundRoutine: z.boolean(),
+    isProactiveBackground: z.boolean().default(false),
+    expiresAtIso: IsoTimestampSchema.optional(),
+    status: PendingApprovalStatusSchema,
+    reason: z.string().min(1),
+    createdAtIso: IsoTimestampSchema,
+    resolvedAtIso: IsoTimestampSchema.optional()
+  })
+  .strict();
+export type PendingApprovalRecord = z.infer<typeof PendingApprovalRecordSchema>;
+
+export const CheckpointStatusSchema = z.enum([
+  "running",
+  "waiting_approval",
+  "needs_reconciliation",
+  "completed",
+  "failed"
+]);
+export type CheckpointStatus = z.infer<typeof CheckpointStatusSchema>;
+
+/**
+ * `actionDescriptor` is the canonical action the step is bound to, if it needs approval.
+ * `claimOwner` is the runtime executing a `running` step.
+ */
+export const CheckpointRecordSchema = z
+  .object({
+    turnId: IdSchema,
+    sessionId: IdSchema,
+    botId: IdSchema,
+    stepIndex: z.number().int().nonnegative(),
+    status: CheckpointStatusSchema,
+    idempotencyKey: IdSchema,
+    stateJson: z.string(),
+    updatedAtIso: IsoTimestampSchema,
+    actionDescriptor: z.string().optional(),
+    claimOwner: IdSchema.optional()
+  })
+  .strict();
+export type CheckpointRecord = z.infer<typeof CheckpointRecordSchema>;
+
+export interface AuditCorrelationRecord {
+  conversationId: ConversationId;
+  turnId: TurnId;
+  toolCallId?: ToolCallId | undefined;
+  decisionId?: DecisionId | undefined;
+}
+
+export const AuditCorrelationSchema: z.ZodType<
+  AuditCorrelationRecord,
+  z.ZodTypeDef,
+  unknown
+> = z
+  .object({
+    conversationId: IdSchema.transform(asConversationId),
+    turnId: IdSchema.transform(asTurnId),
+    toolCallId: IdSchema.transform(asToolCallId).optional(),
+    decisionId: IdSchema.transform(asDecisionId).optional()
+  })
+  .strict();
+
+export const AuditLogRecordSchema = z
+  .object({
+    id: IdSchema,
+    timestampIso: IsoTimestampSchema,
+    eventType: z.enum([
+      "bot_lifecycle",
+      "tool_call",
+      "approval_decision",
+      "proactive_check",
+      "context_compaction",
+      "session_lifecycle",
+      "turn_lifecycle",
+      "memory_change",
+      "rule_change"
+    ]),
+    correlation: AuditCorrelationSchema,
+    summary: z.string().min(1)
+  })
+  .strict();
+export type AuditLogRecord = z.infer<typeof AuditLogRecordSchema>;
+
+export const ActionRecordingKindSchema = z.enum([
+  "shell_command",
+  "browser_navigation",
+  "guardrail",
+  "delegation",
+  "voice_call",
+  "skill_activated"
+]);
+export type ActionRecordingKind = z.infer<typeof ActionRecordingKindSchema>;
+
+export const ActionRecordingEventSchema = z
+  .object({
+    id: IdSchema,
+    timestampIso: IsoTimestampSchema,
+    surface: z.literal("requena_bots"),
+    eventKind: ActionRecordingKindSchema,
+    correlation: AuditCorrelationSchema,
+    metadata: z.record(z.union([z.string(), z.number(), z.boolean()])),
+    sanitizedShellExcerpt: z.string().optional()
+  })
+  .strict();
+export type ActionRecordingEvent = z.infer<typeof ActionRecordingEventSchema>;
+
+export const DaemonSseEventSchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("turn_started"),
+      sessionId: IdSchema,
+      turnId: IdSchema,
+      botId: IdSchema,
+      userMessage: MessageRecordSchema,
+      activeTokens: z.number().int().nonnegative()
+    })
+    .strict(),
+  z.object({ type: z.literal("status"), turnId: IdSchema, message: z.string() }).strict(),
+  z.object({ type: z.literal("text_delta"), turnId: IdSchema, text: z.string() }).strict(),
+  z
+    .object({
+      type: z.literal("compaction_triggered"),
+      sessionId: IdSchema,
+      turnId: IdSchema,
+      tokensBefore: z.number().int().nonnegative(),
+      tokensAfter: z.number().int().nonnegative(),
+      compactionCount: z.number().int().positive()
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("approval_required"),
+      turnId: IdSchema,
+      approval: PendingApprovalRecordSchema
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("turn_completed"),
+      sessionId: IdSchema,
+      turnId: IdSchema,
+      message: MessageRecordSchema,
+      activeTokens: z.number().int().nonnegative(),
+      providerInputTokens: z.number().int().nonnegative(),
+      providerOutputTokens: z.number().int().nonnegative()
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("error"),
+      turnId: IdSchema,
+      code: z.enum(["provider_error", "aborted", "internal_error"]),
+      message: z.string()
+    })
+    .strict()
+]);
+export type DaemonSseEvent = z.infer<typeof DaemonSseEventSchema>;
+
+/** `modelHint: null` clears the hint so the provider CLI falls back to its own default model. */
+export const BotPatchSchema = z
+  .object({
+    appearance: RalseiAppearanceSchema.partial().optional(),
+    provider: SubscriptionProviderSchema.optional(),
+    modelHint: ModelHintSchema.nullable().optional(),
+    roleTitle: z.string().trim().min(1).max(120).optional(),
+    proactivity: z.object({ enabled: z.boolean() }).strict().optional(),
+    compaction: z
+      .object({
+        autoCompactAtTokens: z
+          .number()
+          .int()
+          .min(CONTEXT_COMPACTION_MIN_TOKENS)
+          .max(CONTEXT_COMPACTION_MAX_TOKENS)
+      })
+      .strict()
+      .optional()
+  })
+  .strict()
+  .refine((patch) => Object.values(patch).some((value) => value !== undefined), {
+    message: "A bot patch must change at least one field."
+  });
+export type BotPatch = z.infer<typeof BotPatchSchema>;
+
+export const CreateSessionRequestSchema = z
+  .object({
+    botIds: BotIdsSchema,
+    isGroupChat: z.boolean().optional(),
+    title: z.string().trim().min(1).max(200).optional()
+  })
+  .strict()
+  .refine(
+    (request) =>
+      request.isGroupChat === undefined ||
+      request.isGroupChat === request.botIds.length >= MIN_GROUP_CHAT_BOTS,
+    { message: "Group chats need 2-6 bots and 1:1 chats need exactly one." }
+  );
+export type CreateSessionRequest = z.infer<typeof CreateSessionRequestSchema>;
+
+export const SendMessageRequestSchema = z
+  .object({
+    content: z
+      .string()
+      .max(MAX_MESSAGE_CHARS)
+      .refine((value) => value.trim().length > 0, { message: "Message content cannot be blank." }),
+    botId: IdSchema.optional(),
+    user: UserSchema.optional()
+  })
+  .strict();
+export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>;
+
+export const PutAccountMemoryRequestSchema = z.object({ value: MemoryContentSchema }).strict();
+export type PutAccountMemoryRequest = z.infer<typeof PutAccountMemoryRequestSchema>;
+
+export const CreateBotMemoryRequestSchema = z
+  .object({
+    category: BotMemoryCategorySchema,
+    content: MemoryContentSchema,
+    validFromIso: IsoTimestampSchema.optional(),
+    validUntilIso: IsoTimestampSchema.optional()
+  })
+  .strict();
+export type CreateBotMemoryRequest = z.infer<typeof CreateBotMemoryRequestSchema>;
+
+export const CreateKnowledgeProposalRequestSchema = z
+  .object({ botId: IdSchema, proposedBy: UserSchema, content: MemoryContentSchema })
+  .strict();
+export type CreateKnowledgeProposalRequest = z.infer<typeof CreateKnowledgeProposalRequestSchema>;
+
+export const ReviewKnowledgeRequestSchema = z
+  .object({ status: z.enum(["approved", "rejected"]) })
+  .strict();
+export type ReviewKnowledgeRequest = z.infer<typeof ReviewKnowledgeRequestSchema>;
+
+/**
+ * `isBackgroundRoutine` covers owner-created routines and handoffs, which may ask for writes but expire.
+ * `isProactiveBackground` marks self-initiated checks, which stay opt-in and read-only.
+ */
+export const CreateApprovalRequestSchema = z
+  .object({
+    sessionId: IdSchema,
+    turnId: IdSchema,
+    toolCallId: IdSchema,
+    botId: IdSchema,
+    actionKey: ApprovalActionKeySchema,
+    parameters: z.record(z.unknown()).default({}),
+    readOnlyHint: z.boolean().default(false),
+    originatingUser: UserSchema.optional(),
+    isBackgroundRoutine: z.boolean().default(false),
+    isProactiveBackground: z.boolean().default(false)
+  })
+  .strict();
+export type CreateApprovalRequest = z.input<typeof CreateApprovalRequestSchema>;
+
+export const DecideApprovalRequestSchema = z
+  .object({ action: ApprovalUserActionSchema, user: UserSchema.default(DEFAULT_OWNER_USER) })
+  .strict();
+export type DecideApprovalRequest = z.infer<typeof DecideApprovalRequestSchema>;
+
+export const CreateApprovalRuleRequestSchema = z
+  .object({
+    id: z.string().trim().min(1).max(128).optional(),
+    kind: z.enum(["ask_first", "allow_automatically"]),
+    actionPattern: z.string(),
+    boundSkillHash: z.string().optional(),
+    lockedByOwner: z.boolean().optional()
+  })
+  .strict();
+export type CreateApprovalRuleRequest = z.infer<typeof CreateApprovalRuleRequestSchema>;
+
+function defineSpecialist(profile: z.input<typeof BotProfileSchema>): BotProfile {
+  return Object.freeze(BotProfileSchema.parse(profile));
+}
+
+export const DEFAULT_SPECIALIST_FLEET: readonly BotProfile[] = Object.freeze([
+  defineSpecialist({
+    id: "research",
+    name: "Research Bot",
+    roleTitle: "Research & analysis",
+    provider: "claude",
+    securityZoneId: "Web",
+    appearance: { accentGlowColor: "#69eabc" }
+  }),
+  defineSpecialist({
+    id: "copy",
+    name: "Copy Bot",
+    roleTitle: "Writing & editing",
+    provider: "antigravity",
+    securityZoneId: "Docs",
+    appearance: {
+      wearingHat: true,
+      furVariant: "shadow",
+      hatColor: "#9474e9",
+      glassesColor: "#decaff",
+      robeColor: "#8e75dd",
+      scarfColor: "#ffae85",
+      accentGlowColor: "#b896ff"
+    }
+  }),
+  defineSpecialist({
+    id: "code",
+    name: "Code Bot",
+    roleTitle: "Software development",
+    provider: "codex",
+    securityZoneId: "Dev",
+    appearance: {
+      robeColor: "#568ff5",
+      glassesColor: "#4266bc",
+      scarfColor: "#67dce3",
+      accentGlowColor: "#74baff"
+    }
+  }),
+  defineSpecialist({
+    id: "design",
+    name: "Design Bot",
+    roleTitle: "Visual design",
+    provider: "codex",
+    modelHint: "gpt-6.3-astra",
+    securityZoneId: "Studio",
+    appearance: {
+      wearingHat: true,
+      hatColor: "#ed819d",
+      robeColor: "#dd6c95",
+      glassesColor: "#bf477d",
+      scarfColor: "#ffb660",
+      accentGlowColor: "#ff9aba"
+    }
+  }),
+  defineSpecialist({
+    id: "ops",
+    name: "Ops Bot",
+    roleTitle: "Operations",
+    provider: "codex",
+    securityZoneId: "Local",
+    appearance: {
+      furVariant: "shadow",
+      glassesColor: "#ffd083",
+      robeColor: "#de843e",
+      scarfColor: "#71d9b8",
+      accentGlowColor: "#ffb661"
+    }
+  })
+]);

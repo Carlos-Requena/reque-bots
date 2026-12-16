@@ -2,12 +2,20 @@ import { z } from "zod";
 import type { BotProfile, SubscriptionProvider } from "./bot.js";
 import type { ConversationId, SecurityZoneId, TurnId } from "./ids.js";
 
+/** Structural subset of the platform AbortSignal, so this package needs neither DOM nor Node types. */
+export interface TurnAbortSignal {
+  readonly aborted: boolean;
+  addEventListener(type: "abort", listener: () => void): void;
+  removeEventListener(type: "abort", listener: () => void): void;
+}
+
 export interface ProviderTurnRequest {
   readonly bot: BotProfile;
   readonly conversationId: ConversationId;
   readonly turnId: TurnId;
   readonly prompt: string;
   readonly workingDirectory?: string;
+  readonly signal?: TurnAbortSignal;
 }
 
 export type ProviderStreamChunk =

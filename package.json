@@ -13,6 +13,7 @@
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "dev:client": "pnpm --filter @requena-bots/client dev",
+    "dev:daemon": "tsc -b apps/daemon && node apps/daemon/dist/server.js",
     "build:client": "pnpm --filter @requena-bots/client build"
   },
   "devDependencies": {

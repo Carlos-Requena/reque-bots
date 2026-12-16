@@ -1,0 +1,52 @@
+export const BYTES_PER_TOKEN = 4;
+
+/** Estimates tokens from UTF-8 bytes, which counts accented, CJK, and emoji text conservatively. */
+export function estimateTokens(text: string): number {
+  return Math.ceil(Buffer.byteLength(text, "utf8") / BYTES_PER_TOKEN);
+}
+
+function isContinuationByte(byte: number | undefined): boolean {
+  return ((byte ?? 0) & 0xc0) === 0x80;
+}
+
+/** Truncates to at most `maxBytes` UTF-8 bytes, marker included, without splitting a character. */
+export function truncateUtf8(text: string, maxBytes: number, marker = "…"): string {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) {
+    return text;
+  }
+  let end = Math.max(0, maxBytes - Buffer.byteLength(marker, "utf8"));
+  while (end > 0 && isContinuationByte(bytes[end])) {
+    end -= 1;
+  }
+  return bytes.subarray(0, end).toString("utf8") + marker;
+}
+
+export interface BoundedText {
+  readonly text: string;
+  readonly omittedBytes: number;
+}
+
+const HEAD_SHARE = 0.75;
+const OMISSION_MARKER_BYTES = 64;
+
+/** Cuts the middle out of a text so that it fits `maxBytes`, marker included. */
+export function boundMiddleUtf8(text: string, maxBytes: number): BoundedText {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) {
+    return { text, omittedBytes: 0 };
+  }
+  const available = Math.max(0, maxBytes - OMISSION_MARKER_BYTES);
+  let headEnd = Math.floor(available * HEAD_SHARE);
+  let tailStart = bytes.length - (available - headEnd);
+  while (headEnd > 0 && isContinuationByte(bytes[headEnd])) {
+    headEnd -= 1;
+  }
+  while (tailStart < bytes.length && isContinuationByte(bytes[tailStart])) {
+    tailStart += 1;
+  }
+  const omittedBytes = tailStart - headEnd;
+  const head = bytes.subarray(0, headEnd).toString("utf8");
+  const tail = bytes.subarray(tailStart).toString("utf8");
+  return { text: `${head}\n[... ${omittedBytes} bytes omitted ...]\n${tail}`, omittedBytes };
+}

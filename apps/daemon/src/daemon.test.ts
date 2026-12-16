@@ -1,0 +1,798 @@
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ProviderRegistry } from "@requena-bots/providers";
+import {
+  DaemonSseEventSchema,
+  DEFAULT_SPECIALIST_FLEET,
+  SessionDetailSchema,
+  SessionRecordSchema,
+  type DaemonSseEvent,
+  type ProviderStreamChunk,
+  type ProviderTurnRequest,
+  type SubscriptionProvider
+} from "@requena-bots/shared";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseDaemonArguments } from "./config.js";
+import { createDaemonServer, type DaemonServer, type DaemonServerOptions } from "./index.js";
+import { isAuthorized, isTrustedHostname, isTrustedOrigin } from "./network.js";
+
+type TurnScript = (request: ProviderTurnRequest) => AsyncIterable<ProviderStreamChunk>;
+
+const TOKEN = "correct-horse-battery-staple";
+
+let directory = "";
+let daemons: DaemonServer[] = [];
+let healthChecks = 0;
+let turns: ProviderTurnRequest[] = [];
+let script: TurnScript;
+
+async function* defaultScript(): AsyncGenerator<ProviderStreamChunk> {
+  yield { type: "status", message: "Thinking" };
+  yield { type: "text_delta", text: "Hola " };
+  yield { type: "text_delta", text: "🐐\n\nbye" };
+  yield { type: "completed", estimatedInputTokens: 20, estimatedOutputTokens: 4 };
+}
+
+function fakeProviders(): ProviderRegistry {
+  const registry = new ProviderRegistry();
+  const providers: readonly SubscriptionProvider[] = ["codex", "claude", "antigravity"];
+  for (const provider of providers) {
+    registry.register({
+      provider,
+      async checkHealth() {
+        healthChecks += 1;
+        return { provider, available: true, binaryOrSdk: "fake", detail: "fake" };
+      },
+      runTurn(request) {
+        turns.push(request);
+        return script(request);
+      }
+    });
+  }
+  return registry;
+}
+
+async function start(options: Partial<DaemonServerOptions> = {}): Promise<string> {
+  const daemon = createDaemonServer({
+    databasePath: join(directory, "daemon.sqlite"),
+    providers: fakeProviders(),
+    ...options,
+    config: { port: 0, ...options.config }
+  });
+  daemons.push(daemon);
+  return (await daemon.listen()).url;
+}
+
+function send(url: string, method: string, body?: unknown, headers: HeadersInit = {}): Promise<Response> {
+  return fetch(url, {
+    method,
+    headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+}
+
+function createCertificate(): { readonly tlsCertPath: string; readonly tlsKeyPath: string } {
+  const tlsCertPath = join(directory, "cert.pem");
+  const tlsKeyPath = join(directory, "key.pem");
+  execFileSync(
+    "openssl",
+    [
+      ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost"],
+      ...["-keyout", tlsKeyPath, "-out", tlsCertPath]
+    ],
+    { stdio: "ignore" }
+  );
+  return { tlsCertPath, tlsKeyPath };
+}
+
+async function openStream(url: string, sessionId: string): Promise<IncomingMessage> {
+  const request = httpRequest(`${url}/api/sessions/${sessionId}/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" }
+  });
+  request.end(JSON.stringify({ content: "Go" }));
+  const [response] = (await once(request, "response")) as [IncomingMessage];
+  return response;
+}
+
+async function readJson(response: Response): Promise<unknown> {
+  return response.json();
+}
+
+async function createSession(url: string, botIds: readonly string[]): Promise<string> {
+  const response = await send(`${url}/api/sessions`, "POST", { botIds });
+  expect(response.status).toBe(201);
+  return SessionRecordSchema.parse(await readJson(response)).id;
+}
+
+function parseSse(text: string): readonly DaemonSseEvent[] {
+  return text
+    .split("\n\n")
+    .filter((block) => block.startsWith("event: "))
+    .map((block) => {
+      const [eventLine = "", dataLine = ""] = block.split("\n");
+      const event = DaemonSseEventSchema.parse(JSON.parse(dataLine.slice("data: ".length)));
+      expect(eventLine).toBe(`event: ${event.type}`);
+      return event;
+    });
+}
+
+async function sendMessage(
+  url: string,
+  sessionId: string,
+  content: string
+): Promise<readonly DaemonSseEvent[]> {
+  const response = await send(`${url}/api/sessions/${sessionId}/messages`, "POST", { content });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toContain("text/event-stream");
+  return parseSse(await response.text());
+}
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "requena-daemon-"));
+  daemons = [];
+  healthChecks = 0;
+  turns = [];
+  script = defaultScript;
+});
+
+afterEach(async () => {
+  await Promise.all(daemons.map((daemon) => daemon.close()));
+  rmSync(directory, { recursive: true });
+});
+
+describe("bots and health", () => {
+  it("reports provider health and caches the checks", async () => {
+    const url = await start();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect(await readJson(await fetch(`${url}/api/health`))).toMatchObject({
+        status: "ok",
+        providers: [{ provider: "codex" }, { provider: "claude" }, { provider: "antigravity" }]
+      });
+    }
+    expect(healthChecks).toBe(3);
+  });
+
+  it("lists, registers, and patches bots with strict validation", async () => {
+    const url = await start();
+    expect(await readJson(await fetch(`${url}/api/bots`))).toEqual({
+      bots: DEFAULT_SPECIALIST_FLEET
+    });
+    const bot = {
+      id: "legal",
+      name: "Legal Bot",
+      roleTitle: "Contracts",
+      provider: "claude",
+      securityZoneId: "../../etc"
+    };
+    expect((await send(`${url}/api/bots`, "POST", bot)).status).toBe(201);
+    expect((await send(`${url}/api/bots`, "POST", bot)).status).toBe(409);
+    expect((await send(`${url}/api/bots`, "POST", { ...bot, id: "x", admin: true })).status).toBe(400);
+
+    const patched = await send(`${url}/api/bots/legal`, "PATCH", {
+      compaction: { autoCompactAtTokens: 60_000 },
+      proactivity: { enabled: true }
+    });
+    expect(await readJson(patched)).toMatchObject({
+      compaction: { autoCompactAtTokens: 60_000 },
+      proactivity: { enabled: true, allowedToolAccess: "read_only" }
+    });
+    const invalid = await send(`${url}/api/bots/legal`, "PATCH", {
+      compaction: { autoCompactAtTokens: 99_000 }
+    });
+    expect(invalid.status).toBe(400);
+    expect(await readJson(invalid)).toMatchObject({
+      error: { code: "invalid", issues: [expect.stringContaining("autoCompactAtTokens")] }
+    });
+    expect((await send(`${url}/api/bots/ghost`, "PATCH", { provider: "codex" })).status).toBe(404);
+
+    await sendMessage(url, await createSession(url, ["legal"]), "Hi");
+    expect(turns[0]?.workingDirectory?.startsWith(join(directory, "workspaces", "-etc-"))).toBe(true);
+    expect(readdirSync(join(directory, "workspaces"))).toHaveLength(1);
+  });
+});
+
+describe("sessions and streaming", () => {
+  it("streams server-sent events and persists the turn", async () => {
+    const url = await start();
+    const id = await createSession(url, ["research"]);
+    const events = await sendMessage(url, id, "Hola");
+    expect(events.map((event) => event.type)).toEqual([
+      "turn_started",
+      "status",
+      "text_delta",
+      "text_delta",
+      "turn_completed"
+    ]);
+    const detail = SessionDetailSchema.parse(
+      await readJson(await fetch(`${url}/api/sessions/${id}`))
+    );
+    expect(detail.messages.map((message) => message.content)).toEqual(["Hola", "Hola 🐐\n\nbye"]);
+    expect(await readJson(await fetch(`${url}/api/sessions`))).toMatchObject({
+      sessions: [{ id, activeTokens: detail.session.activeTokens }]
+    });
+  });
+
+  it("delivers the first delta before the turn finishes", async () => {
+    const url = await start();
+    const id = await createSession(url, ["research"]);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    script = async function* () {
+      yield { type: "text_delta", text: "early" };
+      await gate;
+      yield { type: "completed", estimatedInputTokens: 1, estimatedOutputTokens: 1 };
+    };
+    const response = await send(`${url}/api/sessions/${id}/messages`, "POST", { content: "Go" });
+    const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader();
+    let received = "";
+    while (!received.includes("early")) {
+      received += (await reader?.read())?.value ?? "";
+    }
+    expect(received).not.toContain("turn_completed");
+    release();
+    for (let next = await reader?.read(); next?.done === false; next = await reader?.read()) {
+      received += next.value;
+    }
+    expect(received).toContain("turn_completed");
+  });
+
+  it("auto-compacts over HTTP, compacts on demand, and resets", async () => {
+    const url = await start();
+    const id = await createSession(url, ["code"]);
+    await sendMessage(url, id, "word ".repeat(40_000));
+    const events = await sendMessage(url, id, "word ".repeat(10_000));
+    const compaction = events.find((event) => event.type === "compaction_triggered");
+    expect(compaction).toMatchObject({ compactionCount: 1 });
+
+    await sendMessage(url, id, "short");
+    const compacted = await send(`${url}/api/sessions/${id}/compact`, "POST");
+    expect(await readJson(compacted)).toMatchObject({
+      compacted: true,
+      session: { compactionCount: 2 }
+    });
+
+    const reset = await send(`${url}/api/sessions/${id}/reset`, "POST");
+    expect(await readJson(reset)).toMatchObject({
+      session: { activeTokens: 0, compactedSummary: null }
+    });
+    expect((await send(`${url}/api/sessions/ghost/reset`, "POST")).status).toBe(404);
+  });
+
+  it("returns JSON errors before streaming and an SSE error event after it starts", async () => {
+    const url = await start();
+    const missing = await send(`${url}/api/sessions/ghost/messages`, "POST", { content: "Hi" });
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("content-type")).toContain("application/json");
+
+    const id = await createSession(url, ["code"]);
+    expect((await send(`${url}/api/sessions/${id}/messages`, "POST", { content: " " })).status).toBe(
+      400
+    );
+    script = async function* () {
+      yield { type: "error", message: "not signed in" };
+    };
+    expect((await sendMessage(url, id, "Hi")).at(-1)).toMatchObject({
+      type: "error",
+      message: "not signed in"
+    });
+  });
+
+  it("finishes and persists a turn whose client disconnected", async () => {
+    const url = await start();
+    const id = await createSession(url, ["code"]);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    script = async function* () {
+      yield { type: "text_delta", text: "long answer" };
+      await gate;
+      yield { type: "completed", estimatedInputTokens: 1, estimatedOutputTokens: 1 };
+    };
+    const controller = new AbortController();
+    const response = await fetch(`${url}/api/sessions/${id}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "Go" }),
+      signal: controller.signal
+    });
+    expect(response.status).toBe(200);
+    expect((await send(`${url}/api/sessions/${id}/messages`, "POST", { content: "2" })).status).toBe(
+      409
+    );
+    controller.abort();
+    release();
+    await expect
+      .poll(async () => {
+        const body = await readJson(await fetch(`${url}/api/sessions/${id}`));
+        return SessionDetailSchema.parse(body).messages.map((message) => message.role);
+      })
+      .toEqual(["user", "assistant"]);
+  });
+
+  it("detaches a stalled SSE client once its queue overflows and still persists the turn", async () => {
+    const url = await start({ maxSseQueueBytes: 256 * 1024 });
+    const id = await createSession(url, ["code"]);
+    const chunk = "x".repeat(64 * 1024);
+    let produced = 0;
+    script = async function* () {
+      for (; produced < 400; produced += 1) {
+        yield { type: "text_delta", text: chunk };
+        if (produced % 10 === 0) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      }
+      yield { type: "completed", estimatedInputTokens: 1, estimatedOutputTokens: 1 };
+    };
+    const stalled = await openStream(url, id);
+    stalled.pause();
+    const closed = new Promise<Error>((resolve) => stalled.once("error", resolve));
+    await expect
+      .poll(
+        async () => {
+          const body = await readJson(await fetch(`${url}/api/sessions/${id}`));
+          return SessionDetailSchema.parse(body).messages.at(-1)?.content.length;
+        },
+        { timeout: 10_000 }
+      )
+      .toBe(400 * chunk.length);
+    expect(produced).toBe(400);
+
+    stalled.resume();
+    expect(await closed).toMatchObject({ code: "ECONNRESET" });
+    expect(stalled.complete).toBe(false);
+    script = defaultScript;
+    expect((await sendMessage(url, id, "Next")).at(-1)?.type).toBe("turn_completed");
+  }, 20_000);
+
+  it("delivers every event in order to a slow client that catches up", async () => {
+    const url = await start();
+    const id = await createSession(url, ["code"]);
+    script = async function* () {
+      for (let index = 0; index < 40; index += 1) {
+        yield { type: "text_delta", text: `${index}:${"y".repeat(64 * 1024)}` };
+      }
+      yield { type: "completed", estimatedInputTokens: 1, estimatedOutputTokens: 1 };
+    };
+    const slow = await openStream(url, id);
+    slow.pause();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    let received = "";
+    slow.setEncoding("utf8").on("data", (text: string) => {
+      received += text;
+    });
+    slow.resume();
+    await once(slow, "end");
+    const events = parseSse(received);
+    expect(
+      events.flatMap((event) => (event.type === "text_delta" ? [event.text.split(":")[0]] : []))
+    ).toEqual(Array.from({ length: 40 }, (_, index) => String(index)));
+    expect(events.at(-1)?.type).toBe("turn_completed");
+  });
+
+  it("cancels running turns on shutdown and keeps state for the next start", async () => {
+    const url = await start();
+    const id = await createSession(url, ["code"]);
+    script = async function* (request) {
+      yield { type: "text_delta", text: "working" };
+      await new Promise<void>((resolve) => {
+        request.signal?.addEventListener("abort", () => resolve());
+      });
+      yield { type: "error", message: "cancelled" };
+    };
+    const response = await send(`${url}/api/sessions/${id}/messages`, "POST", { content: "Go" });
+    const text = response.text();
+    await daemons.pop()?.close();
+    expect(parseSse(await text).at(-1)).toMatchObject({ type: "error", code: "aborted" });
+
+    const restarted = await start();
+    const body = await readJson(await fetch(`${restarted}/api/sessions/${id}`));
+    expect(SessionDetailSchema.parse(body).messages).toHaveLength(1);
+  });
+});
+
+describe("memory, approvals, rules, and exports", () => {
+  it("serves all three memory levels", async () => {
+    const url = await start();
+    const key = encodeURIComponent("home/city");
+    expect(
+      await readJson(await send(`${url}/api/memory/account/${key}`, "PUT", { value: "Valencia" }))
+    ).toMatchObject({ key: "home/city", value: "Valencia" });
+    expect(
+      (
+        await send(`${url}/api/memory/bots/ops`, "POST", {
+          category: "rule",
+          content: "Ask before deploys"
+        })
+      ).status
+    ).toBe(201);
+    const proposal = await readJson(
+      await send(`${url}/api/memory/knowledge`, "POST", {
+        botId: "ops",
+        proposedBy: "ana",
+        content: "Deploys on Tuesday"
+      })
+    );
+    expect(proposal).toMatchObject({ status: "pending_review" });
+    const { id } = proposal as { readonly id: string };
+    const review = `${url}/api/memory/knowledge/${id}/review`;
+    expect(await readJson(await send(review, "POST", { status: "approved" }))).toMatchObject({
+      status: "approved"
+    });
+    expect((await send(review, "POST", { status: "rejected" })).status).toBe(409);
+
+    expect(await readJson(await fetch(`${url}/api/memory?botId=ops`))).toMatchObject({
+      account: [{ key: "home/city" }],
+      bots: [{ content: "Ask before deploys" }],
+      knowledge: [{ status: "approved" }]
+    });
+    expect(await readJson(await fetch(`${url}/api/memory?botId=code`))).toMatchObject({ bots: [] });
+    expect(await readJson(await fetch(`${url}/api/memory/knowledge`))).toMatchObject({
+      knowledge: [{ id }]
+    });
+  });
+
+  it("creates and decides approvals, then honors the stored rule", async () => {
+    const url = await start();
+    const sessionId = await createSession(url, ["ops"]);
+    const call = {
+      sessionId,
+      turnId: "=1+1",
+      toolCallId: "tool",
+      botId: "ops",
+      actionKey: "mail.send"
+    };
+    const requested = await send(`${url}/api/approvals`, "POST", call);
+    expect(requested.status).toBe(201);
+    const { approval } = (await readJson(requested)) as { readonly approval: { readonly id: string } };
+    expect(await readJson(await fetch(`${url}/api/approvals?status=pending`))).toMatchObject({
+      approvals: [{ id: approval.id }]
+    });
+    expect((await fetch(`${url}/api/approvals?status=bogus`)).status).toBe(400);
+
+    const decide = `${url}/api/approvals/${approval.id}/decide`;
+    expect((await send(decide, "POST", { action: "sudo" })).status).toBe(400);
+    expect(await readJson(await send(decide, "POST", { action: "always_allow" }))).toMatchObject({
+      status: "always_allow"
+    });
+    expect((await send(decide, "POST", { action: "deny" })).status).toBe(409);
+    expect(
+      await readJson(
+        await send(`${url}/api/approvals`, "POST", { ...call, toolCallId: "tool-2" })
+      )
+    ).toEqual({ verdict: "allow", reason: expect.stringContaining("allow_automatically") });
+
+    expect(
+      (await send(`${url}/api/rules`, "POST", { kind: "ask_first", actionPattern: "mail.*" })).status
+    ).toBe(201);
+    expect(
+      (await send(`${url}/api/rules`, "POST", { kind: "ask_first", actionPattern: "a*b" })).status
+    ).toBe(400);
+    expect(await readJson(await fetch(`${url}/api/rules`))).toMatchObject({
+      rules: [{ kind: "allow_automatically" }, { kind: "ask_first" }]
+    });
+    expect(
+      await readJson(
+        await send(`${url}/api/approvals`, "POST", { ...call, toolCallId: "tool-3" })
+      )
+    ).toMatchObject({ verdict: "ask" });
+
+    const csv = await fetch(`${url}/api/audit?format=csv`);
+    expect(csv.headers.get("content-type")).toContain("text/csv");
+    expect(csv.headers.get("content-disposition")).toContain("requena-audit.csv");
+    expect(await csv.text()).toContain('"\'=1+1"');
+    expect(await readJson(await fetch(`${url}/api/audit`))).toMatchObject({
+      events: expect.arrayContaining([expect.objectContaining({ eventType: "approval_decision" })])
+    });
+    expect((await fetch(`${url}/api/audit?format=xml`)).status).toBe(400);
+    expect(await readJson(await fetch(`${url}/api/telemetry`))).toMatchObject({
+      events: expect.arrayContaining([expect.objectContaining({ eventKind: "guardrail" })])
+    });
+  });
+
+  it("answers an approval retry with the same record and a conflicting one with 409", async () => {
+    const url = await start();
+    const call = {
+      sessionId: await createSession(url, ["ops"]),
+      turnId: "t",
+      toolCallId: "c",
+      botId: "ops",
+      actionKey: "mail.send",
+      parameters: { to: "ana", cc: ["bo"] }
+    };
+    const created = await send(`${url}/api/approvals`, "POST", call);
+    expect(created.status).toBe(201);
+    const { approval } = (await readJson(created)) as { readonly approval: unknown };
+    const retried = await send(`${url}/api/approvals`, "POST", {
+      ...call,
+      parameters: { cc: ["bo"], to: "ana" }
+    });
+    expect(retried.status).toBe(200);
+    expect(await readJson(retried)).toMatchObject({ approval, isReplay: true });
+    const conflicting = await send(`${url}/api/approvals`, "POST", {
+      ...call,
+      parameters: { to: "eve", cc: ["bo"] }
+    });
+    expect(conflicting.status).toBe(409);
+    expect(await readJson(conflicting)).toMatchObject({ error: { code: "conflict" } });
+    const { approvals } = (await readJson(await fetch(`${url}/api/approvals`))) as {
+      readonly approvals: readonly unknown[];
+    };
+    expect(approvals).toEqual([approval]);
+  });
+
+  it("blocks permanent grants and other users in group chats", async () => {
+    const url = await start();
+    const sessionId = await createSession(url, ["ops", "code"]);
+    const { approval } = (await readJson(
+      await send(`${url}/api/approvals`, "POST", {
+        sessionId,
+        turnId: "t",
+        toolCallId: "c",
+        botId: "ops",
+        actionKey: "mail.send",
+        originatingUser: "carlos"
+      })
+    )) as { readonly approval: { readonly id: string } };
+    const decide = `${url}/api/approvals/${approval.id}/decide`;
+    expect((await send(decide, "POST", { action: "always_allow", user: "carlos" })).status).toBe(403);
+    expect((await send(decide, "POST", { action: "allow_once", user: "mallory" })).status).toBe(403);
+    expect((await send(decide, "POST", { action: "allow_once", user: "carlos" })).status).toBe(200);
+  });
+});
+
+describe("network security", () => {
+  it("refuses to start on 0.0.0.0 without a token", () => {
+    for (const bearerToken of [undefined, "", "   "]) {
+      expect(() =>
+        createDaemonServer({
+          databasePath: join(directory, "never.sqlite"),
+          config: { bindHost: "0.0.0.0", port: 0 },
+          bearerToken
+        })
+      ).toThrow("requires a non-empty bearer token");
+    }
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it("refuses to serve plaintext on 0.0.0.0 unless the insecure opt-in is set", () => {
+    for (const insecure of [{}, { allowInsecureLanForTests: false }]) {
+      expect(() =>
+        createDaemonServer({
+          databasePath: join(directory, "never.sqlite"),
+          config: { bindHost: "0.0.0.0", port: 0 },
+          bearerToken: TOKEN,
+          ...insecure
+        })
+      ).toThrow("requires TLS");
+    }
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it("rejects incomplete or mismatched TLS credentials before touching the database", () => {
+    const { tlsCertPath } = createCertificate();
+    const attempt = (options: Partial<DaemonServerOptions>): (() => DaemonServer) => () =>
+      createDaemonServer({
+        databasePath: join(directory, "never.sqlite"),
+        bearerToken: TOKEN,
+        ...options
+      });
+    expect(attempt({ config: { bindHost: "0.0.0.0", tlsCertPath } })).toThrow("both a certificate");
+    const cert = readFileSync(tlsCertPath);
+    expect(attempt({ tls: { cert, key: "not a key" } })).toThrow();
+    expect(readdirSync(directory)).not.toContain("never.sqlite");
+  });
+
+  it("serves HTTPS on 0.0.0.0 and never answers plaintext there", async () => {
+    const { tlsCertPath, tlsKeyPath } = createCertificate();
+    const url = await start({
+      config: {
+        bindHost: "0.0.0.0",
+        port: 0,
+        allowPrivateNetworkClients: true,
+        tlsCertPath,
+        tlsKeyPath
+      },
+      bearerToken: TOKEN
+    });
+    expect(url).toMatch(/^https:/);
+    const statusFor = async (headers: Readonly<Record<string, string>>): Promise<unknown> => {
+      const request = httpsRequest(`${url}/api/bots`, {
+        ca: readFileSync(tlsCertPath),
+        servername: "localhost",
+        headers
+      });
+      request.end();
+      const [response] = (await once(request, "response")) as [IncomingMessage];
+      response.resume();
+      return response.statusCode;
+    };
+    expect(await statusFor({})).toBe(401);
+    expect(await statusFor({ authorization: `Bearer ${TOKEN}` })).toBe(200);
+    await expect(
+      fetch(`${url.replace("https:", "http:")}/api/health`)
+    ).rejects.toThrow();
+  });
+
+  it("keeps the insecure LAN flag off by default on the command line", () => {
+    const parse = (args: readonly string[], token?: string): ReturnType<typeof parseDaemonArguments> =>
+      parseDaemonArguments(args, { REQUENA_DAEMON_TOKEN: token }, "/home/me");
+    expect(parse([])).toEqual({
+      databasePath: "/home/me/.requena-bots/requena.sqlite",
+      config: { bindHost: "127.0.0.1", port: 4781, allowPrivateNetworkClients: false },
+      bearerToken: undefined,
+      allowInsecureLanForTests: false
+    });
+    expect(parse(["--host", "0.0.0.0"], TOKEN).allowInsecureLanForTests).toBe(false);
+    expect(parse(["--allow-insecure-lan"], TOKEN).allowInsecureLanForTests).toBe(true);
+    expect(parse(["--tls-cert", "/c.pem", "--tls-key", "/k.pem"], TOKEN).config).toMatchObject({
+      allowPrivateNetworkClients: true,
+      tlsCertPath: "/c.pem",
+      tlsKeyPath: "/k.pem"
+    });
+    expect(() => parse(["--host", "192.168.1.5"])).toThrow("--host");
+    expect(() => parse(["--port", "x"])).toThrow("--port");
+  });
+
+  it("requires the bearer token on every route except health when bound to 0.0.0.0", async () => {
+    const url = await start({
+      allowInsecureLanForTests: true,
+      config: { bindHost: "0.0.0.0", port: 0, allowPrivateNetworkClients: true },
+      bearerToken: TOKEN
+    });
+    const anonymousHealth = await fetch(`${url}/api/health`);
+    expect(anonymousHealth.status).toBe(200);
+    expect(await readJson(anonymousHealth)).toEqual({ status: "ok", authenticated: false });
+    expect(healthChecks).toBe(0);
+
+    const protectedRoutes = [
+      ["GET", "/api/bots"],
+      ["POST", "/api/bots"],
+      ["PATCH", "/api/bots/ops"],
+      ["GET", "/api/sessions"],
+      ["POST", "/api/sessions/x/messages"],
+      ["GET", "/api/memory"],
+      ["GET", "/api/approvals"],
+      ["GET", "/api/rules"],
+      ["GET", "/api/audit?format=csv"],
+      ["GET", "/api/telemetry"],
+      ["POST", "/api/health"],
+      ["GET", "/api/health/"],
+      ["GET", "/unknown"]
+    ] as const;
+    for (const [method, path] of protectedRoutes) {
+      const anonymous = await send(`${url}${path}`, method);
+      expect([path, anonymous.status]).toEqual([path, 401]);
+      expect(anonymous.headers.get("www-authenticate")).toContain("Bearer");
+    }
+    for (const authorization of [`Bearer ${TOKEN}x`, `Bearer ${TOKEN.slice(1)}`, `Basic ${TOKEN}`, "Bearer"]) {
+      expect((await send(`${url}/api/bots`, "GET", undefined, { authorization })).status).toBe(401);
+    }
+    const authorization = `Bearer ${TOKEN}`;
+    expect((await send(`${url}/api/bots`, "GET", undefined, { authorization })).status).toBe(200);
+    expect(
+      await readJson(await send(`${url}/api/health`, "GET", undefined, { authorization }))
+    ).toMatchObject({ authenticated: true, providers: [{}, {}, {}] });
+  });
+
+  it("enforces a configured token on loopback too", async () => {
+    const url = await start({ bearerToken: TOKEN });
+    expect((await fetch(`${url}/api/bots`)).status).toBe(401);
+  });
+
+  it("answers CORS for trusted origins and rejects foreign ones before any side effect", async () => {
+    const url = await start();
+    const preflight = await send(`${url}/api/bots/ops`, "OPTIONS", undefined, {
+      origin: "tauri://localhost",
+      "access-control-request-method": "PATCH"
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("tauri://localhost");
+    expect(preflight.headers.get("access-control-allow-methods")).toContain("PATCH");
+
+    for (const origin of ["https://evil.example", "null", "http://192.168.1.5:5173"]) {
+      const response = await send(`${url}/api/sessions`, "POST", { botIds: ["ops"] }, { origin });
+      expect(response.status).toBe(403);
+      expect(response.headers.get("access-control-allow-origin")).toBeNull();
+    }
+    expect(await readJson(await fetch(`${url}/api/sessions`))).toEqual({ sessions: [] });
+  });
+
+  it("rejects DNS-rebinding Host headers when no token protects the API", async () => {
+    const url = await start();
+    const { port } = new URL(url);
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      httpRequest(
+        { host: "127.0.0.1", port, path: "/api/bots", headers: { host: `evil.example:${port}` } },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        }
+      )
+        .on("error", reject)
+        .end();
+    });
+    expect(status).toBe(403);
+  });
+
+  it("classifies origins, hostnames, and tokens", () => {
+    for (const origin of [
+      "http://localhost:5173",
+      "http://127.0.0.1:1420",
+      "http://[::1]:3000",
+      "https://tauri.localhost"
+    ]) {
+      expect([origin, isTrustedOrigin(origin, false)]).toEqual([origin, true]);
+    }
+    for (const origin of [
+      "http://192.168.1.5",
+      "http://10.0.0.2:8080",
+      "http://172.31.0.1",
+      "http://100.101.102.103",
+      "https://mac.tailnet.ts.net",
+      "http://mac.local:5173"
+    ]) {
+      expect([origin, isTrustedOrigin(origin, false)]).toEqual([origin, false]);
+      expect([origin, isTrustedOrigin(origin, true)]).toEqual([origin, true]);
+    }
+    for (const origin of [
+      "http://172.32.0.1",
+      "http://100.128.0.1",
+      "http://8.8.8.8",
+      "http://localhost.evil.example",
+      "http://192.168.1.5.evil.example",
+      "https://ts.net.evil.example",
+      "tauri://evil",
+      "file:///etc/passwd",
+      "null"
+    ]) {
+      expect([origin, isTrustedOrigin(origin, true)]).toEqual([origin, false]);
+    }
+    expect(isTrustedHostname("::ffff:127.0.0.1", false)).toBe(true);
+    expect(isTrustedHostname("::ffff:192.168.1.5", false)).toBe(false);
+    expect(isTrustedHostname("fd7a:115c:a1e0::1", true)).toBe(true);
+    expect(isAuthorized(`Bearer ${TOKEN}`, TOKEN)).toBe(true);
+    expect(isAuthorized(undefined, TOKEN)).toBe(false);
+  });
+});
+
+describe("request handling", () => {
+  it("returns clean JSON errors for malformed, oversized, and unroutable requests", async () => {
+    const url = await start();
+    const post = (body: string, type = "application/json"): Promise<Response> =>
+      fetch(`${url}/api/sessions`, { method: "POST", headers: { "Content-Type": type }, body });
+    expect((await post("{")).status).toBe(400);
+    expect((await post("[]")).status).toBe(400);
+    expect((await post('{"botIds":["ops"]}', "text/plain")).status).toBe(415);
+    const oversized = await post(JSON.stringify({ title: "x".repeat(5_300_000) }));
+    expect(oversized.status).toBe(413);
+    expect(await readJson(oversized)).toMatchObject({ error: { code: "payload_too_large" } });
+    expect((await fetch(`${url}/api/nope`)).status).toBe(404);
+    expect((await fetch(`${url}/api/sessions/%ff`)).status).toBe(400);
+    expect((await send(`${url}/api/bots`, "DELETE")).status).toBe(405);
+  });
+
+  it("hides internal error details from clients and logs them locally", async () => {
+    const logged: unknown[] = [];
+    const url = await start({ logError: (error) => logged.push(error) });
+    const daemon = daemons[0];
+    if (daemon === undefined) {
+      throw new Error("The daemon did not start.");
+    }
+    daemon.controlPlane.listBots = () => {
+      throw new Error("SQLITE_CORRUPT at /Users/secret/path");
+    };
+    const response = await fetch(`${url}/api/bots`);
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain("secret");
+    expect(logged).toHaveLength(1);
+  });
+});

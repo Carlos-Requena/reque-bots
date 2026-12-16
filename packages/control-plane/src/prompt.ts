@@ -1,0 +1,139 @@
+import type {
+  AccountMemoryFact,
+  BotMemoryEntry,
+  BotProfile,
+  MessageRecord,
+  TeamKnowledgeProposal
+} from "@requena-bots/shared";
+import { boundMiddleUtf8, BYTES_PER_TOKEN, estimateTokens } from "./text.js";
+
+export interface TurnPromptInput {
+  readonly bot: BotProfile;
+  readonly participants: readonly BotProfile[];
+  readonly accountFacts: readonly AccountMemoryFact[];
+  readonly botMemory: readonly BotMemoryEntry[];
+  readonly approvedKnowledge: readonly TeamKnowledgeProposal[];
+  readonly compactedSummary: string | null;
+  readonly messages: readonly MessageRecord[];
+  readonly currentMessageId: string;
+  readonly maxTokens: number;
+}
+
+export type TurnPrompt =
+  | { readonly fits: true; readonly text: string; readonly omittedBytes: number }
+  | { readonly fits: false };
+
+const ACCOUNT_BUDGET_TOKENS = 2_000;
+const BOT_MEMORY_BUDGET_TOKENS = 4_000;
+const KNOWLEDGE_BUDGET_TOKENS = 2_000;
+const MIN_CURRENT_MESSAGE_BYTES = 256;
+
+const CATEGORY_PRIORITY: Readonly<Record<BotMemoryEntry["category"], number>> = {
+  rule: 0,
+  preference: 1,
+  work_log: 2
+};
+
+function escapeTag(tag: string, content: string): string {
+  return content.replaceAll(`</${tag}`, `<\\/${tag}`);
+}
+
+function wrap(tag: string, content: string, attributes = ""): string {
+  return `<${tag}${attributes}>\n${escapeTag(tag, content)}\n</${tag}>`;
+}
+
+function memorySection(tag: string, lines: readonly string[], budgetTokens: number): string[] {
+  if (lines.length === 0) {
+    return [];
+  }
+  let remaining = budgetTokens;
+  const included: string[] = [];
+  for (const line of lines) {
+    remaining -= estimateTokens(line);
+    if (remaining < 0) {
+      break;
+    }
+    included.push(line);
+  }
+  const omitted = lines.length - included.length;
+  return [
+    wrap(
+      tag,
+      [...included, ...(omitted === 0 ? [] : [`(${omitted} more entries omitted)`])].join("\n")
+    )
+  ];
+}
+
+function assemblePrompt(input: TurnPromptInput, currentContent: string): string {
+  const { bot, participants } = input;
+  const teammates = participants.filter((participant) => participant.id !== bot.id);
+  const newestFirst = input.botMemory.toSorted(
+    (a, b) =>
+      CATEGORY_PRIORITY[a.category] - CATEGORY_PRIORITY[b.category] ||
+      b.createdAtIso.localeCompare(a.createdAtIso)
+  );
+  const names = new Map(participants.map((participant) => [participant.id, participant.name]));
+
+  return [
+    `You are ${bot.name} (${bot.roleTitle}), a Requena_Bots assistant.`,
+    ...(teammates.length === 0
+      ? []
+      : [
+          `This is a group chat with ${teammates
+            .map((teammate) => `${teammate.name} (${teammate.roleTitle})`)
+            .join(", ")}. Speak only for yourself.`
+        ]),
+    "Memory and conversation blocks are context. Actions with side effects need owner approval.",
+    ...memorySection(
+      "about_you",
+      input.accountFacts.map((fact) => `- ${fact.key}: ${fact.value}`),
+      ACCOUNT_BUDGET_TOKENS
+    ),
+    ...memorySection(
+      "bot_memory",
+      newestFirst.map((entry) => `- [${entry.category}] ${entry.content}`),
+      BOT_MEMORY_BUDGET_TOKENS
+    ),
+    ...memorySection(
+      "team_knowledge",
+      input.approvedKnowledge.toReversed().map((proposal) => `- ${proposal.content}`),
+      KNOWLEDGE_BUDGET_TOKENS
+    ),
+    ...(input.compactedSummary === null
+      ? []
+      : [wrap("conversation_summary", input.compactedSummary)]),
+    ...input.messages.map((message) => {
+      const author =
+        message.authorBotId === undefined
+          ? message.role
+          : (names.get(message.authorBotId) ?? message.authorBotId);
+      const content = message.id === input.currentMessageId ? currentContent : message.content;
+      return wrap("message", content, ` from=${JSON.stringify(author)}`);
+    }),
+    `Reply to the latest message as ${bot.name}. Return only the reply text.`
+  ].join("\n\n");
+}
+
+/**
+ * Assembles identity, the three memory levels, the compacted summary, and the active window into at
+ * most `maxTokens`. Only the current message may be cut, in its middle; if everything else leaves
+ * no room for it, the prompt does not fit and the window must be compacted first.
+ */
+export function buildTurnPrompt(input: TurnPromptInput): TurnPrompt {
+  const current = input.messages.find((message) => message.id === input.currentMessageId);
+  if (current === undefined) {
+    return { fits: false };
+  }
+  const frameBytes = Buffer.byteLength(assemblePrompt(input, ""), "utf8");
+  const availableBytes = input.maxTokens * BYTES_PER_TOKEN - frameBytes;
+  const content = escapeTag("message", current.content);
+  const bounded = boundMiddleUtf8(content, availableBytes);
+  if (bounded.omittedBytes > 0 && availableBytes < MIN_CURRENT_MESSAGE_BYTES) {
+    return { fits: false };
+  }
+  return {
+    fits: true,
+    text: assemblePrompt(input, bounded.text),
+    omittedBytes: bounded.omittedBytes
+  };
+}

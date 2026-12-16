@@ -3,6 +3,29 @@ import type {
   ProviderHealthStatus,
   SubscriptionProvider
 } from "@requena-bots/shared";
+import { AntigravityAdapter } from "./antigravity.js";
+import { ClaudeCliAdapter } from "./claude.js";
+import type { CliAdapterOptions } from "./cli-turn.js";
+import { CodexCliAdapter } from "./codex.js";
+
+export type { CliAdapterOptions } from "./cli-turn.js";
+export {
+  AntigravityAdapter,
+  createAntigravityInterpreter,
+  type AntigravityAdapterOptions
+} from "./antigravity.js";
+export { ClaudeCliAdapter } from "./claude.js";
+export { CodexCliAdapter } from "./codex.js";
+export { AsyncEventQueue } from "./event-queue.js";
+export {
+  buildChildEnvironment,
+  NodeProcessRunner,
+  ProcessRunError,
+  type ProcessEvent,
+  type ProcessRunErrorKind,
+  type ProcessRunner,
+  type ProcessRunRequest
+} from "./process-runner.js";
 
 export class ProviderRegistry {
   private readonly adapters = new Map<SubscriptionProvider, AgentProviderAdapter>();
@@ -23,4 +46,15 @@ export class ProviderRegistry {
     const checks = Array.from(this.adapters.values(), (adapter) => adapter.checkHealth());
     return Promise.all(checks);
   }
+}
+
+/** Registers the Codex, Claude, and Antigravity adapters with shared runner and timeout settings. */
+export function createDefaultProviderRegistry(
+  options: Omit<CliAdapterOptions, "command"> = {}
+): ProviderRegistry {
+  const registry = new ProviderRegistry();
+  registry.register(new CodexCliAdapter(options));
+  registry.register(new ClaudeCliAdapter(options));
+  registry.register(new AntigravityAdapter(options));
+  return registry;
 }

@@ -2,7 +2,6 @@ import {
   ApprovalRuleSchema,
   BotProfileSchema,
   evaluateApprovalRules,
-  MAX_RULES_PER_KIND,
   type ApprovalRule,
   type BotProfile,
   type PolicyEvaluationResult,
@@ -10,6 +9,31 @@ import {
 } from "@requena-bots/shared";
 import type { ProviderRegistry } from "@requena-bots/providers";
 import type { SandboxZoneManager } from "@requena-bots/sandbox";
+import { selectRuleEviction } from "./rules.js";
+
+export type { CompactionInput, ConversationCompactor } from "./compaction.js";
+export {
+  DurableControlPlane,
+  type CompactionResult,
+  type CorrelationInput,
+  type DurableControlPlaneOptions,
+  type MemorySnapshot,
+  type RecordActionInput
+} from "./durable.js";
+export {
+  ControlPlaneError,
+  parseInput,
+  type ControlPlaneErrorCode,
+  type InputSchema
+} from "./errors.js";
+export { SqliteStore } from "./sqlite-store.js";
+export type {
+  ApprovalRequestOutcome,
+  DurableStep,
+  DurableStepContext,
+  DurableWorkflow,
+  DurableWorkflowOutcome
+} from "./workflow.js";
 
 export interface ControlPlaneDeps {
   readonly providers: ProviderRegistry;
@@ -53,24 +77,9 @@ export class ControlPlane {
 
   addApprovalRule(input: unknown): ApprovalRule {
     const parsed = ApprovalRuleSchema.parse(input);
-    if (this.rules.some((existing) => existing.id === parsed.id)) {
-      throw new Error(`Approval rule already exists: ${parsed.id}`);
-    }
-
-    const sameKindCount = this.rules.filter((existing) => existing.kind === parsed.kind).length;
-    if (sameKindCount >= MAX_RULES_PER_KIND) {
-      if (parsed.kind === "ask_first") {
-        throw new Error(`Maximum of ${MAX_RULES_PER_KIND} ask_first rules reached.`);
-      }
-      const evictIndex = this.rules.findIndex(
-        (existing) => existing.kind === "allow_automatically" && !existing.lockedByOwner
-      );
-      if (evictIndex === -1) {
-        throw new Error(
-          `Maximum of ${MAX_RULES_PER_KIND} allow_automatically rules reached and all are locked.`
-        );
-      }
-      this.rules.splice(evictIndex, 1);
+    const evicted = selectRuleEviction(this.rules, parsed);
+    if (evicted !== undefined) {
+      this.rules.splice(this.rules.indexOf(evicted), 1);
     }
 
     const frozen = freezeRule(parsed);

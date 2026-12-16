@@ -1,0 +1,583 @@
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync } from "node:fs";
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type ServerResponse
+} from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { dirname, join, resolve } from "node:path";
+import {
+  ControlPlaneError,
+  DurableControlPlane,
+  parseInput,
+  type ControlPlaneErrorCode
+} from "@requena-bots/control-plane";
+import { createDefaultProviderRegistry, type ProviderRegistry } from "@requena-bots/providers";
+import {
+  BotPatchSchema,
+  BotProfileSchema,
+  CreateApprovalRequestSchema,
+  CreateApprovalRuleRequestSchema,
+  CreateBotMemoryRequestSchema,
+  CreateKnowledgeProposalRequestSchema,
+  CreateSessionRequestSchema,
+  DecideApprovalRequestSchema,
+  PendingApprovalStatusSchema,
+  PutAccountMemoryRequestSchema,
+  ReviewKnowledgeRequestSchema,
+  SendMessageRequestSchema,
+  type BotProfile,
+  type DaemonSseEvent,
+  type ProviderHealthStatus
+} from "@requena-bots/shared";
+import {
+  DEFAULT_DAEMON_CONFIG,
+  isLoopbackBind,
+  loadTlsCredentials,
+  type DaemonConfig,
+  type TlsCredentials
+} from "./config.js";
+import { isAuthorized, isTrustedHostHeader, isTrustedHostname, isTrustedOrigin } from "./network.js";
+import { SseWriter } from "./sse.js";
+
+/**
+ * Any bind host other than 127.0.0.1 requires a non-empty `bearerToken` and TLS credentials, from
+ * `tls` or the config paths. `dangerouslyAllowUnauthenticatedLan` and `allowInsecureLanForTests`
+ * waive one requirement each, for tests and local development only. `maxSseQueueBytes` bounds the
+ * events held for a slow SSE client before it is disconnected.
+ */
+export interface DaemonServerOptions {
+  readonly databasePath: string;
+  readonly config?: Partial<DaemonConfig>;
+  readonly bearerToken?: string | undefined;
+  readonly dangerouslyAllowUnauthenticatedLan?: boolean;
+  readonly tls?: TlsCredentials;
+  readonly allowInsecureLanForTests?: boolean;
+  readonly maxSseQueueBytes?: number;
+  readonly providers?: ProviderRegistry;
+  readonly captureShellExcerpts?: boolean;
+  readonly logError?: (error: unknown) => void;
+}
+
+export interface DaemonAddress {
+  readonly host: string;
+  readonly port: number;
+  readonly url: string;
+}
+
+export interface DaemonServer {
+  readonly controlPlane: DurableControlPlane;
+  listen(): Promise<DaemonAddress>;
+  close(): Promise<void>;
+}
+
+interface RequestContext {
+  readonly params: Readonly<Record<string, string>>;
+  readonly query: URLSearchParams;
+  readonly isAuthenticated: boolean;
+  readBody(): Promise<unknown>;
+}
+
+type RouteResult =
+  | { readonly kind: "json"; readonly status: number; readonly body: unknown }
+  | { readonly kind: "csv"; readonly filename: string; readonly text: string }
+  | { readonly kind: "sse"; readonly events: AsyncGenerator<DaemonSseEvent, void, undefined> };
+
+interface Route {
+  readonly method: string;
+  readonly segments: readonly string[];
+  readonly handle: (context: RequestContext) => RouteResult | Promise<RouteResult>;
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly issues: readonly string[] = []
+  ) {
+    super(message);
+  }
+}
+
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const HEALTH_CACHE_MS = 30_000;
+const SSE_HEARTBEAT_MS = 15_000;
+const DEFAULT_MAX_SSE_QUEUE_BYTES = 8 * 1024 * 1024;
+const HEALTH_PATH = "/api/health";
+
+const ERROR_STATUS: Readonly<Record<ControlPlaneErrorCode, number>> = {
+  invalid: 400,
+  forbidden: 403,
+  not_found: 404,
+  conflict: 409
+};
+
+function json(body: unknown, status = 200): RouteResult {
+  return { kind: "json", status, body };
+}
+
+function route(method: string, path: string, handle: Route["handle"]): Route {
+  return { method, segments: path.split("/"), handle };
+}
+
+function matchSegments(
+  pattern: readonly string[],
+  segments: readonly string[]
+): Readonly<Record<string, string>> | undefined {
+  if (pattern.length !== segments.length) {
+    return undefined;
+  }
+  const params: Record<string, string> = {};
+  for (const [index, expected] of pattern.entries()) {
+    const actual = segments[index] ?? "";
+    if (expected.startsWith(":")) {
+      if (actual.length === 0) {
+        return undefined;
+      }
+      params[expected.slice(1)] = actual;
+    } else if (expected !== actual) {
+      return undefined;
+    }
+  }
+  return params;
+}
+
+function decodePath(pathname: string): readonly string[] {
+  try {
+    return pathname.split("/").map(decodeURIComponent);
+  } catch {
+    throw new HttpError(400, "invalid", "The request path is not valid percent-encoded UTF-8.");
+  }
+}
+
+function param(context: RequestContext, name: string): string {
+  const value = context.params[name];
+  if (value === undefined) {
+    throw new Error(`Route is missing the '${name}' parameter.`);
+  }
+  return value;
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  const mediaType = request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+  if (mediaType !== "application/json") {
+    throw new HttpError(415, "unsupported_media_type", "Send the body as application/json.");
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) {
+      throw new HttpError(413, "payload_too_large", `The body exceeds ${MAX_BODY_BYTES} bytes.`);
+    }
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "invalid", "The body is not valid JSON.");
+  }
+}
+
+function toHttpError(error: unknown): HttpError | undefined {
+  if (error instanceof HttpError) {
+    return error;
+  }
+  return error instanceof ControlPlaneError
+    ? new HttpError(ERROR_STATUS[error.code], error.code, error.message, error.issues)
+    : undefined;
+}
+
+function createRoutes(
+  controlPlane: DurableControlPlane,
+  checkProviders: () => Promise<readonly ProviderHealthStatus[]>
+): readonly Route[] {
+  return [
+    route("GET", HEALTH_PATH, async ({ isAuthenticated }) =>
+      json({
+        status: "ok",
+        authenticated: isAuthenticated,
+        ...(isAuthenticated ? { providers: await checkProviders() } : {})
+      })
+    ),
+
+    route("GET", "/api/bots", () => json({ bots: controlPlane.listBots() })),
+    route("POST", "/api/bots", async (context) =>
+      json(
+        controlPlane.registerBot(parseInput(BotProfileSchema, await context.readBody())),
+        201
+      )
+    ),
+    route("PATCH", "/api/bots/:id", async (context) =>
+      json(
+        controlPlane.patchBot(
+          param(context, "id"),
+          parseInput(BotPatchSchema, await context.readBody())
+        )
+      )
+    ),
+
+    route("GET", "/api/sessions", () => json({ sessions: controlPlane.listSessions() })),
+    route("POST", "/api/sessions", async (context) =>
+      json(
+        controlPlane.createSession(
+          parseInput(CreateSessionRequestSchema, await context.readBody())
+        ),
+        201
+      )
+    ),
+    route("GET", "/api/sessions/:id", (context) =>
+      json(controlPlane.getSession(param(context, "id")))
+    ),
+    route("POST", "/api/sessions/:id/messages", async (context) => ({
+      kind: "sse",
+      events: controlPlane.sendMessage(
+        param(context, "id"),
+        parseInput(SendMessageRequestSchema, await context.readBody())
+      )
+    })),
+    route("POST", "/api/sessions/:id/compact", async (context) =>
+      json(await controlPlane.compactSession(param(context, "id")))
+    ),
+    route("POST", "/api/sessions/:id/reset", (context) =>
+      json({ session: controlPlane.resetSession(param(context, "id")) })
+    ),
+
+    route("GET", "/api/memory", (context) =>
+      json(controlPlane.getMemory(context.query.get("botId") ?? undefined))
+    ),
+    route("PUT", "/api/memory/account/:key", async (context) =>
+      json(
+        controlPlane.putAccountFact(
+          param(context, "key"),
+          parseInput(PutAccountMemoryRequestSchema, await context.readBody())
+        )
+      )
+    ),
+    route("POST", "/api/memory/bots/:botId", async (context) =>
+      json(
+        controlPlane.addBotMemory(
+          param(context, "botId"),
+          parseInput(CreateBotMemoryRequestSchema, await context.readBody())
+        ),
+        201
+      )
+    ),
+    route("GET", "/api/memory/knowledge", () =>
+      json({ knowledge: controlPlane.listKnowledge() })
+    ),
+    route("POST", "/api/memory/knowledge", async (context) =>
+      json(
+        controlPlane.proposeKnowledge(
+          parseInput(CreateKnowledgeProposalRequestSchema, await context.readBody())
+        ),
+        201
+      )
+    ),
+    route("POST", "/api/memory/knowledge/:id/review", async (context) =>
+      json(
+        controlPlane.reviewKnowledge(
+          param(context, "id"),
+          parseInput(ReviewKnowledgeRequestSchema, await context.readBody())
+        )
+      )
+    ),
+
+    route("GET", "/api/approvals", (context) => {
+      const status = context.query.get("status");
+      return json({
+        approvals: controlPlane.listApprovals(
+          status === null ? undefined : parseInput(PendingApprovalStatusSchema, status)
+        )
+      });
+    }),
+    route("POST", "/api/approvals", async (context) => {
+      const outcome = controlPlane.requestApproval(
+        parseInput(CreateApprovalRequestSchema, await context.readBody())
+      );
+      return json(outcome, outcome.approval === undefined || outcome.isReplay === true ? 200 : 201);
+    }),
+    route("POST", "/api/approvals/:id/decide", async (context) => {
+      const { action, user } = parseInput(DecideApprovalRequestSchema, await context.readBody());
+      return json(controlPlane.decideApproval(param(context, "id"), action, user));
+    }),
+
+    route("GET", "/api/rules", () => json({ rules: controlPlane.listApprovalRules() })),
+    route("POST", "/api/rules", async (context) =>
+      json(
+        controlPlane.addApprovalRule(
+          parseInput(CreateApprovalRuleRequestSchema, await context.readBody())
+        ),
+        201
+      )
+    ),
+
+    route("GET", "/api/audit", (context) => {
+      const format = context.query.get("format") ?? "json";
+      if (format === "csv") {
+        return {
+          kind: "csv",
+          filename: "requena-audit.csv",
+          text: controlPlane.exportAuditCsv()
+        };
+      }
+      if (format !== "json") {
+        throw new HttpError(400, "invalid", "Audit format must be 'json' or 'csv'.");
+      }
+      return json({ events: controlPlane.listAudit() });
+    }),
+    route("GET", "/api/telemetry", () => json({ events: controlPlane.listActionRecordings() }))
+  ];
+}
+
+function createWorkspaceResolver(databasePath: string): (bot: BotProfile) => string {
+  const root = join(dirname(resolve(databasePath)), "workspaces");
+  return (bot) => {
+    const label = bot.securityZoneId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40);
+    const hash = createHash("sha256").update(bot.securityZoneId).digest("hex").slice(0, 12);
+    const directory = join(root, `${label}-${hash}`);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    return directory;
+  };
+}
+
+function createProviderHealthCache(
+  providers: ProviderRegistry
+): () => Promise<readonly ProviderHealthStatus[]> {
+  let cached:
+    | { readonly at: number; readonly result: Promise<readonly ProviderHealthStatus[]> }
+    | undefined;
+  return () => {
+    if (cached === undefined || performance.now() - cached.at > HEALTH_CACHE_MS) {
+      cached = { at: performance.now(), result: providers.checkAllHealth() };
+    }
+    return cached.result;
+  };
+}
+
+/**
+ * Creates the local HTTP + SSE daemon. Each bot runs in its own security-zone workspace next to
+ * the database. A turn keeps running and is persisted if its SSE client disconnects or is
+ * disconnected for reading too slowly.
+ */
+export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
+  const config: DaemonConfig = { ...DEFAULT_DAEMON_CONFIG, ...options.config };
+  const token = options.bearerToken?.trim() ?? "";
+  if (
+    !isLoopbackBind(config) &&
+    token.length === 0 &&
+    options.dangerouslyAllowUnauthenticatedLan !== true
+  ) {
+    throw new Error(`Binding to ${config.bindHost} requires a non-empty bearer token.`);
+  }
+  const tls = options.tls ?? loadTlsCredentials(config);
+  if (
+    !isLoopbackBind(config) &&
+    tls === undefined &&
+    options.allowInsecureLanForTests !== true
+  ) {
+    throw new Error(
+      `Binding to ${config.bindHost} requires TLS, because bearer tokens must not cross the network in plaintext. Set --tls-cert and --tls-key, or keep 127.0.0.1 behind an HTTPS proxy such as 'tailscale serve'.`
+    );
+  }
+  const server =
+    tls === undefined ? createHttpServer() : createHttpsServer({ cert: tls.cert, key: tls.key });
+
+  const logError = options.logError ?? ((error: unknown) => console.error(error));
+  const providers = options.providers ?? createDefaultProviderRegistry();
+  const controlPlane = new DurableControlPlane({
+    databasePath: options.databasePath,
+    providers,
+    captureShellExcerpts: options.captureShellExcerpts ?? false,
+    resolveWorkingDirectory: createWorkspaceResolver(options.databasePath)
+  });
+  const routes = createRoutes(controlPlane, createProviderHealthCache(providers));
+  const streams = new Set<Promise<void>>();
+
+  function applyNetworkPolicy(request: IncomingMessage, response: ServerResponse): void {
+    const allowPrivate = config.allowPrivateNetworkClients;
+    if (!isTrustedHostname(request.socket.remoteAddress ?? "", allowPrivate)) {
+      throw new HttpError(403, "forbidden", "This client address is not allowed.");
+    }
+    if (token.length === 0 && !isTrustedHostHeader(request.headers.host, allowPrivate)) {
+      throw new HttpError(403, "forbidden", "This Host header is not allowed.");
+    }
+    response.setHeader("Vary", "Origin");
+    const { origin } = request.headers;
+    if (origin === undefined) {
+      return;
+    }
+    if (!isTrustedOrigin(origin, allowPrivate)) {
+      throw new HttpError(403, "forbidden", "This origin is not allowed.");
+    }
+    response.setHeader("Access-Control-Allow-Origin", origin);
+    response.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+  }
+
+  function writePreflight(request: IncomingMessage, response: ServerResponse): void {
+    response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS");
+    response.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    response.setHeader("Access-Control-Max-Age", "600");
+    if (request.headers["access-control-request-private-network"] === "true") {
+      response.setHeader("Access-Control-Allow-Private-Network", "true");
+    }
+    response.writeHead(204).end();
+  }
+
+  function findRoute(
+    method: string,
+    pathname: string
+  ): { readonly route: Route; readonly params: Readonly<Record<string, string>> } {
+    const segments = decodePath(pathname);
+    const matches = routes.flatMap((candidate) => {
+      const params = matchSegments(candidate.segments, segments);
+      return params === undefined ? [] : [{ route: candidate, params }];
+    });
+    const match = matches.find((candidate) => candidate.route.method === method);
+    if (match !== undefined) {
+      return match;
+    }
+    throw matches.length === 0
+      ? new HttpError(404, "not_found", `No such route: ${pathname}`)
+      : new HttpError(405, "method_not_allowed", `${method} is not supported on ${pathname}.`);
+  }
+
+  async function writeEventStream(
+    response: ServerResponse,
+    events: AsyncGenerator<DaemonSseEvent, void, undefined>
+  ): Promise<void> {
+    const first = await events.next();
+    response.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      "X-Accel-Buffering": "no"
+    });
+    const writer = new SseWriter(
+      response,
+      options.maxSseQueueBytes ?? DEFAULT_MAX_SSE_QUEUE_BYTES
+    );
+    const sendEvent = (event: DaemonSseEvent): void =>
+      writer.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    const heartbeat = setInterval(() => writer.write(": keep-alive\n\n"), SSE_HEARTBEAT_MS);
+    try {
+      if (first.done !== true) {
+        sendEvent(first.value);
+      }
+      for await (const event of events) {
+        sendEvent(event);
+      }
+    } finally {
+      clearInterval(heartbeat);
+      writer.finish();
+    }
+  }
+
+  async function writeResult(response: ServerResponse, result: RouteResult): Promise<void> {
+    if (result.kind === "sse") {
+      const stream = writeEventStream(response, result.events);
+      streams.add(stream);
+      try {
+        await stream;
+      } finally {
+        streams.delete(stream);
+      }
+      return;
+    }
+    if (result.kind === "csv") {
+      response.writeHead(200, {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${result.filename}"`,
+        "Cache-Control": "no-store"
+      });
+      response.end(result.text);
+      return;
+    }
+    response.writeHead(result.status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store"
+    });
+    response.end(JSON.stringify(result.body));
+  }
+
+  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    applyNetworkPolicy(request, response);
+    const method = request.method ?? "GET";
+    if (method === "OPTIONS") {
+      writePreflight(request, response);
+      return;
+    }
+
+    const [pathname = "/", search = ""] = (request.url ?? "/").split("?", 2);
+    const isAuthenticated =
+      token.length === 0 || isAuthorized(request.headers.authorization, token);
+    if (!isAuthenticated && !(method === "GET" && pathname === HEALTH_PATH)) {
+      response.setHeader("WWW-Authenticate", 'Bearer realm="requena-bots"');
+      throw new HttpError(401, "unauthorized", "A valid bearer token is required.");
+    }
+
+    const match = findRoute(method, pathname);
+    await writeResult(
+      response,
+      await match.route.handle({
+        params: match.params,
+        query: new URLSearchParams(search),
+        isAuthenticated,
+        readBody: () => readJsonBody(request)
+      })
+    );
+  }
+
+  async function writeError(response: ServerResponse, error: unknown): Promise<void> {
+    const known = toHttpError(error);
+    if (known === undefined) {
+      logError(error);
+    }
+    if (response.headersSent) {
+      response.end();
+      return;
+    }
+    const { status, code, message, issues } =
+      known ?? new HttpError(500, "internal_error", "The daemon hit an internal error.");
+    if (status === 413) {
+      response.setHeader("Connection", "close");
+    }
+    await writeResult(response, {
+      kind: "json",
+      status,
+      body: { error: { code, message, ...(issues.length === 0 ? {} : { issues }) } }
+    });
+  }
+
+  server.on("request", (request, response) => {
+    void handle(request, response).catch((error: unknown) => writeError(response, error));
+  });
+
+  return {
+    controlPlane,
+    async listen() {
+      server.listen(config.port, config.bindHost);
+      await once(server, "listening");
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        throw new Error("The daemon did not bind to a TCP port.");
+      }
+      return {
+        host: address.address,
+        port: address.port,
+        url: `${tls === undefined ? "http" : "https"}://${config.bindHost === "0.0.0.0" ? "127.0.0.1" : address.address}:${address.port}`
+      };
+    },
+    async close() {
+      const closed = server.listening ? once(server, "close") : undefined;
+      server.close();
+      await controlPlane.close();
+      await Promise.allSettled(streams);
+      server.closeAllConnections();
+      await closed;
+    }
+  };
+}
