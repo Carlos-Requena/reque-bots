@@ -62,6 +62,7 @@ import {
 import { DockerCliTransport } from "./docker-transport.js";
 import {
   createHookRoutes,
+  createIntegrationRoutes,
   createMcpRoutes,
   createProviderEndpointRoutes,
   createSandboxRoutes,
@@ -516,6 +517,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     ),
     ...createSandboxRoutes(controlPlane, { zones: sandboxes, transport: sandboxTransport }),
     ...createMcpRoutes(controlPlane),
+    ...createIntegrationRoutes(controlPlane),
     ...createVaultRoutes(controlPlane),
     ...createProviderEndpointRoutes(controlPlane),
     ...createHookRoutes(controlPlane),

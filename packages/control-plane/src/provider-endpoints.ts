@@ -27,9 +27,14 @@ import { redactSecrets } from "./observability.js";
 import type { VaultCredentialProxy } from "./vault.js";
 
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost"]);
-const COMMON_ADAPTER_HEADERS: ReadonlySet<string> = new Set(["accept", "content-type"]);
+const COMMON_ADAPTER_HEADERS: ReadonlySet<string> = new Set([
+  "accept",
+  "accept-encoding",
+  "content-type"
+]);
 const ANTHROPIC_ADAPTER_HEADERS: ReadonlySet<string> = new Set([
   "accept",
+  "accept-encoding",
   "content-type",
   "anthropic-version"
 ]);

@@ -14,6 +14,8 @@ import {
   CreateMcpServerRequestSchema,
   CreateProviderEndpointRequestSchema,
   CreateVaultSecretRequestSchema,
+  DiscoverMcpToolsRequestSchema,
+  InstallIntegrationRequestSchema,
   InvokeMcpToolRequestSchema,
   PatchInferenceHookRequestSchema,
   PatchMcpServerRequestSchema,
@@ -37,7 +39,8 @@ const GOVERNED_GROUPS: ReadonlySet<string> = new Set([
   "routines",
   "pages",
   "proactivity",
-  "provider-endpoints"
+  "provider-endpoints",
+  "integrations"
 ]);
 
 /**
@@ -156,7 +159,25 @@ export function createMcpRoutes(controlPlane: DurableControlPlane): readonly Rou
         parseInput(InvokeMcpToolRequestSchema, await context.readBody())
       );
       return json(outcome, outcome.status === "approval_required" ? 202 : 200);
+    }),
+    route("POST", "/api/mcp/servers/:id/discover", async (context) => {
+      const body = parseInput(DiscoverMcpToolsRequestSchema, await context.readOptionalBody());
+      return json(await controlPlane.discoverMcpTools(param(context, "id"), body));
     })
+  ];
+}
+
+export function createIntegrationRoutes(controlPlane: DurableControlPlane): readonly Route[] {
+  return [
+    route("GET", "/api/integrations/catalog", () => json(controlPlane.listIntegrations())),
+    route("POST", "/api/integrations/install", async (context) =>
+      json(
+        await controlPlane.installIntegration(
+          parseInput(InstallIntegrationRequestSchema, await context.readBody())
+        ),
+        201
+      )
+    )
   ];
 }
 

@@ -45,6 +45,11 @@ export {
   type HookVerificationInput
 } from "./hook-signature.js";
 export {
+  IntegrationCatalogService,
+  type IntegrationCatalogDeps,
+  type IntegrationCatalogSnapshot
+} from "./integrations.js";
+export {
   CAPABILITY_TOKEN_TTL_MS,
   McpGateway,
   type IssuedCapability,
@@ -53,9 +58,13 @@ export {
 } from "./mcp-gateway.js";
 export {
   JsonRpcMcpTransport,
+  SdkMcpTransport,
+  type McpListToolsRequest,
+  type McpListToolsResponse,
   type McpTransport,
   type McpTransportOptions,
-  type McpTransportRequest
+  type McpTransportRequest,
+  type RawDiscoveredMcpTool
 } from "./mcp-transport.js";
 export { hashSkillContent } from "./skills.js";
 export { ProviderEndpointManager } from "./provider-endpoints.js";

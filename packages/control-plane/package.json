@@ -10,6 +10,7 @@
     }
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@requena-bots/providers": "workspace:*",
     "@requena-bots/sandbox": "workspace:*",
     "@requena-bots/shared": "workspace:*"

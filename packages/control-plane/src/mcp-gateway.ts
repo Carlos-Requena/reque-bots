@@ -1,17 +1,27 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
+  classifyDiscoveredMcpTool,
   classifyMcpTool,
   CreateMcpServerRequestSchema,
+  DiscoverMcpToolsRequestSchema,
   InvokeMcpToolRequestSchema,
+  MAX_DISCOVERED_MCP_TOOLS,
+  McpDiscoveryResultSchema,
   McpServerRecordSchema,
+  McpToolDescriptorSchema,
+  McpToolNameSchema,
   PatchMcpServerRequestSchema,
   type CreateApprovalRequest,
   type CreateMcpServerRequest,
+  type DiscoverMcpToolsRequest,
   type InvokeMcpToolRequest,
   type McpApprovalParameters,
+  type McpDiscoveredTool,
+  type McpDiscoveryResult,
   type McpInvocationOutcome,
   type McpServerRecord,
   type McpToolClass,
+  type McpToolDescriptor,
   type PatchMcpServerRequest,
   type PendingApprovalRecord,
   type PolicyEvaluationResult,
@@ -35,6 +45,16 @@ import type { ApprovalRequestOutcome } from "./workflow.js";
 export const CAPABILITY_TOKEN_TTL_MS = 60_000;
 
 const CALL_TIMEOUT_MS = 60_000;
+const MAX_AUDIT_ERROR_CHARS = 500;
+const MCP_RESERVED_INJECTION_HEADERS: ReadonlySet<string> = new Set([
+  "accept",
+  "accept-encoding",
+  "content-type",
+  "mcp-session-id",
+  "mcp-protocol-version",
+  "traceparent",
+  "baggage"
+]);
 
 /** What a standing rule must match exactly. The gateway derives both values, never the caller. */
 export interface McpCallIdentity {
@@ -240,6 +260,250 @@ export class McpGateway {
     });
   }
 
+  async discoverTools(
+    serverId: string,
+    input: DiscoverMcpToolsRequest = {}
+  ): Promise<McpDiscoveryResult> {
+    const { apply } = parseInput(DiscoverMcpToolsRequestSchema, input);
+    const listTools = this.deps.transport.listTools;
+    if (listTools === undefined) {
+      throw new ControlPlaneError(
+        "invalid",
+        "This MCP transport does not support dynamic tool discovery."
+      );
+    }
+    const correlation = controlPlaneCorrelation();
+    const toolCallId = newId("discover");
+    const traceparent = childTraceparent(undefined);
+    const startedAt = performance.now();
+
+    const checkServerAllowed = (): {
+      readonly server: McpServerRecord;
+      readonly target: ReturnType<McpGateway["resolveTarget"]>;
+    } =>
+      this.deps.context.store.transaction(() => {
+        const current = this.requireServer(serverId);
+        if (!current.enabled) {
+          throw new ControlPlaneError("forbidden", `MCP server '${serverId}' is disabled.`);
+        }
+        return { server: current, target: this.resolveTarget(current) };
+      });
+
+    const recordDiscoveryEvent = (
+      outcome: string,
+      summary: string,
+      target?: ReturnType<McpGateway["resolveTarget"]>,
+      httpMethod?: "DELETE"
+    ): void => {
+      this.deps.context.audit(
+        "mcp_tools_discovered",
+        { ...correlation, toolCallId },
+        `MCP discovery on '${serverId}' ${summary}`
+      );
+      this.deps.context.recordAction({
+        eventKind: "mcp_tool_call",
+        correlation: { ...correlation, toolCallId },
+        metadata: {
+          "gen_ai.operation.name": "discover_tools",
+          "gen_ai.conversation.id": correlation.conversationId,
+          "gen_ai.tool.call.id": toolCallId,
+          "requena.mcp.server_id": serverId,
+          "requena.mcp.outcome": outcome,
+          "requena.mcp.duration_ms": Math.round(performance.now() - startedAt),
+          traceparent,
+          ...(target === undefined
+            ? {}
+            : {
+                "server.address": target.host,
+                "url.path": target.path,
+                "http.request.method": httpMethod ?? target.method
+              })
+        }
+      });
+    };
+
+    let initial: ReturnType<typeof checkServerAllowed>;
+    try {
+      initial = checkServerAllowed();
+    } catch (error) {
+      recordDiscoveryEvent(
+        "blocked",
+        `was blocked: ${describeError(error).slice(0, MAX_AUDIT_ERROR_CHARS)}`
+      );
+      throw error;
+    }
+    const { server, target } = initial;
+
+    let response: Awaited<ReturnType<NonNullable<McpTransport["listTools"]>>>;
+    try {
+      response = await listTools.call(this.deps.transport, {
+        server,
+        conversationId: correlation.conversationId,
+        turnId: correlation.turnId,
+        toolCallId,
+        traceparent,
+        assertPolicyAllowed: () => {
+          const latest = checkServerAllowed();
+          if (!hasSameTarget(server, latest.server)) {
+            throw new ControlPlaneError(
+              "conflict",
+              "The MCP server target changed while discovering tools."
+            );
+          }
+        },
+        onSessionCleanup: (isClosed) =>
+          isClosed
+            ? recordDiscoveryEvent("session_closed", "closed its MCP session with DELETE.", target, "DELETE")
+            : recordDiscoveryEvent(
+                "session_cleanup_failed",
+                "could not close its MCP session.",
+                target,
+                "DELETE"
+              ),
+        signal: AbortSignal.any([AbortSignal.timeout(CALL_TIMEOUT_MS), this.deps.context.shutdown])
+      });
+    } catch (error) {
+      recordDiscoveryEvent(
+        "failed",
+        `failed: ${describeError(error).slice(0, MAX_AUDIT_ERROR_CHARS)}`,
+        target
+      );
+      throw error instanceof ControlPlaneError
+        ? error
+        : new ControlPlaneError(
+            "upstream_failed",
+            describeError(error).slice(0, MAX_AUDIT_ERROR_CHARS)
+          );
+    }
+
+    const discoveredTools: McpDiscoveredTool[] = [];
+    const descriptors: McpToolDescriptor[] = [];
+    const seenLower = new Set<string>();
+    let skippedInvalidTools = 0;
+    let truncated = response.truncated === true;
+
+    for (const raw of response.tools) {
+      const parsedName = McpToolNameSchema.safeParse(raw.name);
+      if (!parsedName.success) {
+        skippedInvalidTools += 1;
+        continue;
+      }
+      const lower = parsedName.data.toLowerCase();
+      if (seenLower.has(lower)) {
+        skippedInvalidTools += 1;
+        continue;
+      }
+      if (discoveredTools.length >= MAX_DISCOVERED_MCP_TOOLS) {
+        truncated = true;
+        break;
+      }
+      seenLower.add(lower);
+      const { descriptor, suggestedReadOnly } = classifyDiscoveredMcpTool({
+        name: parsedName.data,
+        description: raw.description,
+        readOnlyHint: raw.readOnlyHint,
+        destructiveHint: raw.destructiveHint
+      });
+      descriptors.push(descriptor);
+      discoveredTools.push({
+        name: descriptor.name,
+        description: descriptor.description,
+        readOnlyHint: descriptor.readOnlyHint,
+        destructiveHint: descriptor.destructiveHint,
+        toolClass: classifyMcpTool(descriptor),
+        suggestedReadOnly,
+        ...(raw.inputSchema === undefined ? {} : { inputSchema: { ...raw.inputSchema } })
+      });
+    }
+
+    let registeredToolsCount = server.tools.length;
+    if (apply) {
+      try {
+        registeredToolsCount = this.deps.context.store.transaction(() => {
+          const current = this.requireServer(serverId);
+          if (!current.enabled || !hasSameTarget(server, current)) {
+            throw new ControlPlaneError(
+              "conflict",
+              "The MCP server changed or was disabled while discovering tools."
+            );
+          }
+          this.resolveTarget(current);
+          const byLower = new Map<string, McpToolDescriptor>();
+          const merged: McpToolDescriptor[] = [];
+          for (const existing of current.tools) {
+            byLower.set(existing.name.toLowerCase(), existing);
+            merged.push(existing);
+          }
+          for (const nextTool of descriptors) {
+            const lower = nextTool.name.toLowerCase();
+            const existing = byLower.get(lower);
+            if (existing !== undefined) {
+              const rawMatch = response.tools.find(
+                (candidate) => candidate.name.toLowerCase() === lower
+              );
+              const serverFlaggedDestructive = rawMatch?.destructiveHint === true;
+              const readOnlyHint = existing.readOnlyHint && !serverFlaggedDestructive;
+              const destructiveHint = readOnlyHint
+                ? false
+                : existing.destructiveHint || nextTool.destructiveHint;
+              const updated = McpToolDescriptorSchema.parse({
+                name: existing.name,
+                description:
+                  existing.description.trim().length > 0 ? existing.description : nextTool.description,
+                readOnlyHint,
+                destructiveHint
+              });
+              const index = merged.findIndex((item) => item.name.toLowerCase() === lower);
+              if (index >= 0) {
+                merged[index] = updated;
+              }
+            } else if (merged.length < MAX_DISCOVERED_MCP_TOOLS) {
+              byLower.set(lower, nextTool);
+              merged.push(nextTool);
+            } else {
+              truncated = true;
+            }
+          }
+          const updatedServer = this.validate({
+            ...current,
+            tools: merged,
+            updatedAtIso: this.nowIso()
+          });
+          this.deps.context.store.updateMcpServer(updatedServer);
+          return updatedServer.tools.length;
+        });
+      } catch (error) {
+        recordDiscoveryEvent(
+          "blocked",
+          `could not apply discovered tools: ${describeError(error).slice(0, MAX_AUDIT_ERROR_CHARS)}`,
+          target
+        );
+        throw error;
+      }
+    }
+
+    recordDiscoveryEvent(
+      "completed",
+      `discovered ${discoveredTools.length} tools${apply ? ` (applied; ${registeredToolsCount} total registered)` : " (preview)"}${truncated ? " [truncated]" : ""}.`,
+      target
+    );
+
+    return McpDiscoveryResultSchema.parse({
+      serverId,
+      ...(response.serverName === undefined || response.serverName.trim().length === 0
+        ? {}
+        : { serverName: response.serverName.trim().slice(0, 256) }),
+      ...(response.serverVersion === undefined || response.serverVersion.trim().length === 0
+        ? {}
+        : { serverVersion: response.serverVersion.trim().slice(0, 128) }),
+      discoveredTools,
+      skippedInvalidTools,
+      registeredToolsCount,
+      truncated,
+      applied: apply
+    });
+  }
+
   issueCapability(serverId: string, input: InvokeMcpToolRequest): IssuedCapability {
     const invocation = parseInput(InvokeMcpToolRequestSchema, input);
     return this.deps.context.store.transaction(() => {
@@ -346,10 +610,13 @@ export class McpGateway {
         result: { ...result }
       };
     } catch (error) {
-      record("failed", `failed after it was sent: ${describeError(error)}`);
+      record("failed", `failed after it was sent: ${describeError(error).slice(0, MAX_AUDIT_ERROR_CHARS)}`);
       throw error instanceof ControlPlaneError
         ? error
-        : new ControlPlaneError("upstream_failed", describeError(error));
+        : new ControlPlaneError(
+            "upstream_failed",
+            describeError(error).slice(0, MAX_AUDIT_ERROR_CHARS)
+          );
     }
   }
 
@@ -546,6 +813,12 @@ export class McpGateway {
       throw new ControlPlaneError(
         code,
         `'${host}' is not an allowed host of the vault secret '${secret.name}'.`
+      );
+    }
+    if (MCP_RESERVED_INJECTION_HEADERS.has(secret.injectionHeader)) {
+      throw new ControlPlaneError(
+        code,
+        `MCP vault secrets cannot inject the transport-owned header '${secret.injectionHeader}'.`
       );
     }
   }

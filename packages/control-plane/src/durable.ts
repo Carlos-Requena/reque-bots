@@ -61,9 +61,13 @@ import {
   type CreateSessionRequest,
   type CreateSkillRequest,
   type CreateVaultSecretRequest,
+  type DiscoverMcpToolsRequest,
   type InferenceHookRecord,
   type InferenceHookWithSecret,
+  type InstallIntegrationRequest,
+  type InstallIntegrationResult,
   type InvokeMcpToolRequest,
+  type McpDiscoveryResult,
   type McpInvocationOutcome,
   type McpServerRecord,
   type MessageRecord,
@@ -143,8 +147,12 @@ import {
 import { ControlPlaneError, describeError, parseInput } from "./errors.js";
 import { findMentions, HandoffChain } from "./handoff.js";
 import { InferenceHookEngine, type InferenceHookSnapshot } from "./hooks.js";
+import {
+  IntegrationCatalogService,
+  type IntegrationCatalogSnapshot
+} from "./integrations.js";
 import { McpGateway, type IssuedCapability, type McpCallIdentity } from "./mcp-gateway.js";
-import { JsonRpcMcpTransport, type McpTransport } from "./mcp-transport.js";
+import { SdkMcpTransport, type McpTransport } from "./mcp-transport.js";
 import {
   formatAuditCsv,
   redactSecrets,
@@ -374,6 +382,7 @@ export class DurableControlPlane {
   private readonly providerEndpoints: ProviderEndpointManager;
   private readonly hooks: InferenceHookEngine;
   private readonly mcp: McpGateway;
+  private readonly integrations: IntegrationCatalogService;
   private readonly skills: SkillLibrary;
   private readonly routines: RoutineEngine;
   private readonly proactivity: ProactivityRunner;
@@ -425,12 +434,18 @@ export class DurableControlPlane {
       allowStdioServers: options.allowStdioMcpServers ?? false,
       transport:
         options.mcpTransport ??
-        new JsonRpcMcpTransport({ ...context, credentials: this.credentialProxy }),
+        new SdkMcpTransport({ ...context, credentials: this.credentialProxy }),
       requestApproval: (request, identity) => this.openApproval(request, identity),
       getApproval: (id) => this.getApproval(id),
       recordStandingGrant: (request, reason) => this.recordStandingGrant(request, reason),
       evaluateToolCall: (botId, action) => this.evaluateToolCall(botId, action),
       revokeStandingGrants: (prefix) => this.revokeStandingGrants(prefix)
+    });
+    this.integrations = new IntegrationCatalogService({
+      context,
+      allowStdioServers: options.allowStdioMcpServers ?? false,
+      vault: this.vault,
+      mcp: this.mcp
     });
     const assertBot = (botId: string): void => void this.getBot(botId);
     this.skills = new SkillLibrary({
@@ -1488,6 +1503,21 @@ export class DurableControlPlane {
     capabilityToken?: string
   ): Promise<McpInvocationOutcome> {
     return this.track(this.mcp.invoke(serverId, input, capabilityToken));
+  }
+
+  discoverMcpTools(
+    serverId: string,
+    input: DiscoverMcpToolsRequest = {}
+  ): Promise<McpDiscoveryResult> {
+    return this.track(this.mcp.discoverTools(serverId, input));
+  }
+
+  listIntegrations(): IntegrationCatalogSnapshot {
+    return this.integrations.listCatalog();
+  }
+
+  installIntegration(input: InstallIntegrationRequest): Promise<InstallIntegrationResult> {
+    return this.track(this.integrations.install(input));
   }
 
   listVaultSecrets(): readonly VaultSecretMetadata[] {

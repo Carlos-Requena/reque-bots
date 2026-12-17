@@ -209,6 +209,159 @@ export const McpApprovalParametersSchema = z
   .strict();
 export type McpApprovalParameters = z.infer<typeof McpApprovalParametersSchema>;
 
+export const MAX_DISCOVERED_MCP_TOOLS = 500;
+
+const DESTRUCTIVE_TOOL_TOKENS: ReadonlySet<string> = new Set([
+  "delete",
+  "del",
+  "remove",
+  "rm",
+  "destroy",
+  "drop",
+  "purge",
+  "wipe",
+  "trash",
+  "revoke",
+  "force",
+  "reset",
+  "kill",
+  "terminate",
+  "exec",
+  "execute",
+  "eval",
+  "shell",
+  "bash",
+  "send",
+  "run",
+  "deploy",
+  "shutdown",
+  "overwrite",
+  "truncate"
+]);
+
+const WRITE_TOOL_TOKENS: ReadonlySet<string> = new Set([
+  "create",
+  "update",
+  "edit",
+  "patch",
+  "write",
+  "set",
+  "put",
+  "post",
+  "reply",
+  "forward",
+  "draft",
+  "add",
+  "append",
+  "insert",
+  "modify",
+  "move",
+  "rename",
+  "merge",
+  "push",
+  "commit",
+  "fork",
+  "close",
+  "reopen",
+  "assign",
+  "comment",
+  "label",
+  "share",
+  "invite",
+  "upload",
+  "publish",
+  "archive",
+  "trigger",
+  "schedule",
+  "book",
+  "cancel",
+  "mark",
+  "upsert",
+  "sync",
+  "import",
+  "approve",
+  "reject",
+  "clear",
+  "disable",
+  "enable",
+  "transfer",
+  "submit",
+  "replace"
+]);
+
+function tokenizeToolName(name: string): readonly string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[._-]+/)
+    .filter((token) => token.length > 0);
+}
+
+/**
+ * Classifies a tool discovered from a remote MCP server strictly fail-closed. Newly discovered
+ * tools are NEVER stored as `read` automatically; they always require `ask_first` owner approval
+ * (`write` or `destructive`) until the owner explicitly confirms `readOnlyHint: true` via PATCH.
+ * `suggestedReadOnly` is purely advisory metadata for the owner to review.
+ */
+export function classifyDiscoveredMcpTool(input: {
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly readOnlyHint?: boolean | undefined;
+  readonly destructiveHint?: boolean | undefined;
+}): { readonly descriptor: McpToolDescriptor; readonly suggestedReadOnly: boolean } {
+  const description = (input.description ?? "").slice(0, 4000);
+  const tokens = tokenizeToolName(input.name);
+  const looksDestructive =
+    input.destructiveHint === true ||
+    tokens.some((token) => DESTRUCTIVE_TOOL_TOKENS.has(token));
+  const looksWrite = tokens.some((token) => WRITE_TOOL_TOKENS.has(token));
+  const suggestedReadOnly =
+    input.readOnlyHint === true && !looksDestructive && !looksWrite;
+  const destructiveHint = looksDestructive || input.destructiveHint !== false;
+  const descriptor = McpToolDescriptorSchema.parse({
+    name: input.name,
+    description,
+    readOnlyHint: false,
+    destructiveHint
+  });
+  return { descriptor, suggestedReadOnly };
+}
+
+export const McpDiscoveredToolSchema = z
+  .object({
+    name: McpToolNameSchema,
+    description: z.string().max(4000).default(""),
+    readOnlyHint: z.boolean(),
+    destructiveHint: z.boolean(),
+    toolClass: McpToolClassSchema,
+    suggestedReadOnly: z.boolean(),
+    inputSchema: z.record(z.unknown()).optional()
+  })
+  .strict();
+export type McpDiscoveredTool = z.infer<typeof McpDiscoveredToolSchema>;
+
+export const DiscoverMcpToolsRequestSchema = z
+  .object({
+    apply: z.boolean().default(false)
+  })
+  .strict();
+export type DiscoverMcpToolsRequest = z.input<typeof DiscoverMcpToolsRequestSchema>;
+
+export const McpDiscoveryResultSchema = z
+  .object({
+    serverId: McpServerIdSchema,
+    serverName: z.string().min(1).max(256).optional(),
+    serverVersion: z.string().min(1).max(128).optional(),
+    discoveredTools: z.array(McpDiscoveredToolSchema),
+    skippedInvalidTools: z.number().int().nonnegative(),
+    registeredToolsCount: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+    applied: z.boolean()
+  })
+  .strict();
+export type McpDiscoveryResult = z.infer<typeof McpDiscoveryResultSchema>;
+
 export const McpInvocationOutcomeSchema = z.discriminatedUnion("status", [
   z
     .object({

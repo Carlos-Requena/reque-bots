@@ -258,7 +258,9 @@ export const AuditLogRecordSchema = z
       "proactivity_policy",
       "page_change",
       "provider_endpoint_change",
-      "provider_fallback"
+      "provider_fallback",
+      "mcp_tools_discovered",
+      "integration_installed"
     ]),
     correlation: AuditCorrelationSchema,
     summary: z.string().min(1)
