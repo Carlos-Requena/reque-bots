@@ -12,10 +12,13 @@ import {
   asSecurityZoneId,
   CreateInferenceHookRequestSchema,
   CreateMcpServerRequestSchema,
+  CreateProviderEndpointRequestSchema,
   CreateVaultSecretRequestSchema,
   InvokeMcpToolRequestSchema,
   PatchInferenceHookRequestSchema,
   PatchMcpServerRequestSchema,
+  PatchProviderEndpointRequestSchema,
+  PROVIDER_ENDPOINT_PRESETS,
   RotateVaultSecretRequestSchema,
   SandboxExecRequestSchema,
   UpdateSandboxPolicyRequestSchema,
@@ -33,7 +36,8 @@ const GOVERNED_GROUPS: ReadonlySet<string> = new Set([
   "skills",
   "routines",
   "pages",
-  "proactivity"
+  "proactivity",
+  "provider-endpoints"
 ]);
 
 /**
@@ -210,6 +214,42 @@ export function createHookRoutes(controlPlane: DurableControlPlane): readonly Ro
     ),
     route("POST", "/api/hooks/:id/probe", async (context) =>
       json(await controlPlane.probeInferenceHook(param(context, "id")))
+    )
+  ];
+}
+
+export function createProviderEndpointRoutes(
+  controlPlane: DurableControlPlane
+): readonly Route[] {
+  return [
+    route("GET", "/api/provider-endpoints", () =>
+      json({
+        endpoints: controlPlane.listProviderEndpoints(),
+        presets: PROVIDER_ENDPOINT_PRESETS
+      })
+    ),
+    route("POST", "/api/provider-endpoints", async (context) =>
+      json(
+        controlPlane.createProviderEndpoint(
+          parseInput(CreateProviderEndpointRequestSchema, await context.readBody())
+        ),
+        201
+      )
+    ),
+    route("PATCH", "/api/provider-endpoints/:id", async (context) =>
+      json(
+        controlPlane.updateProviderEndpoint(
+          param(context, "id"),
+          parseInput(PatchProviderEndpointRequestSchema, await context.readBody())
+        )
+      )
+    ),
+    route("DELETE", "/api/provider-endpoints/:id", (context) => {
+      controlPlane.deleteProviderEndpoint(param(context, "id"));
+      return json({ deleted: true });
+    }),
+    route("POST", "/api/provider-endpoints/:id/test", async (context) =>
+      json(await controlPlane.testProviderEndpoint(param(context, "id")))
     )
   ];
 }

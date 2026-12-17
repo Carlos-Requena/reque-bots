@@ -9,14 +9,32 @@ import type { CliAdapterOptions } from "./cli-turn.js";
 import { CodexCliAdapter } from "./codex.js";
 
 export type { CliAdapterOptions } from "./cli-turn.js";
-export {
-  AntigravityAdapter,
-  createAntigravityInterpreter,
-  type AntigravityAdapterOptions
-} from "./antigravity.js";
+export { AntigravityAdapter, createAntigravityInterpreter, type AntigravityAdapterOptions } from "./antigravity.js";
+export { AnthropicApiAdapter, type AnthropicApiAdapterOptions } from "./anthropic-api.js";
 export { ClaudeCliAdapter } from "./claude.js";
 export { CodexCliAdapter } from "./codex.js";
 export { AsyncEventQueue } from "./event-queue.js";
+export {
+  buildProviderExecutionPlan,
+  classifyProviderFailure,
+  isRetryableProviderFailure,
+  type ProviderFailureContext,
+  type ProviderFailureKind,
+  type ResolvedProviderTarget
+} from "./fallback.js";
+export {
+  DEFAULT_HTTP_HEALTH_TIMEOUT_MS,
+  DEFAULT_HTTP_PROVIDER_TIMEOUT_MS,
+  DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
+  MAX_DISCOVERED_MODELS,
+  MAX_PROVIDER_ERROR_BODY_BYTES,
+  type HttpProviderAdapter,
+  type HttpProviderAdapterOptions,
+  type HttpProviderHealthResult,
+  type HttpProviderRequest,
+  type HttpProviderTransport
+} from "./http-provider.js";
+export { OpenAiCompatibleAdapter } from "./openai-compatible.js";
 export {
   buildChildEnvironment,
   NodeProcessRunner,

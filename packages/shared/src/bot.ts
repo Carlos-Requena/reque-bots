@@ -5,6 +5,29 @@ import { IsoTimestampSchema } from "./time.js";
 export const SubscriptionProviderSchema = z.enum(["codex", "claude", "antigravity"]);
 export type SubscriptionProvider = z.infer<typeof SubscriptionProviderSchema>;
 
+export const MAX_PROVIDER_FALLBACK_CHAIN = 5;
+
+const ModelIdentifierSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/, "Model hints must be plain model identifiers.");
+
+/** One ordered fallback provider target: either a local CLI subscription or a stored HTTP endpoint. */
+export const BotFallbackTargetSchema = z
+  .object({
+    provider: SubscriptionProviderSchema.optional(),
+    endpointId: z.string().trim().min(1).max(256).optional(),
+    modelHint: ModelIdentifierSchema.optional()
+  })
+  .strict()
+  .refine((target) => (target.provider !== undefined) !== (target.endpointId !== undefined), {
+    message:
+      "Each fallback target must name either a subscription provider or an endpointId, not both."
+  });
+export type BotFallbackTarget = z.infer<typeof BotFallbackTargetSchema>;
+
 export const CONTEXT_COMPACTION_MIN_TOKENS = 55_000;
 export const CONTEXT_COMPACTION_MAX_TOKENS = 60_000;
 export const CONTEXT_COMPACTION_DEFAULT_TOKENS = 58_000;
@@ -47,7 +70,9 @@ export const BotProfileSchema = z
     name: NonBlankString(64),
     roleTitle: NonBlankString(120),
     provider: SubscriptionProviderSchema,
+    providerEndpointId: NonBlankString(256).optional(),
     modelHint: NonBlankString(128).optional(),
+    fallbackChain: z.array(BotFallbackTargetSchema).max(MAX_PROVIDER_FALLBACK_CHAIN).optional(),
     securityZoneId: NonBlankString(128),
     appearance: RalseiAppearanceSchema.default({}),
     compaction: ContextCompactionPolicySchema.default({}),

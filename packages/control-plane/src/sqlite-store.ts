@@ -18,6 +18,7 @@ import {
   PageRecordSchema,
   PendingApprovalRecordSchema,
   ProactivityStateSchema,
+  ProviderEndpointRecordSchema,
   RoutineRunRecordSchema,
   RoutineTriggerRecordSchema,
   SandboxZoneSpecSchema,
@@ -42,6 +43,7 @@ import {
   type PendingApprovalRecord,
   type PendingApprovalStatus,
   type ProactivityState,
+  type ProviderEndpointRecord,
   type RoutineRunRecord,
   type RoutineTriggerRecord,
   type SandboxZoneSpec,
@@ -495,6 +497,29 @@ function applyCodeMode(database: DatabaseSync): void {
   );
 }
 
+const PROVIDER_ENDPOINTS_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS provider_endpoints (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL UNIQUE,
+  preset TEXT NOT NULL CHECK (preset IN ('ollama', 'lmstudio', 'openai', 'anthropic', 'gemini', 'grok', 'openrouter', 'deepseek', 'custom')),
+  kind TEXT NOT NULL CHECK (kind IN ('openai_compatible', 'anthropic_api')),
+  base_url TEXT NOT NULL,
+  default_model TEXT NOT NULL,
+  vault_secret_id TEXT,
+  allow_loopback INTEGER NOT NULL DEFAULT 0 CHECK (allow_loopback IN (0, 1)),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  created_at_iso TEXT NOT NULL,
+  updated_at_iso TEXT NOT NULL
+) STRICT;
+`;
+
+function applyProviderEndpoints(database: DatabaseSync): void {
+  database.exec(PROVIDER_ENDPOINTS_SCHEMA_SQL);
+  addTextColumn(database, "bots", "provider_endpoint_id");
+  addTextColumn(database, "bots", "fallback_chain_json");
+}
+
 /** One step per schema version. Released steps never change; add a new one instead. */
 export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(INITIAL_SCHEMA_SQL),
@@ -503,7 +528,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(GOVERNED_EGRESS_SCHEMA_SQL),
   applyAuditFixes,
   applyAutomation,
-  applyCodeMode
+  applyCodeMode,
+  applyProviderEndpoints
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -516,12 +542,18 @@ function optional(value: SQLOutputValue | undefined): SQLOutputValue | undefined
 
 function toBot(row: Row): BotProfile {
   const rejectedAtIso = optional(row["proactivity_rejected_at"]);
+  const providerEndpointId = optional(row["provider_endpoint_id"]);
+  const fallbackChainRaw = optional(row["fallback_chain_json"]);
+  const fallbackChain =
+    fallbackChainRaw === undefined ? undefined : parseJson(fallbackChainRaw);
   return BotProfileSchema.parse({
     id: row["id"],
     name: row["name"],
     roleTitle: row["role_title"],
     provider: row["provider"],
+    ...(providerEndpointId === undefined ? {} : { providerEndpointId }),
     modelHint: optional(row["model_hint"]),
+    ...(Array.isArray(fallbackChain) && fallbackChain.length > 0 ? { fallbackChain } : {}),
     securityZoneId: row["security_zone_id"],
     appearance: parseJson(row["appearance_json"]),
     compaction: { autoCompactAtTokens: row["auto_compact_at_tokens"] },
@@ -529,6 +561,23 @@ function toBot(row: Row): BotProfile {
       enabled: row["proactivity_enabled"] === 1,
       ...(rejectedAtIso === undefined ? {} : { rejectedAtIso })
     }
+  });
+}
+
+function toProviderEndpoint(row: Row): ProviderEndpointRecord {
+  const vaultSecretId = optional(row["vault_secret_id"]);
+  return ProviderEndpointRecordSchema.parse({
+    id: row["id"],
+    name: row["name"],
+    preset: row["preset"],
+    kind: row["kind"],
+    baseUrl: row["base_url"],
+    defaultModel: row["default_model"],
+    ...(vaultSecretId === undefined ? {} : { vaultSecretId }),
+    allowLoopback: row["allow_loopback"] === 1,
+    enabled: row["enabled"] === 1,
+    createdAtIso: row["created_at_iso"],
+    updatedAtIso: row["updated_at_iso"]
   });
 }
 
@@ -973,14 +1022,19 @@ export class SqliteStore {
 
   insertBot(bot: BotProfile): void {
     this.run(
-      `INSERT INTO bots (id, name, role_title, provider, model_hint, security_zone_id,
-         appearance_json, auto_compact_at_tokens, proactivity_enabled)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO bots (id, name, role_title, provider, provider_endpoint_id, model_hint,
+         fallback_chain_json, security_zone_id, appearance_json, auto_compact_at_tokens,
+         proactivity_enabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       bot.id,
       bot.name,
       bot.roleTitle,
       bot.provider,
+      bot.providerEndpointId ?? null,
       bot.modelHint ?? null,
+      bot.fallbackChain !== undefined && bot.fallbackChain.length > 0
+        ? JSON.stringify(bot.fallbackChain)
+        : null,
       bot.securityZoneId,
       JSON.stringify(bot.appearance),
       bot.compaction.autoCompactAtTokens,
@@ -990,11 +1044,16 @@ export class SqliteStore {
 
   updateBot(bot: BotProfile): void {
     this.run(
-      `UPDATE bots SET role_title = ?, provider = ?, model_hint = ?, appearance_json = ?,
-         auto_compact_at_tokens = ?, proactivity_enabled = ? WHERE id = ?`,
+      `UPDATE bots SET role_title = ?, provider = ?, provider_endpoint_id = ?, model_hint = ?,
+         fallback_chain_json = ?, appearance_json = ?, auto_compact_at_tokens = ?,
+         proactivity_enabled = ? WHERE id = ?`,
       bot.roleTitle,
       bot.provider,
+      bot.providerEndpointId ?? null,
       bot.modelHint ?? null,
+      bot.fallbackChain !== undefined && bot.fallbackChain.length > 0
+        ? JSON.stringify(bot.fallbackChain)
+        : null,
       JSON.stringify(bot.appearance),
       bot.compaction.autoCompactAtTokens,
       flag(bot.proactivity.enabled),
@@ -2233,5 +2292,56 @@ export class SqliteStore {
     return this.rows("SELECT * FROM page_comments WHERE page_id = ? ORDER BY seq", pageId).map(
       toPageComment
     );
+  }
+
+  listProviderEndpoints(): readonly ProviderEndpointRecord[] {
+    return this.rows("SELECT * FROM provider_endpoints ORDER BY seq").map(toProviderEndpoint);
+  }
+
+  getProviderEndpoint(id: string): ProviderEndpointRecord | undefined {
+    const row = this.row("SELECT * FROM provider_endpoints WHERE id = ?", id);
+    return row === undefined ? undefined : toProviderEndpoint(row);
+  }
+
+  insertProviderEndpoint(endpoint: ProviderEndpointRecord): void {
+    this.run(
+      `INSERT INTO provider_endpoints (id, name, preset, kind, base_url, default_model,
+         vault_secret_id, allow_loopback, enabled, created_at_iso, updated_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      endpoint.id,
+      endpoint.name,
+      endpoint.preset,
+      endpoint.kind,
+      endpoint.baseUrl,
+      endpoint.defaultModel,
+      endpoint.vaultSecretId ?? null,
+      flag(endpoint.allowLoopback),
+      flag(endpoint.enabled),
+      endpoint.createdAtIso,
+      endpoint.updatedAtIso
+    );
+  }
+
+  updateProviderEndpoint(endpoint: ProviderEndpointRecord): void {
+    this.run(
+      `UPDATE provider_endpoints SET name = ?, preset = ?, kind = ?, base_url = ?,
+         default_model = ?, vault_secret_id = ?, allow_loopback = ?, enabled = ?,
+         updated_at_iso = ?
+       WHERE id = ?`,
+      endpoint.name,
+      endpoint.preset,
+      endpoint.kind,
+      endpoint.baseUrl,
+      endpoint.defaultModel,
+      endpoint.vaultSecretId ?? null,
+      flag(endpoint.allowLoopback),
+      flag(endpoint.enabled),
+      endpoint.updatedAtIso,
+      endpoint.id
+    );
+  }
+
+  deleteProviderEndpoint(id: string): boolean {
+    return this.run("DELETE FROM provider_endpoints WHERE id = ?", id) === 1;
   }
 }

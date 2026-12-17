@@ -1,0 +1,470 @@
+import {
+  asConversationId,
+  asTurnId,
+  BotProfileSchema,
+  type ProviderStreamChunk,
+  type ProviderTurnRequest
+} from "@requena-bots/shared";
+import { describe, expect, it } from "vitest";
+import {
+  AnthropicApiAdapter,
+  buildProviderExecutionPlan,
+  classifyProviderFailure,
+  isRetryableProviderFailure,
+  OpenAiCompatibleAdapter,
+  type HttpProviderRequest
+} from "./index.js";
+
+function sseResponse(
+  chunks: readonly string[],
+  status = 200,
+  contentType = "text/event-stream; charset=utf-8"
+): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    }
+  });
+  return new Response(stream, {
+    status,
+    headers: { "content-type": contentType }
+  });
+}
+
+function makeRequest(
+  overrides: Partial<ProviderTurnRequest> & { readonly modelHint?: string } = {}
+): ProviderTurnRequest {
+  const { modelHint, ...rest } = overrides;
+  return {
+    bot: BotProfileSchema.parse({
+      id: "code",
+      name: "Code Bot",
+      roleTitle: "Developer",
+      provider: "codex",
+      ...(modelHint === undefined ? {} : { modelHint }),
+      securityZoneId: "zone-code"
+    }),
+    conversationId: asConversationId("session-1"),
+    turnId: asTurnId("turn-1"),
+    prompt: "Explain Rust lifetimes briefly.",
+    ...rest
+  };
+}
+
+async function collect(chunks: AsyncIterable<ProviderStreamChunk>): Promise<ProviderStreamChunk[]> {
+  const out: ProviderStreamChunk[] = [];
+  for await (const chunk of chunks) {
+    out.push(chunk);
+  }
+  return out;
+}
+
+describe("OpenAiCompatibleAdapter", () => {
+  it("streams SSE deltas split across chunks and extracts usage counts", async () => {
+    const seen: HttpProviderRequest[] = [];
+    const payload = [
+      'data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"lo world"}}]}\n\n',
+      'data: {"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":17}}\n\n',
+      "data: [DONE]\n\n"
+    ].join("");
+    const split = [payload.slice(0, 19), payload.slice(19, 63), payload.slice(63)];
+
+    const adapter = new OpenAiCompatibleAdapter({
+      baseUrl: "https://api.openai.com/v1/",
+      defaultModel: "gpt-4.1",
+      transport: async (request) => {
+        seen.push(request);
+        return sseResponse(split);
+      }
+    });
+
+    const events = await collect(adapter.runTurn(makeRequest()));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.url).toBe("https://api.openai.com/v1/chat/completions");
+    expect(JSON.parse(seen[0]?.body ?? "{}")).toMatchObject({
+      model: "gpt-4.1",
+      stream: true,
+      stream_options: { include_usage: true }
+    });
+    expect(events).toEqual([
+      { type: "text_delta", text: "Hel" },
+      { type: "text_delta", text: "lo world" },
+      { type: "completed", estimatedInputTokens: 42, estimatedOutputTokens: 17 }
+    ]);
+  });
+
+  it("respects bot modelHint and handles non-streaming JSON fallback", async () => {
+    const seen: HttpProviderRequest[] = [];
+    const adapter = new OpenAiCompatibleAdapter({
+      baseUrl: "http://127.0.0.1:11434/v1",
+      defaultModel: "llama3.2",
+      transport: async (request) => {
+        seen.push(request);
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "Local Ollama reply" } }],
+            usage: { prompt_tokens: 10, completion_tokens: 4 }
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+    });
+
+    const events = await collect(adapter.runTurn(makeRequest({ modelHint: "qwen2.5-coder:14b" })));
+    expect(JSON.parse(seen[0]?.body ?? "{}")).toMatchObject({ model: "qwen2.5-coder:14b" });
+    expect(events).toEqual([
+      { type: "text_delta", text: "Local Ollama reply" },
+      { type: "completed", estimatedInputTokens: 10, estimatedOutputTokens: 4 }
+    ]);
+  });
+
+  it("formats HTTP 429 error bodies cleanly for fallback classification", async () => {
+    const adapter = new OpenAiCompatibleAdapter({
+      baseUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-4.1",
+      transport: async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: "rate_limit_exceeded", message: "Quota exhausted for this minute." }
+          }),
+          { status: 429, headers: { "content-type": "application/json" } }
+        )
+    });
+
+    const events = await collect(adapter.runTurn(makeRequest()));
+    expect(events).toEqual([
+      {
+        type: "error",
+        statusCode: 429,
+        errorCode: "rate_limit_exceeded",
+        message: "HTTP 429: rate_limit_exceeded: Quota exhausted for this minute."
+      }
+    ]);
+    const err = events[0];
+    expect(
+      classifyProviderFailure(err?.type === "error" ? err.message : "", {
+        ...(err?.type === "error" && err.statusCode !== undefined
+          ? { statusCode: err.statusCode }
+          : {}),
+        ...(err?.type === "error" && err.errorCode !== undefined
+          ? { errorCode: err.errorCode }
+          : {})
+      })
+    ).toBe("quota_or_rate_limit");
+  });
+
+  it("handles HTTP 402, OpenRouter 200-wrapped numeric 429, null error fields, truncated streams, and in-stream policy errors", async () => {
+    const deepseek402 = new OpenAiCompatibleAdapter({
+      baseUrl: "https://api.deepseek.com/v1",
+      defaultModel: "deepseek-chat",
+      transport: async () =>
+        new Response(JSON.stringify({ error: { message: "Insufficient Balance" } }), {
+          status: 402,
+          headers: { "content-type": "application/json" }
+        })
+    });
+    const ev402 = await collect(deepseek402.runTurn(makeRequest()));
+    expect(ev402[0]).toMatchObject({ type: "error", statusCode: 402 });
+
+    const openrouter200 = new OpenAiCompatibleAdapter({
+      baseUrl: "https://openrouter.ai/api/v1",
+      defaultModel: "openrouter/auto",
+      transport: async () =>
+        new Response(
+          JSON.stringify({ error: { code: 429, message: "Provider returned error" } }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+    });
+    const ev200 = await collect(openrouter200.runTurn(makeRequest()));
+    expect(ev200[0]).toEqual({
+      type: "error",
+      statusCode: 429,
+      errorCode: "429",
+      message: "HTTP 429: Provider returned error"
+    });
+
+    const nullErrorStream = new OpenAiCompatibleAdapter({
+      baseUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-4.1",
+      transport: async () =>
+        sseResponse([
+          'data: {"error":null,"choices":[{"delta":{"content":"Clean reply"},"finish_reason":"stop"}]}\n\n'
+        ])
+    });
+    const evNull = await collect(nullErrorStream.runTurn(makeRequest()));
+    expect(evNull[0]).toEqual({ type: "text_delta", text: "Clean reply" });
+    expect(evNull[1]?.type).toBe("completed");
+
+    const truncated = new OpenAiCompatibleAdapter({
+      baseUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-4.1",
+      transport: async () =>
+        sseResponse(['data: {"choices":[{"delta":{"content":"half a sen"}}]}\n\n'])
+    });
+    const evTrunc = await collect(truncated.runTurn(makeRequest()));
+    expect(evTrunc[0]).toEqual({ type: "text_delta", text: "half a sen" });
+    expect(evTrunc[1]?.type).toBe("error");
+
+    const policyErr = new OpenAiCompatibleAdapter({
+      baseUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-4.1",
+      transport: async () =>
+        sseResponse([
+          'data: {"error":{"code":"content_policy_violation","message":"Blocked by safety"}}\n\n'
+        ])
+    });
+    const evPolicy = await collect(policyErr.runTurn(makeRequest()));
+    expect(evPolicy[0]).toEqual({
+      type: "error",
+      errorCode: "content_policy_violation",
+      message: "Provider error: content_policy_violation: Blocked by safety"
+    });
+    expect(
+      classifyProviderFailure(evPolicy[0]?.type === "error" ? evPolicy[0].message : "", {
+        errorCode: "content_policy_violation"
+      })
+    ).toBe("non_retryable");
+  });
+
+  it("enforces maxResponseBytes and aborts on caller cancellation", async () => {
+    const adapter = new OpenAiCompatibleAdapter({
+      baseUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-4.1",
+      maxResponseBytes: 32,
+      transport: async () =>
+        sseResponse(['data: {"choices":[{"delta":{"content":"0123456789abcdef0123456789abcdef"}}]}\n\n'])
+    });
+
+    const events = await collect(adapter.runTurn(makeRequest()));
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe("error");
+    if (events[0]?.type === "error") {
+      expect(events[0].message).toContain("exceeded 32 bytes");
+    }
+
+    const controller = new AbortController();
+    controller.abort();
+    const cancelled = await collect(
+      adapter.runTurn(makeRequest({ signal: controller.signal }))
+    );
+    expect(cancelled).toHaveLength(1);
+    expect(cancelled[0]?.type).toBe("error");
+  });
+
+  it("discovers models from OpenAI and Ollama health endpoints", async () => {
+    const openai = new OpenAiCompatibleAdapter({
+      baseUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-4.1",
+      transport: async () =>
+        new Response(
+          JSON.stringify({ data: [{ id: "gpt-4.1" }, { id: "gpt-4.1-mini" }, { id: "gpt-4.1" }] }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+    });
+    const openaiHealth = await openai.checkHealth();
+    expect(openaiHealth.ok).toBe(true);
+    expect(openaiHealth.discoveredModels).toEqual(["gpt-4.1", "gpt-4.1-mini"]);
+
+    const ollama = new OpenAiCompatibleAdapter({
+      baseUrl: "http://127.0.0.1:11434/v1",
+      defaultModel: "llama3.2",
+      transport: async () =>
+        new Response(
+          JSON.stringify({ models: [{ name: "llama3.2:latest" }, { name: "deepseek-r1:8b" }] }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+    });
+    const ollamaHealth = await ollama.checkHealth();
+    expect(ollamaHealth.ok).toBe(true);
+    expect(ollamaHealth.discoveredModels).toEqual(["llama3.2:latest", "deepseek-r1:8b"]);
+  });
+});
+
+describe("AnthropicApiAdapter", () => {
+  it("streams Anthropic SSE events and injects anthropic-version without setting x-api-key", async () => {
+    const seen: HttpProviderRequest[] = [];
+    const stream = [
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":55}}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi "}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"from Claude"}}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":12}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+    ];
+    const adapter = new AnthropicApiAdapter({
+      baseUrl: "https://api.anthropic.com",
+      defaultModel: "claude-sonnet-4-5",
+      transport: async (request) => {
+        seen.push(request);
+        return sseResponse(stream);
+      }
+    });
+
+    const events = await collect(adapter.runTurn(makeRequest()));
+    expect(seen[0]?.url).toBe("https://api.anthropic.com/v1/messages");
+    expect(seen[0]?.headers["anthropic-version"]).toBe("2023-06-01");
+    expect(seen[0]?.headers["x-api-key"]).toBeUndefined();
+    expect(events).toEqual([
+      { type: "text_delta", text: "Hi " },
+      { type: "text_delta", text: "from Claude" },
+      { type: "completed", estimatedInputTokens: 55, estimatedOutputTokens: 12 }
+    ]);
+  });
+
+  it("handles inline SSE overloaded_error and /v1 baseUrl normalization", async () => {
+    const seen: HttpProviderRequest[] = [];
+    const adapter = new AnthropicApiAdapter({
+      baseUrl: "https://api.anthropic.com/v1/",
+      defaultModel: "claude-sonnet-4-5",
+      transport: async (request) => {
+        seen.push(request);
+        return sseResponse([
+          'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}\n\n'
+        ]);
+      }
+    });
+
+    const events = await collect(adapter.runTurn(makeRequest()));
+    expect(seen[0]?.url).toBe("https://api.anthropic.com/v1/messages");
+    expect(events).toEqual([
+      {
+        type: "error",
+        errorCode: "overloaded_error",
+        message: "Provider error: overloaded_error: Overloaded"
+      }
+    ]);
+    expect(
+      classifyProviderFailure(events[0]?.type === "error" ? events[0].message : "", {
+        errorCode: "overloaded_error"
+      })
+    ).toBe("unavailable");
+
+    const truncated = new AnthropicApiAdapter({
+      baseUrl: "https://api.anthropic.com",
+      defaultModel: "claude-sonnet-4-5",
+      transport: async () =>
+        sseResponse([
+          'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\n'
+        ])
+    });
+    const truncEvents = await collect(truncated.runTurn(makeRequest()));
+    expect(truncEvents[0]).toEqual({ type: "text_delta", text: "partial" });
+    expect(truncEvents[1]?.type).toBe("error");
+  });
+});
+
+describe("provider fallback classification and planning", () => {
+  it("classifies quota, unavailable, caller abort, and non-retryable failures accurately", () => {
+    expect(classifyProviderFailure("You've hit your usage limit. Try again at 04:02 AM.")).toBe(
+      "quota_or_rate_limit"
+    );
+    expect(classifyProviderFailure("You've hit your limit · resets 3pm")).toBe(
+      "quota_or_rate_limit"
+    );
+    expect(classifyProviderFailure("session limit reached")).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("monthly spend limit reached")).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("HTTP 402: Insufficient Balance", { statusCode: 402 })).toBe(
+      "quota_or_rate_limit"
+    );
+    expect(classifyProviderFailure("HTTP 402: Insufficient credits")).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("rate_limit_error: slow down")).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("rate_limit_exceeded")).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("Rate limited")).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("RESOURCE_EXHAUSTED")).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("HTTP 429: too many requests")).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("HTTP 408: Request Timeout")).toBe("unavailable");
+    expect(classifyProviderFailure("HTTP 520: Cloudflare origin error")).toBe("unavailable");
+    expect(classifyProviderFailure("HTTP 503: Service Unavailable")).toBe("unavailable");
+    expect(classifyProviderFailure("Not logged in")).toBe("unavailable");
+    expect(classifyProviderFailure("Antigravity turns are disabled")).toBe("unavailable");
+    expect(classifyProviderFailure("connect ECONNREFUSED 127.0.0.1:11434")).toBe("unavailable");
+    expect(classifyProviderFailure("getaddrinfo EAI_AGAIN api.openai.com")).toBe("unavailable");
+    expect(classifyProviderFailure("socket hang up")).toBe("unavailable");
+    expect(classifyProviderFailure("EHOSTUNREACH")).toBe("unavailable");
+    expect(classifyProviderFailure("ENETUNREACH")).toBe("unavailable");
+    expect(classifyProviderFailure("The provider finished without any reply text.")).toBe(
+      "unavailable"
+    );
+    expect(classifyProviderFailure("HTTP 503: upstream socket aborted", false)).toBe("unavailable");
+    expect(classifyProviderFailure("HTTP 429: rate limit", true)).toBe("aborted");
+    expect(classifyProviderFailure("HTTP 400: invalid parameter", { statusCode: 400 })).toBe(
+      "non_retryable"
+    );
+    expect(
+      classifyProviderFailure("HTTP 402: invalid_request_error: Insufficient Balance", {
+        statusCode: 402,
+        errorCode: "invalid_request_error"
+      })
+    ).toBe("quota_or_rate_limit");
+    expect(
+      classifyProviderFailure("HTTP 400: invalid_request_error: Your credit balance is too low", {
+        statusCode: 400,
+        errorCode: "invalid_request_error"
+      })
+    ).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("5-hour limit reached")).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("You're out of extra usage")).toBe("quota_or_rate_limit");
+    expect(classifyProviderFailure("API Error: 500 Internal server error")).toBe("unavailable");
+    expect(classifyProviderFailure("OAuth token has expired")).toBe("unavailable");
+    expect(classifyProviderFailure("ECONNRESET: aborted")).toBe("unavailable");
+    expect(classifyProviderFailure('Unexpected token "<" is not valid JSON')).toBe("unavailable");
+    expect(
+      classifyProviderFailure("Provider error: content_policy_violation", {
+        errorCode: "content_policy_violation"
+      })
+    ).toBe("non_retryable");
+    expect(isRetryableProviderFailure("quota_or_rate_limit")).toBe(true);
+    expect(isRetryableProviderFailure("unavailable")).toBe(true);
+    expect(isRetryableProviderFailure("aborted")).toBe(false);
+    expect(isRetryableProviderFailure("non_retryable")).toBe(false);
+  });
+
+  it("parses large chunked SSE lines in linear time without quadratic rescanning", async () => {
+    const bigText = "a".repeat(256 * 1024);
+    const fullLine = `data: ${JSON.stringify({ choices: [{ delta: { content: bigText }, finish_reason: "stop" }] })}\n\n`;
+    const chunks: string[] = [];
+    for (let index = 0; index < fullLine.length; index += 256) {
+      chunks.push(fullLine.slice(index, index + 256));
+    }
+    const started = performance.now();
+    const adapter = new OpenAiCompatibleAdapter({
+      baseUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-4.1",
+      transport: async () => sseResponse(chunks)
+    });
+    const events = await collect(adapter.runTurn(makeRequest()));
+    const elapsedMs = performance.now() - started;
+    expect(events[0]).toEqual({ type: "text_delta", text: bigText });
+    expect(events[1]?.type).toBe("completed");
+    expect(elapsedMs).toBeLessThan(1500);
+  });
+
+  it("builds a deduplicated execution plan starting with primary endpoint or subscription", () => {
+    const bot = BotProfileSchema.parse({
+      id: "code",
+      name: "Code Bot",
+      roleTitle: "Engineer",
+      provider: "codex",
+      providerEndpointId: "ep_openai",
+      modelHint: "gpt-4.1",
+      fallbackChain: [
+        { endpointId: "ep_openai", modelHint: "gpt-4.1" },
+        { provider: "claude" },
+        { provider: "claude" },
+        { endpointId: "ep_ollama", modelHint: "qwen2.5-coder" }
+      ],
+      securityZoneId: "zone-code"
+    });
+
+    const plan = buildProviderExecutionPlan(bot);
+    expect(plan.map((target) => target.key)).toEqual([
+      "endpoint:ep_openai:gpt-4.1",
+      "subscription:claude:",
+      "endpoint:ep_ollama:qwen2.5-coder"
+    ]);
+  });
+});

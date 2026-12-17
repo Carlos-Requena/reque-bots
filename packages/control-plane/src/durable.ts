@@ -1,4 +1,11 @@
-import { AsyncEventQueue, type ProviderRegistry } from "@requena-bots/providers";
+import {
+  AsyncEventQueue,
+  buildProviderExecutionPlan,
+  classifyProviderFailure,
+  isRetryableProviderFailure,
+  type ProviderRegistry,
+  type ResolvedProviderTarget
+} from "@requena-bots/providers";
 import {
   AccountMemoryKeySchema,
   ActionRecordingEventSchema,
@@ -34,6 +41,7 @@ import {
   type ApprovalUserAction,
   type AuditLogRecord,
   type BotMemoryEntry,
+  type BotFallbackTarget,
   type BotPatch,
   type BotProfile,
   type ChatStreamEvent,
@@ -47,6 +55,7 @@ import {
   type CreateKnowledgeProposalRequest,
   type CreateMcpServerRequest,
   type CreatePageRequest,
+  type CreateProviderEndpointRequest,
   type CreateRoutineRequest,
   type CreateRoutineTriggerRequest,
   type CreateSessionRequest,
@@ -63,6 +72,7 @@ import {
   type PatchInferenceHookRequest,
   type PatchMcpServerRequest,
   type PatchPageRequest,
+  type PatchProviderEndpointRequest,
   type PatchRoutineRequest,
   type PatchSkillRequest,
   type PendingApprovalRecord,
@@ -71,6 +81,8 @@ import {
   type ProactivityState,
   type ProactivityTickRequest,
   type ProactivityTickResult,
+  type ProviderEndpointRecord,
+  type ProviderEndpointTestResult,
   type ProviderStreamChunk,
   type ProviderTurnRequest,
   type PutAccountMemoryRequest,
@@ -142,6 +154,7 @@ import {
 import { PageLibrary } from "./pages.js";
 import { ProactivityRunner } from "./proactivity.js";
 import { buildTurnPrompt, type TurnPrompt } from "./prompt.js";
+import { ProviderEndpointManager } from "./provider-endpoints.js";
 import { describeSkill, RoutineEngine, type RoutineTurnOutcome } from "./routines.js";
 import { selectRuleEviction } from "./rules.js";
 import { RuntimeLease } from "./runtime-lease.js";
@@ -191,10 +204,12 @@ export interface DurableControlPlaneOptions {
 
 /**
  * With `allowActions: false`, the bots of this message can only talk, even if the message sets
- * `acceptToolEvents`. It is on by default.
+ * `acceptToolEvents`. With `allowVaultEndpoints: false`, vault-backed HTTP provider endpoints are
+ * refused so ungoverned callers cannot spend stored API keys. Both are on by default.
  */
 export interface SendMessageOptions {
   readonly allowActions?: boolean;
+  readonly allowVaultEndpoints?: boolean;
 }
 
 export interface CompactionResult {
@@ -225,6 +240,7 @@ interface ActiveTurn {
   readonly bot: BotProfile;
   readonly user: string;
   readonly allowActions: boolean;
+  readonly allowVaultEndpoints: boolean;
   readonly events: AsyncEventQueue<ChatStreamEvent>;
   readonly controller: AbortController;
 }
@@ -243,13 +259,25 @@ type ProviderOutcome =
       readonly text: string;
       readonly inputTokens: number;
       readonly outputTokens: number;
+      readonly providerName: string;
+      readonly modelName?: string;
+      readonly auditTarget: string;
     }
-  | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly message: string;
+      readonly statusCode?: number;
+      readonly errorCode?: string;
+      readonly providerName: string;
+      readonly modelName?: string;
+      readonly auditTarget: string;
+    };
 
 interface CheckedReply {
   readonly text: string;
   readonly inputTokens: number;
   readonly outputTokens: number;
+  readonly auditTarget: string;
 }
 
 type ProviderProgress = Extract<ProviderStreamChunk, { type: "text_delta" | "status" }>;
@@ -343,6 +371,7 @@ export class DurableControlPlane {
   private readonly workflows: WorkflowEngine;
   private readonly vault: SecretVault;
   private readonly credentialProxy: VaultCredentialProxy;
+  private readonly providerEndpoints: ProviderEndpointManager;
   private readonly hooks: InferenceHookEngine;
   private readonly mcp: McpGateway;
   private readonly skills: SkillLibrary;
@@ -388,6 +417,7 @@ export class DurableControlPlane {
     });
     this.vault = new SecretVault(context, cipher);
     this.credentialProxy = new VaultCredentialProxy(context, cipher);
+    this.providerEndpoints = new ProviderEndpointManager(context, this.credentialProxy);
     this.hooks = new InferenceHookEngine(context, cipher);
     this.mcp = new McpGateway({
       context,
@@ -529,11 +559,21 @@ export class DurableControlPlane {
   registerBot(input: unknown): BotProfile {
     const { proactivity, ...profile } = parseInput(BotProfileSchema, input);
     const { rejectedAtIso: _rejectedAtIso, ...policy } = proactivity;
-    const bot: BotProfile = { ...profile, proactivity: policy };
+    const normalizedFallback =
+      profile.fallbackChain !== undefined && profile.fallbackChain.length > 0
+        ? profile.fallbackChain
+        : undefined;
+    const { fallbackChain: _droppedFallback, ...profileBase } = profile;
+    const bot: BotProfile = {
+      ...profileBase,
+      ...(normalizedFallback === undefined ? {} : { fallbackChain: normalizedFallback }),
+      proactivity: policy
+    };
     return this.store.transaction(() => {
       if (this.store.getBot(bot.id) !== undefined) {
         throw new ControlPlaneError("conflict", `Bot already registered: ${bot.id}`);
       }
+      this.assertReferencedEndpoints(bot.providerEndpointId, bot.fallbackChain);
       this.store.insertBot(bot);
       this.auditControlPlane("bot_lifecycle", `Registered bot '${bot.id}' on ${bot.provider}.`);
       return bot;
@@ -554,16 +594,43 @@ export class DurableControlPlane {
         );
       }
       const provider = patch.provider ?? current.provider;
-      const inheritedHint = provider === current.provider ? current.modelHint : undefined;
+      const providerEndpointId =
+        patch.providerEndpointId === null
+          ? undefined
+          : patch.providerEndpointId !== undefined
+            ? patch.providerEndpointId
+            : patch.provider !== undefined && patch.provider !== current.provider
+              ? undefined
+              : current.providerEndpointId;
+      const targetChanged =
+        provider !== current.provider || providerEndpointId !== current.providerEndpointId;
+      const inheritedHint = targetChanged ? undefined : current.modelHint;
+      const nextFallbackChain =
+        patch.fallbackChain === undefined
+          ? current.fallbackChain
+          : patch.fallbackChain.length === 0
+            ? undefined
+            : patch.fallbackChain;
+      const {
+        providerEndpointId: _prevEndpoint,
+        fallbackChain: _prevFallback,
+        modelHint: _prevHint,
+        ...currentBase
+      } = current;
+      const nextModelHint =
+        patch.modelHint === undefined ? inheritedHint : (patch.modelHint ?? undefined);
       const next = parseInput(BotProfileSchema, {
-        ...current,
+        ...currentBase,
         provider,
+        ...(providerEndpointId === undefined ? {} : { providerEndpointId }),
+        ...(nextModelHint === undefined ? {} : { modelHint: nextModelHint }),
+        ...(nextFallbackChain === undefined ? {} : { fallbackChain: nextFallbackChain }),
         roleTitle: patch.roleTitle ?? current.roleTitle,
-        modelHint: patch.modelHint === undefined ? inheritedHint : (patch.modelHint ?? undefined),
         appearance: { ...current.appearance, ...patch.appearance },
         compaction: { ...current.compaction, ...patch.compaction },
         proactivity: { ...current.proactivity, ...patch.proactivity }
       });
+      this.assertReferencedEndpoints(next.providerEndpointId, next.fallbackChain);
       this.store.updateBot(next);
       this.auditControlPlane(
         "bot_lifecycle",
@@ -577,6 +644,26 @@ export class DurableControlPlane {
       }
       return next;
     });
+  }
+
+  private assertReferencedEndpoints(
+    providerEndpointId: string | undefined,
+    fallbackChain: readonly BotFallbackTarget[] | undefined
+  ): void {
+    const ids = new Set<string>();
+    if (providerEndpointId !== undefined) {
+      ids.add(providerEndpointId);
+    }
+    for (const target of fallbackChain ?? []) {
+      if (target.endpointId !== undefined) {
+        ids.add(target.endpointId);
+      }
+    }
+    for (const endpointId of ids) {
+      if (this.store.getProviderEndpoint(endpointId) === undefined) {
+        throw new ControlPlaneError("not_found", `Unknown provider endpoint: ${endpointId}`);
+      }
+    }
   }
 
   createSession(input: CreateSessionRequest): SessionRecord {
@@ -1423,6 +1510,33 @@ export class DurableControlPlane {
     return this.track(this.credentialProxy.send(request));
   }
 
+  listProviderEndpoints(): readonly ProviderEndpointRecord[] {
+    return this.providerEndpoints.list();
+  }
+
+  getProviderEndpoint(id: string): ProviderEndpointRecord {
+    return this.providerEndpoints.get(id);
+  }
+
+  createProviderEndpoint(input: CreateProviderEndpointRequest): ProviderEndpointRecord {
+    return this.providerEndpoints.create(input);
+  }
+
+  updateProviderEndpoint(
+    id: string,
+    input: PatchProviderEndpointRequest
+  ): ProviderEndpointRecord {
+    return this.providerEndpoints.update(id, input);
+  }
+
+  deleteProviderEndpoint(id: string): void {
+    this.providerEndpoints.delete(id);
+  }
+
+  testProviderEndpoint(id: string): Promise<ProviderEndpointTestResult> {
+    return this.track(this.providerEndpoints.test(id));
+  }
+
   listInferenceHooks(): readonly InferenceHookRecord[] {
     return this.hooks.list();
   }
@@ -1652,7 +1766,7 @@ export class DurableControlPlane {
   async *sendMessage(
     sessionId: string,
     input: SendMessageRequest,
-    { allowActions = true }: SendMessageOptions = {}
+    { allowActions = true, allowVaultEndpoints = true }: SendMessageOptions = {}
   ): AsyncGenerator<ChatStreamEvent, void, undefined> {
     const request = parseInput(SendMessageRequestSchema, input);
     const session = this.requireSession(sessionId);
@@ -1665,6 +1779,7 @@ export class DurableControlPlane {
       bot: bots.find((bot) => bot.id === mentions[0]) ?? defaultBot,
       user: request.user ?? DEFAULT_OWNER_USER,
       allowActions: allowActions && request.acceptToolEvents === true,
+      allowVaultEndpoints,
       events: new AsyncEventQueue(),
       controller: new AbortController()
     };
@@ -1811,7 +1926,7 @@ export class DurableControlPlane {
         if (parsed.kind !== "none") {
           this.reportIgnoredAction(turn, parsed.kind === "invalid");
         }
-        await this.completeTurn(turn, reply, usage, true);
+        await this.completeTurn(turn, reply, usage, true, answer.auditTarget);
         return answer.text;
       }
 
@@ -1828,7 +1943,7 @@ export class DurableControlPlane {
       );
       const result = this.reportAction(turn, outcome);
       if (result === undefined) {
-        await this.completeTurn(turn, reply, usage, false);
+        await this.completeTurn(turn, reply, usage, false, answer.auditTarget);
         return undefined;
       }
       currentMessageId = result.id;
@@ -1882,14 +1997,15 @@ export class DurableControlPlane {
     turn: ActiveTurn,
     reply: MessageRecord,
     usage: { readonly providerInputTokens: number; readonly providerOutputTokens: number },
-    isUnsaved: boolean
+    isUnsaved: boolean,
+    auditTarget: string
   ): Promise<void> {
     this.store.transaction(() => {
       if (isUnsaved) {
         this.store.appendMessage(reply);
       }
       this.saveTurnCheckpoint(turn, "completed", { messageId: reply.id });
-      this.auditTurn(turn, `Bot '${turn.bot.id}' replied through ${turn.bot.provider}.`);
+      this.auditTurn(turn, `Bot '${turn.bot.id}' replied through ${auditTarget}.`);
     });
     const session = await this.compactIfNeeded(turn);
     turn.events.push({
@@ -2134,7 +2250,12 @@ export class DurableControlPlane {
     isHeld: boolean
   ): Promise<ProviderOutcome> {
     if (turn.controller.signal.aborted) {
-      return { ok: false, message: "The turn was cancelled before the provider started." };
+      return {
+        ok: false,
+        message: "The turn was cancelled before the provider started.",
+        providerName: GEN_AI_PROVIDER_NAME[turn.bot.provider],
+        auditTarget: turn.bot.provider
+      };
     }
     if (isHeld) {
       turn.events.push({
@@ -2160,24 +2281,130 @@ export class DurableControlPlane {
             ? { type: "text_delta", turnId: turn.id, text: chunk.text }
             : { type: "status", turnId: turn.id, message: redactSecrets(chunk.message) }
         );
-      }
+      },
+      turn.allowVaultEndpoints
     );
   }
 
   private async consumeProvider(
     request: Omit<ProviderTurnRequest, "workingDirectory">,
-    onProgress: (chunk: ProviderProgress) => void = () => undefined
+    onProgress: (chunk: ProviderProgress) => void = () => undefined,
+    allowVaultEndpoints = true
   ): Promise<ProviderOutcome> {
-    const workingDirectory = this.resolveWorkingDirectory?.(request.bot);
-    let text = "";
-    try {
-      const chunks = this.providers.get(request.bot.provider).runTurn({
-        ...request,
-        ...(workingDirectory === undefined ? {} : { workingDirectory })
+    const plan = buildProviderExecutionPlan(request.bot);
+    const correlation: CorrelationInput = {
+      conversationId: request.conversationId,
+      turnId: request.turnId
+    };
+    let lastOutcome: ProviderOutcome = {
+      ok: false,
+      message: "No provider targets are configured for this bot.",
+      providerName: GEN_AI_PROVIDER_NAME[request.bot.provider],
+      auditTarget: request.bot.provider
+    };
+    const isAborted = (): boolean => request.signal?.aborted === true;
+    for (let index = 0; index < plan.length; index += 1) {
+      const target = plan[index];
+      if (target === undefined) {
+        break;
+      }
+      if (isAborted()) {
+        return {
+          ok: false,
+          message: "The turn was cancelled before the provider started.",
+          providerName:
+            target.kind === "subscription" ? GEN_AI_PROVIDER_NAME[target.provider] : "custom",
+          auditTarget: target.kind === "subscription" ? target.provider : target.label
+        };
+      }
+      const attempt = await this.consumeSingleTarget(
+        target,
+        request,
+        correlation,
+        onProgress,
+        allowVaultEndpoints
+      );
+      lastOutcome = attempt.outcome;
+      if (attempt.outcome.ok) {
+        return attempt.outcome;
+      }
+      const nextTarget = plan[index + 1];
+      const failureKind = classifyProviderFailure(attempt.outcome.message, {
+        aborted: isAborted(),
+        ...(attempt.outcome.statusCode === undefined
+          ? {}
+          : { statusCode: attempt.outcome.statusCode }),
+        ...(attempt.outcome.errorCode === undefined ? {} : { errorCode: attempt.outcome.errorCode })
       });
+      if (
+        attempt.emittedText ||
+        !isRetryableProviderFailure(failureKind) ||
+        nextTarget === undefined
+      ) {
+        return attempt.outcome;
+      }
+      this.audit(
+        "provider_fallback",
+        correlation,
+        `Bot '${request.bot.id}' fell back from ${target.label} to ${nextTarget.label} (${failureKind}).`
+      );
+      onProgress({
+        type: "status",
+        message: `Provider ${target.label} unavailable (${failureKind}); switching to ${nextTarget.label}.`
+      });
+    }
+    return lastOutcome;
+  }
+
+  private async consumeSingleTarget(
+    target: ResolvedProviderTarget,
+    request: Omit<ProviderTurnRequest, "workingDirectory">,
+    correlation: CorrelationInput,
+    onProgress: (chunk: ProviderProgress) => void,
+    allowVaultEndpoints: boolean
+  ): Promise<{ readonly outcome: ProviderOutcome; readonly emittedText: boolean }> {
+    const { modelHint: _ignoredModel, ...botBase } = request.bot;
+    let providerName: string =
+      target.kind === "subscription" ? GEN_AI_PROVIDER_NAME[target.provider] : "custom";
+    let modelName: string | undefined = target.modelHint;
+    let auditTarget: string = target.kind === "subscription" ? target.provider : target.label;
+    let text = "";
+    let emittedText = false;
+    try {
+      let chunks: AsyncIterable<ProviderStreamChunk>;
+      if (target.kind === "subscription") {
+        const targetBot: BotProfile = {
+          ...botBase,
+          provider: target.provider,
+          ...(target.modelHint === undefined ? {} : { modelHint: target.modelHint })
+        };
+        const workingDirectory = this.resolveWorkingDirectory?.(targetBot);
+        chunks = this.providers.get(target.provider).runTurn({
+          ...request,
+          bot: targetBot,
+          ...(workingDirectory === undefined ? {} : { workingDirectory })
+        });
+      } else {
+        const { endpoint, adapter } = this.providerEndpoints.createAdapter(
+          target.endpointId,
+          correlation,
+          allowVaultEndpoints
+        );
+        providerName = endpoint.preset;
+        modelName = target.modelHint ?? endpoint.defaultModel;
+        auditTarget = `endpoint:${endpoint.id}`;
+        const targetBot: BotProfile = {
+          ...botBase,
+          ...(target.modelHint === undefined ? {} : { modelHint: target.modelHint })
+        };
+        chunks = adapter.runTurn({ ...request, bot: targetBot });
+      }
       for await (const chunk of chunks) {
         switch (chunk.type) {
           case "text_delta":
+            if (chunk.text.length > 0) {
+              emittedText = true;
+            }
             text += chunk.text;
             onProgress(chunk);
             break;
@@ -2185,21 +2412,63 @@ export class DurableControlPlane {
             onProgress(chunk);
             break;
           case "error":
-            return { ok: false, message: chunk.message };
+            return {
+              emittedText,
+              outcome: {
+                ok: false,
+                message: chunk.message,
+                ...(chunk.statusCode === undefined ? {} : { statusCode: chunk.statusCode }),
+                ...(chunk.errorCode === undefined ? {} : { errorCode: chunk.errorCode }),
+                providerName,
+                ...(modelName === undefined ? {} : { modelName }),
+                auditTarget
+              }
+            };
           case "completed":
-            return text.trim().length === 0
-              ? { ok: false, message: "The provider finished without any reply text." }
-              : {
-                  ok: true,
-                  text,
-                  inputTokens: chunk.estimatedInputTokens,
-                  outputTokens: chunk.estimatedOutputTokens
-                };
+            return {
+              emittedText,
+              outcome:
+                text.trim().length === 0
+                  ? {
+                      ok: false,
+                      message: "The provider finished without any reply text.",
+                      providerName,
+                      ...(modelName === undefined ? {} : { modelName }),
+                      auditTarget
+                    }
+                  : {
+                      ok: true,
+                      text,
+                      inputTokens: chunk.estimatedInputTokens,
+                      outputTokens: chunk.estimatedOutputTokens,
+                      providerName,
+                      ...(modelName === undefined ? {} : { modelName }),
+                      auditTarget
+                    }
+            };
         }
       }
-      return { ok: false, message: "The provider stream ended without completing." };
+      return {
+        emittedText,
+        outcome: {
+          ok: false,
+          message: "The provider stream ended without completing.",
+          providerName,
+          ...(modelName === undefined ? {} : { modelName }),
+          auditTarget
+        }
+      };
     } catch (error) {
-      return { ok: false, message: describeError(error) };
+      return {
+        emittedText,
+        outcome: {
+          ok: false,
+          message: describeError(error),
+          providerName,
+          ...(modelName === undefined ? {} : { modelName }),
+          auditTarget
+        }
+      };
     }
   }
 
@@ -2214,10 +2483,10 @@ export class DurableControlPlane {
       correlation,
       metadata: {
         "gen_ai.operation.name": "invoke_agent",
-        "gen_ai.provider.name": GEN_AI_PROVIDER_NAME[bot.provider],
+        "gen_ai.provider.name": outcome.providerName,
         "gen_ai.agent.id": bot.id,
         "gen_ai.conversation.id": correlation.conversationId,
-        ...(bot.modelHint === undefined ? {} : { "gen_ai.request.model": bot.modelHint }),
+        ...(outcome.modelName === undefined ? {} : { "gen_ai.request.model": outcome.modelName }),
         ...(outcome.ok
           ? {
               "gen_ai.usage.input_tokens": outcome.inputTokens,

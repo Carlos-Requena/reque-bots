@@ -26,7 +26,12 @@ export type ProviderStreamChunk =
       readonly estimatedInputTokens: number;
       readonly estimatedOutputTokens: number;
     }
-  | { readonly type: "error"; readonly message: string };
+  | {
+      readonly type: "error";
+      readonly message: string;
+      readonly statusCode?: number;
+      readonly errorCode?: string;
+    };
 
 export interface ProviderHealthStatus {
   readonly provider: SubscriptionProvider;

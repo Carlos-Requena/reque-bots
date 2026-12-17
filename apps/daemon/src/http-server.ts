@@ -63,6 +63,7 @@ import { DockerCliTransport } from "./docker-transport.js";
 import {
   createHookRoutes,
   createMcpRoutes,
+  createProviderEndpointRoutes,
   createSandboxRoutes,
   createVaultRoutes,
   isGovernedPath
@@ -257,17 +258,31 @@ function createRoutes(
     route("GET", "/api/bots", () => json({ bots: controlPlane.listBots() })),
     route("POST", "/api/bots", async (context) => {
       const bot = parseInput(BotProfileSchema, await context.readBody());
-      if (bot.proactivity.enabled) {
+      if (
+        bot.proactivity.enabled ||
+        bot.providerEndpointId !== undefined ||
+        (bot.fallbackChain?.length ?? 0) > 0
+      ) {
         context.requireGovernedAccess();
       }
       return json(controlPlane.registerBot(bot), 201);
     }),
     route("PATCH", "/api/bots/:id", async (context) => {
+      const id = param(context, "id");
       const patch = parseInput(BotPatchSchema, await context.readBody());
-      if (patch.proactivity !== undefined) {
+      const current = controlPlane.listBots().find((bot) => bot.id === id);
+      const hasEndpointConfig =
+        current !== undefined &&
+        (current.providerEndpointId !== undefined || (current.fallbackChain?.length ?? 0) > 0);
+      if (
+        patch.proactivity !== undefined ||
+        patch.providerEndpointId !== undefined ||
+        patch.fallbackChain !== undefined ||
+        (hasEndpointConfig && (patch.provider !== undefined || patch.modelHint !== undefined))
+      ) {
         context.requireGovernedAccess();
       }
-      return json(controlPlane.patchBot(param(context, "id"), patch));
+      return json(controlPlane.patchBot(id, patch));
     }),
 
     route("GET", "/api/sessions", () => json({ sessions: controlPlane.listSessions() })),
@@ -287,7 +302,10 @@ function createRoutes(
       events: controlPlane.sendMessage(
         param(context, "id"),
         parseInput(SendMessageRequestSchema, await context.readBody()),
-        { allowActions: context.hasGovernedAccess }
+        {
+          allowActions: context.hasGovernedAccess,
+          allowVaultEndpoints: context.hasGovernedAccess
+        }
       )
     })),
     route("POST", "/api/sessions/:id/compact", async (context) =>
@@ -499,6 +517,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     ...createSandboxRoutes(controlPlane, { zones: sandboxes, transport: sandboxTransport }),
     ...createMcpRoutes(controlPlane),
     ...createVaultRoutes(controlPlane),
+    ...createProviderEndpointRoutes(controlPlane),
     ...createHookRoutes(controlPlane),
     ...createSkillRoutes(controlPlane),
     ...createRoutineRoutes(controlPlane),

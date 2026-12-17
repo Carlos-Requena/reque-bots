@@ -45,5 +45,38 @@ export function parseInput<T>(schema: InputSchema<T>, value: unknown): T {
 }
 
 export function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (error instanceof AggregateError) {
+    if (error.message.trim().length > 0) {
+      return error.message;
+    }
+    const nested = error.errors
+      .map((entry) => describeError(entry))
+      .filter((text) => text.trim().length > 0);
+    if (nested.length > 0) {
+      return nested.join("; ");
+    }
+  }
+  if (error instanceof ControlPlaneError) {
+    return error.message;
+  }
+  if (error instanceof Error) {
+    const code = (error as { readonly code?: unknown }).code;
+    const codeText = typeof code === "string" && code.trim().length > 0 ? code.trim() : undefined;
+    if (error.message.trim().length > 0) {
+      return codeText !== undefined && !error.message.includes(codeText)
+        ? `${codeText}: ${error.message}`
+        : error.message;
+    }
+    if (codeText !== undefined) {
+      return codeText;
+    }
+    if (error.cause !== undefined) {
+      const causeText = describeError(error.cause);
+      if (causeText.trim().length > 0) {
+        return causeText;
+      }
+    }
+    return error.name;
+  }
+  return String(error);
 }

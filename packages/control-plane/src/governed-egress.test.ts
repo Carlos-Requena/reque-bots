@@ -1886,7 +1886,7 @@ describe("schema migration", () => {
     });
   }
 
-  it.each([3, 4, 5, 6])("upgrades a real v%i database to v7", async (version) => {
+  it.each([3, 4, 5, 6, 7])("upgrades a real v%i database to v8", async (version) => {
     createLegacyDatabase(
       version,
       version < 5
@@ -1939,10 +1939,11 @@ describe("schema migration", () => {
     upgraded.addRoutineTrigger(routine.id, { kind: "webhook" });
     expect(upgraded.listSkills()).toEqual([]);
     expect(upgraded.listPages()).toEqual([]);
+    expect(upgraded.listProviderEndpoints()).toEqual([]);
     await upgraded.close();
     expect(
       rawDatabase((database) => database.prepare("PRAGMA user_version").get())
-    ).toEqual({ user_version: 7 });
+    ).toEqual({ user_version: 8 });
     rawDatabase((database) => database.exec("PRAGMA user_version = 3"));
     const replayed = open();
     expect(replayed.listMcpServers()).toHaveLength(1);

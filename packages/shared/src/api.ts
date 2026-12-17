@@ -1,8 +1,10 @@
 import { z } from "zod";
 import {
+  BotFallbackTargetSchema,
   BotProfileSchema,
   CONTEXT_COMPACTION_MAX_TOKENS,
   CONTEXT_COMPACTION_MIN_TOKENS,
+  MAX_PROVIDER_FALLBACK_CHAIN,
   SubscriptionProviderSchema,
   type BotProfile
 } from "./bot.js";
@@ -254,7 +256,9 @@ export const AuditLogRecordSchema = z
       "routine_run",
       "automation_rate_limited",
       "proactivity_policy",
-      "page_change"
+      "page_change",
+      "provider_endpoint_change",
+      "provider_fallback"
     ]),
     correlation: AuditCorrelationSchema,
     summary: z.string().min(1)
@@ -442,7 +446,9 @@ export const BotPatchSchema = z
   .object({
     appearance: RalseiAppearanceSchema.partial().optional(),
     provider: SubscriptionProviderSchema.optional(),
+    providerEndpointId: IdSchema.nullable().optional(),
     modelHint: ModelHintSchema.nullable().optional(),
+    fallbackChain: z.array(BotFallbackTargetSchema).max(MAX_PROVIDER_FALLBACK_CHAIN).optional(),
     roleTitle: z.string().trim().min(1).max(120).optional(),
     proactivity: z.object({ enabled: z.boolean() }).strict().optional(),
     compaction: z
