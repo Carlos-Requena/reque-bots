@@ -5,6 +5,7 @@
 - **Chat action bridge**: `packages/shared/src/tool-bridge.ts`, `packages/control-plane/src/chat-bridge.ts`
 - **DNS-pinned egress & SSRF guard**: `packages/control-plane/src/egress.ts`, `packages/control-plane/src/public-address.ts`
 - **MCP Gateway**: `packages/control-plane/src/mcp-gateway.ts`, `packages/control-plane/src/mcp-transport.ts`
+- **Integration catalog**: `packages/shared/src/integrations.ts`, `packages/control-plane/src/integrations.ts`
 - **Write-Only AES-256-GCM Vault**: `packages/control-plane/src/vault.ts`, `packages/control-plane/src/vault-cipher.ts`
 - **HMAC Inference Hooks**: `packages/control-plane/src/hooks.ts`, `packages/control-plane/src/hook-signature.ts`
 - **Governed HTTP routes**: `apps/daemon/src/governed-routes.ts`
@@ -21,6 +22,21 @@
 - MCP standing grants require both exact canonical `boundDestination` (including `#secret=<vaultSecretId>`) and server-derived `boundSkillHash` (CVE-2026-136998); destructive/write invocations spend single-use atomic capability tokens.
 - Inference Hooks sign `pre_model`, `pre_tool`, and `post_response` payloads with rotating `whsec_...` HMAC-SHA256 secrets + delivery IDs, supporting Shadow Mode, Fail-Open/Fail-Closed, non-overlapping half-open Circuit Breaker (`inference_hooks_circuit_breaker_tripped`), Kill Switch, and Synthetic Health Probe. For `compile-code` they get only `{ stage, routineId, language, skillId }`.
 
+## MCP integrations in v1.2-B
+
+The daemon exposes three routes that require a verified bearer token even on loopback.
+
+| Route | Behavior |
+| --- | --- |
+| `GET /api/integrations/catalog` | Lists eight templates, matching registered server IDs and the local stdio opt-in state. Registration alone does not verify connectivity. |
+| `POST /api/integrations/install` | Registers the server and binds either a new `apiKey` in the Vault or an existing `vaultSecretId` for HTTP. With `discoverTools: true`, check `discoveryError` even after HTTP 201. Registration can succeed while discovery fails. |
+| `POST /api/mcp/servers/:id/discover` | Previews `tools/list` by default. Pass `apply: true` to merge the result. Inspect `truncated` before assuming the list is complete. |
+
+GitHub has a preset endpoint. Direct Gmail, Calendar and Drive templates require an explicit HTTPS MCP endpoint. Composio Connect uses a separate account connection. Installing a template does not sign the user into Google or enable a mailbox listener.
+
+Newly discovered tools enter as `write` or `destructive`. A server's `readOnlyHint` supplies a suggestion only. Discovery preserves stricter existing classifications. Local filesystem access requires explicit stdio opt-in.
+
 ## Verification
+- Catalog and discovery suites: `packages/control-plane/src/integrations.test.ts` and `apps/daemon/src/integrations-routes.test.ts`.
 - Unit/integration suites: `packages/sandbox/src/zone-driver.test.ts`, `packages/control-plane/src/egress.test.ts`, `packages/control-plane/src/governed-egress.test.ts`, `packages/control-plane/src/chat-bridge.test.ts`, `apps/daemon/src/governed-routes.test.ts`, `apps/daemon/src/docker-transport.test.ts`, `apps/daemon/src/sandbox-egress-proxy.test.ts`, `apps/daemon/src/tls-client-hello.test.ts`.
 - End-to-end verification: `pnpm verify:e2e -- --json`.

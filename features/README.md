@@ -9,4 +9,5 @@ Materialized memory linking user-visible features to code entry points, verifica
 | Deterministic approvals (`ask_first`), group-chat limits & immutable Audit Log | [governance-approvals-and-audit.md](governance-approvals-and-audit.md) |
 | 3-level stratified memory & local subscription adapters (`codex`, `claude`, `antigravity`) | [memory-and-providers.md](memory-and-providers.md) |
 | Zone-isolated sandboxes, MCP Gateway, Write-Only Vault & HMAC Inference Hooks | [sandboxes-mcp-vault-and-hooks.md](sandboxes-mcp-vault-and-hooks.md) |
+| Planned Discord, WhatsApp and Gmail channels (v1.2-C, paused) | [external-channels.md](external-channels.md) |
 | Multi-bot handoffs (2–6 bots), Skills, Routines (6 quotas), Proactivity & Pages | [skills-routines-proactivity-and-pages.md](skills-routines-proactivity-and-pages.md) |
