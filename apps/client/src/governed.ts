@@ -138,3 +138,61 @@ export function governed(json: JsonRequest, segment: (id: string) => string) {
       )
   };
 }
+
+export function connections(json: JsonRequest, segment: (id: string) => string) {
+  const endpoint = (id: string) => "provider-endpoints/" + segment(S.IdSchema.parse(id));
+  return {
+    endpoints: async () => {
+      const result = await json("provider-endpoints");
+      if (!result || typeof result !== "object" || !("endpoints" in result))
+        throw new Error("Missing provider endpoints.");
+      return S.ProviderEndpointRecordSchema.array().parse(result.endpoints);
+    },
+    createEndpoint: async (input: S.CreateProviderEndpointRequest) =>
+      S.ProviderEndpointRecordSchema.parse(
+        await json("provider-endpoints", "POST", S.CreateProviderEndpointRequestSchema.parse(input))
+      ),
+    patchEndpoint: async (id: string, patch: S.PatchProviderEndpointRequest) =>
+      S.ProviderEndpointRecordSchema.parse(
+        await json(endpoint(id), "PATCH", S.PatchProviderEndpointRequestSchema.parse(patch))
+      ),
+    deleteEndpoint: async (id: string) => {
+      const result = await json(endpoint(id), "DELETE");
+      if (!result || typeof result !== "object" || !("deleted" in result) || result.deleted !== true)
+        throw new Error("Deletion was not confirmed.");
+    },
+    testEndpoint: async (id: string) =>
+      S.ProviderEndpointTestResultSchema.parse(await json(endpoint(id) + "/test", "POST")),
+    catalog: async () => {
+      const result = await json("integrations/catalog");
+      if (
+        !result ||
+        typeof result !== "object" ||
+        !("integrations" in result) ||
+        !Array.isArray(result.integrations) ||
+        !("allowStdioMcpServers" in result)
+      )
+        throw new Error("Missing integration catalog.");
+      const entries: S.IntegrationCatalogView[] = [];
+      for (const raw of result.integrations as unknown[]) {
+        if (!raw || typeof raw !== "object" || !("id" in raw) || !("installedServerIds" in raw))
+          throw new Error("Invalid catalog entry.");
+        const template = S.INTEGRATION_CATALOG.find((item) => item.id === raw.id);
+        if (template)
+          entries.push({
+            ...template,
+            installedServerIds: S.McpServerIdSchema.array().parse(raw.installedServerIds)
+          });
+      }
+      return { entries, stdio: result.allowStdioMcpServers === true };
+    },
+    install: async (input: S.InstallIntegrationRequest) =>
+      S.InstallIntegrationResultSchema.parse(
+        await json("integrations/install", "POST", S.InstallIntegrationRequestSchema.parse(input))
+      ),
+    discover: async (id: string, apply = false) =>
+      S.McpDiscoveryResultSchema.parse(
+        await json("mcp/servers/" + segment(S.McpServerIdSchema.parse(id)) + "/discover", "POST", { apply })
+      )
+  };
+}

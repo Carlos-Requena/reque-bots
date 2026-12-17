@@ -31,7 +31,7 @@ import {
   type ProviderHealthStatus,
   type ReviewKnowledgeRequest
 } from "@requena-bots/shared";
-import { governed } from "./governed.js";
+import { connections, governed } from "./governed.js";
 import { INITIAL_CLIENT_SHELL } from "./index.js";
 
 export const tokenPrompt = "Enter your Daemon Bearer Token in Settings to manage governed features";
@@ -151,12 +151,7 @@ export async function desktopConnection(connection: Connection): Promise<Connect
     const managed = "managed" in result && result.managed === true;
     const url = "url" in result ? result.url : undefined;
     const token = "token" in result ? result.token : undefined;
-    if (
-      managed &&
-      isManagedLoopbackOrigin(url) &&
-      typeof token === "string" &&
-      /^[a-f0-9]{64}$/i.test(token)
-    )
+    if (managed && isManagedLoopbackOrigin(url) && typeof token === "string" && /^[a-f0-9]{64}$/i.test(token))
       return { url, token };
     const error = "error" in result && typeof result.error === "string" ? result.error.trim() : "";
     if (!managed && error) throw new DaemonError(error);
@@ -316,8 +311,20 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
           413: "Message too long. Send a shorter message."
         };
         const detail = await errorMessage(response, token);
+        const credential =
+          data && typeof data === "object"
+            ? path === "integrations/install" && "apiKey" in data
+              ? data.apiKey
+              : path.startsWith("vault/secrets") && "value" in data
+                ? data.value
+                : undefined
+            : undefined;
+        const safeDetail =
+          typeof credential === "string" && credential
+            ? detail?.replaceAll(credential, "[redacted]")
+            : detail;
         throw new DaemonError(
-          detail ?? message[response.status] ?? "Daemon request failed (" + response.status + ")."
+          safeDetail ?? message[response.status] ?? "Daemon request failed (" + response.status + ")."
         );
       }
       return await consume(response, timeout);
@@ -331,6 +338,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
   const sessionPath = (id: string) => "sessions/" + segment(id);
   return {
     ...governed(json, segment),
+    ...connections(json, segment),
     health: async () => parseHealth(await json("health")),
     bots: async () => BotProfileSchema.array().parse(field(await json("bots"), "bots")),
     createBot: async (bot: BotProfile) =>

@@ -55,6 +55,19 @@ export function Studio({
 }) {
   const [original, setOriginal] = useState(() => (creating ? draftBot() : w.bot));
   const [bot, edit] = useState(original);
+  const { provider, providerEndpointId, modelHint, fallbackChain } = w.bot;
+  useEffect(() => {
+    if (creating) return;
+    const sync = (profile: typeof original) => ({
+      ...profile,
+      provider,
+      providerEndpointId,
+      modelHint,
+      fallbackChain
+    });
+    setOriginal(sync);
+    edit(sync);
+  }, [creating, provider, providerEndpointId, modelHint, fallbackChain]);
   const [initialStyle, setInitialStyle] = useState<AvatarStyle>(
     () => w.variants.get(original.id) ?? "ralsei"
   );
@@ -66,8 +79,7 @@ export function Studio({
   const labels = controls[model];
   const appearance = useMemo(
     () =>
-      drafts[model] ??
-      (model === "ralsei-classic" ? original.appearance : w.markAppearance(original, model)),
+      drafts[model] ?? (model === "ralsei-classic" ? original.appearance : w.markAppearance(original, model)),
     [drafts, model, original, w]
   );
   const ralseiAppearance = drafts["ralsei-classic"] ?? original.appearance;
@@ -262,25 +274,29 @@ export function Studio({
               onChange={(e) => edit({ ...bot, roleTitle: e.target.value })}
             />
           </label>
-          <div role="group" aria-label="Provider" className="segment">
-            {SubscriptionProviderSchema.options.map((provider) => (
-              <button
-                type="button"
-                key={provider}
-                aria-pressed={provider === bot.provider}
-                onClick={() => {
-                  setSaved(false);
-                  edit({
-                    ...bot,
-                    provider,
-                    modelHint: provider === original.provider ? original.modelHint : undefined
-                  });
-                }}
-              >
-                {providers[provider]}
-              </button>
-            ))}
-          </div>
+          {bot.providerEndpointId || bot.fallbackChain?.length ? (
+            <small>Manage the primary provider and backups in Settings → Fallback.</small>
+          ) : (
+            <div role="group" aria-label="Provider" className="segment">
+              {SubscriptionProviderSchema.options.map((provider) => (
+                <button
+                  type="button"
+                  key={provider}
+                  aria-pressed={provider === bot.provider}
+                  onClick={() => {
+                    setSaved(false);
+                    edit({
+                      ...bot,
+                      provider,
+                      modelHint: provider === original.provider ? original.modelHint : undefined
+                    });
+                  }}
+                >
+                  {providers[provider]}
+                </button>
+              ))}
+            </div>
+          )}
           {!local && (
             <>
               <div className="row">

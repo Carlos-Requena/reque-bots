@@ -201,8 +201,8 @@ function Computer({ workspace: w, domain }: { workspace: Workspace; domain: stri
         <small>{domain}</small>
         <div className="row">
           <Check />
-          {providers[w.bot.provider]}
-          <small>Connected</small>
+          {w.bot.providerEndpointId ? (w.bot.modelHint ?? "Model endpoint") : providers[w.bot.provider]}
+          <small>{w.bot.fallbackChain?.length ? "Primary" : "Configured"}</small>
         </div>
         <div className="row">
           <i />
@@ -235,7 +235,8 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
   const group = session?.isGroupChat;
   const title = group ? session.title : bot.name;
   const members = w.bots.filter((b) => session?.botIds.includes(b.id));
-  const disabled = w.api && !w.provider?.available && !group;
+  const disabled =
+    w.api && !bot.providerEndpointId && !bot.fallbackChain?.length && !w.provider?.available && !group;
   let depth = 0;
   const messages = current?.messages ?? [];
   const sample = !w.api && w.pending.some((a) => a.id === "sample");

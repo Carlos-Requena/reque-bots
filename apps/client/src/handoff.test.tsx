@@ -400,3 +400,19 @@ it("preserves unsaved Ralsei edits when switching to another character before sa
     vi.unstubAllGlobals();
   }
 });
+
+it("allows a configured HTTP primary or fallback to run when the CLI is unavailable", async () => {
+  for (const route of [{ providerEndpointId: "local" }, { fallbackChain: [{ endpointId: "local" }] }, {}]) {
+    const { root, get } = mount(new Map(), (path) =>
+      path === "bots" ? Response.json({ bots: [{ ...research, ...route }] }) : undefined
+    );
+    try {
+      await act(async () => root.render(<App />));
+      const unavailable = get("main").text.includes("is unavailable.");
+      expect(unavailable).toBe(Object.keys(route).length === 0);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  }
+});

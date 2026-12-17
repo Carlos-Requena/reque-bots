@@ -1663,3 +1663,149 @@ dialog:has(.tool-owner) {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 }
+
+dialog:has(.connection-settings) {
+  width: min(510px, 100vw);
+}
+.connection-settings .resource, .connector-title, .connector-title > div, .catalog-row {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.connector-title, .catalog-row, .preset {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+.connector-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 13px;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.connector-icon.teal { color: #108161; }
+.connector-icon.coral { color: #d04438; }
+.connector-icon.blue { color: var(--blue); }
+.connector-icon.amber { color: var(--amber); }
+.connector-icon.violet { color: #6856c8; }
+[data-theme="Dark"] .connector-icon.teal { color: #68dabb; }
+[data-theme="Dark"] .connector-icon.coral { color: #ff9185; }
+[data-theme="Dark"] .connector-icon.violet { color: #b7aaff; }
+.controls .connector-icon svg { width: 21px; height: 21px; }
+.catalog-search { position: relative; }
+.catalog-search > svg {
+  position: absolute;
+  left: 13px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+}
+.catalog-search input[type="search"] {
+  padding-left: 41px;
+  border-radius: 24px;
+  border-color: transparent;
+}
+.catalog-group > h3 {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 6px 0 5px;
+}
+.catalog-row {
+  width: 100%;
+  justify-content: space-between;
+  padding: 12px 4px;
+  border-radius: 0;
+}
+.catalog-row + .catalog-row, .tool-line + .tool-line { border-top: 1px solid var(--line); }
+.catalog-row > svg, .preset > svg { color: var(--muted); flex: none; }
+.catalog-row .badge { flex: none; gap: 3px; align-items: center; }
+.catalog-row small { margin-top: 2px; }
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 9px;
+}
+.preset {
+  justify-content: flex-start;
+  border: 1px solid var(--line);
+  padding: 12px 10px;
+  font-size: 14px;
+  font-weight: 520;
+  gap: 9px;
+}
+.preset .connector-icon { width: 32px; height: 32px; border-radius: 10px; }
+.preset > svg { margin-left: auto; width: 15px; }
+.preset:disabled { opacity: 0.8; }
+.route-bot label { flex: 1; }
+.route-bot .mark { width: 54px; height: 54px; }
+.route-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 12px;
+  padding-bottom: 16px;
+}
+.route-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  top: 32px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--line);
+}
+.route-number {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-top: 3px;
+  border-radius: 50%;
+  color: var(--muted);
+  background: var(--bubble);
+  font-weight: 550;
+}
+.route-step:first-child .route-number {
+  background: var(--button);
+  color: var(--on-button);
+}
+.route-step .stack { gap: 7px; }
+.route-step .row { min-height: 36px; }
+.tool-results { max-height: 35dvh; overflow-y: auto; }
+.tool-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 0;
+  font-size: 13px;
+}
+.tool-line .badge { flex: none; background: var(--canvas); }
+@media (hover: hover) {
+  .catalog-row:hover, .preset:hover, .route-step .icon:hover { background: var(--hover); }
+}
+@media (max-width: 760px) {
+  .connection-settings :is(input, select), .controls :is(input, select, textarea) { font-size: 16px; }
+  .route-step .icon { width: 44px; height: 44px; }
+  .catalog-row { padding-inline: 0; gap: 5px; }
+  .catalog-row .connector-title { gap: 9px; }
+}
+.plugins-view > .segment button:nth-child(2) {
+  flex-grow: 1.45;
+  white-space: nowrap;
+}
+.route-save {
+  position: sticky;
+  bottom: 0;
+  background: var(--canvas);
+  padding-block: 10px;
+  border-top: 1px solid var(--line);
+}
+.route-save .primary { margin-left: auto; }
+.route-step :is(input, select) { scroll-margin-bottom: 80px; }
+@media (max-width: 380px) {
+  .plugins-view > .segment button { font-size: 12px; padding-inline: 3px; }
+}

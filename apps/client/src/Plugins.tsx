@@ -5,8 +5,6 @@ import {
   InferenceHookStageSchema,
   InferenceHookFailurePolicySchema,
   McpNetworkPolicySchema,
-  MIN_VAULT_SECRET_CHARS,
-  MAX_VAULT_SECRET_CHARS,
   type VaultSecretMetadata,
   type McpServerRecord,
   type McpInvocationOutcome,
@@ -27,13 +25,19 @@ import {
   type ToolProps
 } from "./Controls.js";
 
-const tabs = ["MCP Servers", "Vault", "Hooks"] as const;
+import { PasswordField, takePassword } from "./Credentials.js";
+import { Catalog, Discover } from "./Catalog.js";
+export { PasswordField, takePassword } from "./Credentials.js";
+
+const tabs = ["Catalog", "MCP Servers", "Vault", "Hooks"] as const;
 export function Plugins(props: ToolProps) {
-  const [tab, select] = useState<(typeof tabs)[number]>("MCP Servers");
+  const [tab, select] = useState<(typeof tabs)[number]>("Catalog");
   return (
-    <div className="stack">
+    <div className="stack plugins-view">
       <Tabs items={tabs} active={tab} select={select} />
-      {tab === "Vault" ? (
+      {tab === "Catalog" ? (
+        <Catalog {...props} manage={() => select("MCP Servers")} />
+      ) : tab === "Vault" ? (
         <Vault {...props} />
       ) : tab === "Hooks" ? (
         <Hooks {...props} />
@@ -41,29 +45,6 @@ export function Plugins(props: ToolProps) {
         <Servers {...props} />
       )}
     </div>
-  );
-}
-
-export function takePassword(input: Pick<HTMLInputElement, "value">) {
-  const value = input.value;
-  input.value = "";
-  return value;
-}
-
-export function PasswordField() {
-  return (
-    <label>
-      New secret value
-      <input
-        type="password"
-        autoComplete="new-password"
-        spellCheck={false}
-        autoCapitalize="none"
-        required
-        minLength={MIN_VAULT_SECRET_CHARS}
-        maxLength={MAX_VAULT_SECRET_CHARS}
-      />
-    </label>
   );
 }
 
@@ -478,7 +459,7 @@ function TestTool({
 function Servers(props: ToolProps) {
   return (
     <Resource {...props} load={(api) => Promise.all([api.mcpServers(), api.vaultSecrets()])}>
-      {([items, secrets], { run }) => (
+      {([items, secrets], { run, note }) => (
         <>
           <ServerEditor secrets={secrets} run={run} />
           {items.map((s) => (
@@ -499,6 +480,9 @@ function Servers(props: ToolProps) {
                 checked={s.enabled}
                 change={(enabled) => run((api) => api.patchServer(s.id, { enabled }))}
               />
+              {props.w.api && s.enabled && (
+                <Discover key={s.updatedAtIso} api={props.w.api} server={s} run={run} note={note} />
+              )}
               {s.tools.map((tool) => (
                 <div key={tool.name} className="item stack">
                   <div className="row wrap">

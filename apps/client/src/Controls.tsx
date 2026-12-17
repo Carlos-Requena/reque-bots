@@ -10,6 +10,20 @@ export interface ToolProps {
   settings: () => void;
 }
 
+export function useReturnFocus() {
+  const pending = useRef<string | null>(null);
+  return {
+    remember: (id: string) => {
+      pending.current = id;
+    },
+    restore: (id: string) => (button: HTMLButtonElement | null) => {
+      if (pending.current !== id || !button || button.matches(":disabled")) return;
+      pending.current = null;
+      button.focus();
+    }
+  };
+}
+
 export function text(data: FormData, name: string) {
   return String(data.get(name) ?? "").trim();
 }

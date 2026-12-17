@@ -338,7 +338,7 @@ function forBot(w: Workspace, id: string | undefined): Workspace {
 function Companion({ workspace, paused }: { workspace: Workspace; paused: boolean }) {
   const [id] = useState(workspace.selected);
   const w = forBot(workspace, id);
-  return <Studio key={w.bot.provider} workspace={w} creating={false} paused={paused} />;
+  return <Studio workspace={w} creating={false} paused={paused} />;
 }
 
 export function App() {

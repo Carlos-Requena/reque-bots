@@ -8,7 +8,8 @@ import {
 import { daemonOrigin, type Connection, type Daemon } from "./daemonClient.js";
 import { themes, type Theme } from "./preferences.js";
 import { describe, providers, type Workspace } from "./useWorkspace.js";
-import { SchedulerStatus } from "./Controls.js";
+import { Providers, Routing } from "./Providers.js";
+import { SchedulerStatus, Tabs } from "./Controls.js";
 import { tokenLabel } from "./preview.js";
 
 export interface SettingsProps {
@@ -21,88 +22,102 @@ export interface SettingsProps {
 }
 
 export function Settings({ workspace: w, connection, remember, connect, theme, setTheme }: SettingsProps) {
+  const tabs = ["General", "Providers", "Fallback"] as const;
+  const [tab, select] = useState<(typeof tabs)[number]>("General");
+  const props = { w, settings: () => select("General") };
   const [url, setUrl] = useState(connection.url);
   const [token, setToken] = useState(connection.token);
   const [save, setSave] = useState(remember);
   const [error, setError] = useState("");
   return (
-    <div className="stack">
-      <h3>Appearance</h3>
-      <div className="segment">
-        {themes.map((t) => (
-          <button key={t} aria-pressed={t === theme} onClick={() => setTheme(t)}>
-            {t}
-          </button>
-        ))}
-      </div>
-      <form
-        className="stack"
-        autoComplete="off"
-        onSubmit={(e) => {
-          e.preventDefault();
-          try {
-            setError("");
-            connect({ url: daemonOrigin(url.trim()), token: token.trim() }, save);
-          } catch (failure) {
-            setError(describe(failure));
-          }
-        }}
-      >
-        <label>
-          Daemon URL
-          <input
-            type="url"
-            required
-            autoCapitalize="none"
-            spellCheck={false}
-            value={url}
-            onChange={(e) => {
-              setUrl(e.target.value);
-              setToken("");
-              setSave(false);
-            }}
-          />
-        </label>
-        <label>
-          Bearer token
-          <input
-            type="password"
-            autoComplete="off"
-            placeholder="Optional"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-          />
-        </label>
-        <label className="switch">
-          Remember token on this device
-          <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
-        </label>
-        <small>
-          The URL is saved locally. Remembered tokens are stored in plain text in this browser. Use your
-          daemon’s HTTPS address over Tailscale on iPhone.
-        </small>
-        {(error || w.connectionError) && <p role="alert">{error || w.connectionError}</p>}
-        <button className="primary" disabled={w.connecting || w.deciding}>
-          <RefreshCw />
-          {w.connecting
-            ? "Connecting…"
-            : url === connection.url && token === connection.token && save === remember
-              ? "Retry connection"
-              : "Save and connect"}
-        </button>
-      </form>
-      {w.api && <SchedulerStatus scheduler={w.scheduler} />}
-      <h3>Providers</h3>
-      {w.providers.map((p) => (
-        <div key={p.provider} className="item">
-          <div className="row">
-            <b>{providers[p.provider]}</b>
-            <span>{p.available ? "Ready" : "Unavailable"}</span>
+    <div className="stack connection-settings">
+      <Tabs active={tab} items={tabs} select={select} />
+      {tab !== "General" && w.connecting ? (
+        <small role="status">Connecting…</small>
+      ) : tab === "Providers" ? (
+        <Providers {...props} />
+      ) : tab === "Fallback" ? (
+        <Routing {...props} />
+      ) : (
+        <>
+          <h3>Appearance</h3>
+          <div className="segment">
+            {themes.map((t) => (
+              <button key={t} aria-pressed={t === theme} onClick={() => setTheme(t)}>
+                {t}
+              </button>
+            ))}
           </div>
-          <small>{p.detail}</small>
-        </div>
-      ))}
-      {!w.api && <small>Connect to view provider health. Preview messages stay on this device.</small>}
+          <form
+            className="stack"
+            autoComplete="off"
+            onSubmit={(e) => {
+              e.preventDefault();
+              try {
+                setError("");
+                connect({ url: daemonOrigin(url.trim()), token: token.trim() }, save);
+              } catch (failure) {
+                setError(describe(failure));
+              }
+            }}
+          >
+            <label>
+              Daemon URL
+              <input
+                type="url"
+                required
+                autoCapitalize="none"
+                spellCheck={false}
+                value={url}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  setToken("");
+                  setSave(false);
+                }}
+              />
+            </label>
+            <label>
+              Bearer token
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="Optional"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+              />
+            </label>
+            <label className="switch">
+              Remember token on this device
+              <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
+            </label>
+            <small>
+              The URL is saved locally. Remembered tokens are stored in plain text in this browser. Use your
+              daemon’s HTTPS address over Tailscale on iPhone.
+            </small>
+            {(error || w.connectionError) && <p role="alert">{error || w.connectionError}</p>}
+            <button className="primary" disabled={w.connecting || w.deciding}>
+              <RefreshCw />
+              {w.connecting
+                ? "Connecting…"
+                : url === connection.url && token === connection.token && save === remember
+                  ? "Retry connection"
+                  : "Save and connect"}
+            </button>
+          </form>
+          {w.api && <SchedulerStatus scheduler={w.scheduler} />}
+          <h3>Local subscriptions</h3>
+          {w.providers.map((p) => (
+            <div key={p.provider} className="item">
+              <div className="row">
+                <b>{providers[p.provider]}</b>
+                <span>{p.available ? "Ready" : "Unavailable"}</span>
+              </div>
+              <small>{p.detail}</small>
+            </div>
+          ))}
+          {!w.api && <small>Connect to view provider health. Preview messages stay on this device.</small>}
+        </>
+      )}
     </div>
   );
 }

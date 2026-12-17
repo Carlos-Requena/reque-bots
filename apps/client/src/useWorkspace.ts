@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   type ApprovalUserAction,
   type BotProfile,
+  type BotPatch,
   type BotVisualMood,
   type PendingApprovalRecord,
   type ProviderHealthStatus,
@@ -544,6 +545,14 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       if (creating) show(null, saved.id);
     });
   }
+  async function saveRoute(
+    id: string,
+    patch: Pick<BotPatch, "provider" | "providerEndpointId" | "modelHint" | "fallbackChain">
+  ) {
+    if (!api) throw new Error("Connect to your daemon to save a route.");
+    const saved = await api.patchBot(id, patch);
+    setData((d) => (d.api === api ? { ...d, bots: d.bots.map((b) => (b.id === saved.id ? saved : b)) } : d));
+  }
   function switchProvider(provider: SubscriptionProvider) {
     return run(async () => {
       if (!api) return;
@@ -598,6 +607,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     chooseAvatar,
     setPalette,
     markAppearance,
+    saveRoute,
     switchProvider,
     snippets,
     snippet
