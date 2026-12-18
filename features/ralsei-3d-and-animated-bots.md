@@ -2,7 +2,7 @@
 
 ## Choose a companion
 
-1. Open the desktop companion dock or tap **3D Bot** in chat on iPhone. **New Bot** has the same selectors. Use the sidebar or Settings to switch between Light, Dark and System.
+1. Open the desktop companion dock or tap the bot name in chat on iPhone. **New Bot** has the same selectors. Use the sidebar or Settings to switch between Light, Dark and System.
 2. Choose **Ralsei**, **Megumin**, **Azusa**, **Mio**, **Mihari** or **Mahiro**. Ralsei, Megumin and Mio are articulated procedural Three.js models. Azusa, Mihari and Mahiro are rigged GLB companions (see below). The old Ralsei 3D selection opens Ralsei automatically.
 3. Open **Customize** to pick a variant, toggle an accessory and adjust six colors. **Restore preset** resets the selected character. **Save changes** saves that palette. Switching models keeps unsaved edits while Studio stays open.
 
@@ -30,6 +30,8 @@ Azusa, Mihari and Mahiro load from `apps/client/public/models` (Meshy exports wi
 5. **Calibration.** `COMPANIONS` sets `offsetY`, `scale`, `offsetZ`, `curvature` and `eraseMargin` per character. In Studio, **Customize → Face** adjusts eye size, distance and height, brow size and height, and mouth size and height for each bot and model. **Save changes** stores them on this device. **Preview lip sync** plays one silent sample line through text lip sync, replacing any earlier preview.
 
 If a companion or the shared `idle` clip fails to load, the stage shows its 2D avatar instead. Procedural models remain only for Ralsei, Megumin and Mio.
+
+**Call** in the chat header opens the [voice call](voice-and-calls.md) with the saved model, palette and face tuning. The Studio pauses while the call stage follows the call mood and playback analyser. GLB companions appear in close-up.
 
 Drag or use the arrow keys to rotate. Double-click or press Home to reset. Use **Customize → Model, context & activity → Preview mood** while idle. The stage respects reduced motion and rebuilds after WebGL context restoration.
 

@@ -249,6 +249,7 @@ interface ActiveTurn {
   readonly user: string;
   readonly allowActions: boolean;
   readonly allowVaultEndpoints: boolean;
+  readonly voice?: SendMessageRequest["voice"];
   readonly events: AsyncEventQueue<ChatStreamEvent>;
   readonly controller: AbortController;
 }
@@ -1810,6 +1811,7 @@ export class DurableControlPlane {
       user: request.user ?? DEFAULT_OWNER_USER,
       allowActions: allowActions && request.acceptToolEvents === true,
       allowVaultEndpoints,
+      ...(request.voice ? { voice: request.voice } : {}),
       events: new AsyncEventQueue(),
       controller: new AbortController()
     };
@@ -2240,7 +2242,8 @@ export class DurableControlPlane {
       messages: this.store.listActiveMessages(session.id),
       currentMessageId,
       maxTokens: turn.bot.compaction.autoCompactAtTokens,
-      availableActions: canAct ? this.actions.describeActions(turn.bot) : undefined
+      availableActions: canAct ? this.actions.describeActions(turn.bot) : undefined,
+      voiceCharacter: turn.voice?.character
     });
   }
 

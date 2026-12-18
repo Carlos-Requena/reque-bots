@@ -1,9 +1,11 @@
-import type {
-  AccountMemoryFact,
-  BotMemoryEntry,
-  BotProfile,
-  MessageRecord,
-  TeamKnowledgeProposal
+import {
+  voiceReplyInstructions,
+  type AccountMemoryFact,
+  type BotMemoryEntry,
+  type BotProfile,
+  type MessageRecord,
+  type TeamKnowledgeProposal,
+  type VoiceCharacterId
 } from "@requena-bots/shared";
 import { boundMiddleUtf8, BYTES_PER_TOKEN, estimateTokens } from "./text.js";
 
@@ -18,6 +20,7 @@ export interface TurnPromptInput {
   readonly currentMessageId: string;
   readonly maxTokens: number;
   readonly availableActions?: string | undefined;
+  readonly voiceCharacter?: VoiceCharacterId | undefined;
 }
 
 export type TurnPrompt =
@@ -114,6 +117,7 @@ function assemblePrompt(input: TurnPromptInput, currentContent: string): string 
       const content = message.id === input.currentMessageId ? currentContent : message.content;
       return wrap("message", content, ` from=${JSON.stringify(author)}`);
     }),
+    ...(input.voiceCharacter === undefined ? [] : [voiceReplyInstructions(input.voiceCharacter)]),
     `Reply to the latest message as ${bot.name}. Return only the reply text.`
   ].join("\n\n");
 }

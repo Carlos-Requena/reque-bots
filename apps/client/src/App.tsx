@@ -31,6 +31,7 @@ import { Library } from "./Library.js";
 import { Pages } from "./Pages.js";
 import { TokenNotice } from "./Controls.js";
 import { Studio } from "./Studio.js";
+import { VoiceCall } from "./VoiceCall.js";
 import { readConnection, readTheme, resolveTheme, saveConnection, type Theme } from "./preferences.js";
 import { useWorkspace, type Workspace } from "./useWorkspace.js";
 import { tokenPrompt, type Connection } from "./daemonClient.js";
@@ -423,6 +424,7 @@ export function App() {
         <Chat
           key={generation}
           visible={!mobile || chat}
+          covered={panel !== null}
           workspace={live}
           mobile={mobile}
           studio={studio && !narrow}
@@ -443,7 +445,8 @@ export function App() {
         </aside>
       )}
       {!panel && problem}
-      {panel && (
+      {panel === "Call" && <VoiceCall workspace={w} close={close} paused={hidden} />}
+      {panel && panel !== "Call" && (
         <Drawer
           label={panel}
           close={close}

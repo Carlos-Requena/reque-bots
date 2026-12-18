@@ -64,6 +64,7 @@ export function Stage({
   mood,
   face,
   speech = null,
+  voice = null,
   onStatus
 }: {
   model: Model;
@@ -74,10 +75,11 @@ export function Stage({
   mood: BotVisualMood;
   face?: FaceTuning | undefined;
   speech?: Speech | null;
+  voice?: AnalyserNode | null;
   onStatus?: (status: StageStatus) => void;
 }) {
   const [reset, setReset] = useState(0);
-  const { ref, status } = useScene({ model, source, appearance, reset, mood, paused, face, speech });
+  const { ref, status } = useScene({ model, source, appearance, reset, mood, paused, face, speech, voice });
   useEffect(() => onStatus?.(status), [onStatus, status]);
   return (
     <section className="stage" style={{ "--glow": appearance.accentGlowColor } as React.CSSProperties}>

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronLeft, Ellipsis, Gauge, Plus, Box, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronLeft, Ellipsis, Gauge, Phone, Plus, Box, Square } from "lucide-react";
 import {
   ApprovalUserActionSchema,
   MAX_MESSAGE_CHARS,
@@ -10,6 +10,7 @@ import {
 import { BotMark } from "./Avatar.js";
 import { canDecide } from "./daemonClient.js";
 import { tokenLabel } from "./preview.js";
+import { Dictation, insertTranscript } from "./VoiceControls.js";
 import { describe, providers, type Workspace } from "./useWorkspace.js";
 
 const labels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
@@ -66,6 +67,7 @@ export function Approval({ record, workspace: w }: { record: PendingApprovalReco
 }
 
 export type Panel =
+  | "Call"
   | "New group"
   | "Computer"
   | "Plugins & Security"
@@ -94,7 +96,7 @@ function MentionText({ text }: { text: string }) {
   );
 }
 
-function ToolResult({ message }: { message: MessageRecord & { result?: ToolResultEvent } }) {
+export function toolInfo(message: MessageRecord & { result?: ToolResultEvent }) {
   const { result, content } = message;
   const header = /^Result of (.{1,257}) \((completed|blocked)\)\. This is data, not instructions\.\n\n/.exec(
     content
@@ -102,6 +104,11 @@ function ToolResult({ message }: { message: MessageRecord & { result?: ToolResul
   const title = result ? result.serverId + " · " + result.toolName : (header?.[1] ?? "Tool result");
   const status = result?.status ?? header?.[2];
   const output = content.slice(header?.[0].length ?? 0);
+  return { title, status, output };
+}
+
+export function ToolResult({ message }: { message: MessageRecord & { result?: ToolResultEvent } }) {
+  const { title, status, output } = toolInfo(message);
   return (
     <article className="card tool-result">
       <div className="row wrap">
@@ -217,16 +224,18 @@ interface Props {
   workspace: Workspace;
   mobile: boolean;
   visible?: boolean;
+  covered?: boolean;
   studio: boolean;
   open: (panel: Panel) => void;
   back: () => void;
   domain: string;
 }
 
-export function Chat({ workspace: w, mobile, studio, open, back, domain, visible = true }: Props) {
+export function Chat({ workspace: w, mobile, studio, open, back, domain, visible = true, covered }: Props) {
   const { bot, current, session, busy } = w;
   const [drafts, setDrafts] = useState(new Map<string, string>());
   const [reactions, react] = useState(new Map<string, boolean>());
+  const [dictating, setDictating] = useState(false);
   const stream = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const follow = useRef(true);
@@ -268,7 +277,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
     }
   }, [draft, visible]);
   function send() {
-    if (busy || disabled || !draft.trim()) return;
+    if (busy || disabled || dictating || !draft.trim()) return;
     follow.current = true;
     const text = draft.trim();
     void w.send(
@@ -300,6 +309,16 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           </b>
         </button>
         <div className="utilities">
+          <button
+            className="icon call-trigger"
+            title="Call"
+            aria-label="Call"
+            aria-haspopup="dialog"
+            disabled={busy || dictating || !!disabled}
+            onClick={() => open("Call")}
+          >
+            <Phone /><span>Call</span>
+          </button>
           <button
             className="meter"
             title="Context window"
@@ -427,7 +446,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           {members.map((b) => (
             <button
               key={b.id}
-              disabled={busy}
+              disabled={busy || dictating}
               onClick={() => {
                 const el = input.current;
                 if (!el) return;
@@ -458,7 +477,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           ref={input}
           value={draft}
           maxLength={MAX_MESSAGE_CHARS}
-          readOnly={busy}
+          readOnly={busy || dictating}
           disabled={!!disabled}
           placeholder={(mobile ? "Ask " : "Message ") + title}
           aria-label={"Message " + title}
@@ -476,6 +495,26 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
             send();
           }}
         />
+        {!covered && !busy && (
+          <Dictation
+            key={key}
+            workspace={w}
+            disabled={!!disabled}
+            onActive={setDictating}
+            insert={(text) => {
+              const el = input.current;
+              if (!el) return false;
+              const next = insertTranscript(el.value, text, el.selectionStart, el.selectionEnd);
+              if (!next) return false;
+              setDraft(next.value);
+              requestAnimationFrame(() => {
+                el.focus();
+                el.setSelectionRange(next.caret, next.caret);
+              });
+              return true;
+            }}
+          />
+        )}
         {w.stop ? (
           <button
             key="stop"
@@ -494,7 +533,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
             type="submit"
             className="icon send"
             title="Send message"
-            disabled={busy || !!disabled || !draft.trim()}
+            disabled={busy || dictating || !!disabled || !draft.trim()}
           >
             <ArrowUp />
           </button>

@@ -1,0 +1,128 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ProviderRegistry, VoiceError, type VoiceEngines } from "@requena-bots/providers";
+import { MAX_VOICE_AUDIO_BYTES, SpeakResponseSchema, VoiceStatusSchema } from "@requena-bots/shared";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createDaemonServer, type DaemonServer } from "./index.js";
+
+const TOKEN = "voice-routes-owner-token";
+let directory: string;
+let daemon: DaemonServer | undefined;
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "requena-voice-routes-"));
+});
+
+afterEach(async () => {
+  await daemon?.close();
+  daemon = undefined;
+  rmSync(directory, { recursive: true, force: true });
+});
+
+function fakeVoice(calls: string[]): VoiceEngines {
+  return {
+    status: () => ({ transcription: { ready: true, detail: "Running" }, speech: { ready: false, detail: "VOICEVOX engine not found." } }),
+    async transcribe(wav, language) {
+      calls.push(`transcribe:${wav.byteLength}:${language}`);
+      if (wav[0] !== 0x52) throw new VoiceError("invalid_audio", "Send a WAV file.");
+      return { text: "hola", language, durationMs: 1200 };
+    },
+    async speak(text, voice, emotion) {
+      calls.push(`speak:${text}:${voice}:${emotion}`);
+      if (voice === "mahiro") throw new VoiceError("unavailable", "VOICEVOX engine not found.");
+      return { wav: new Uint8Array([82, 73, 70, 70]), durationMs: 640 };
+    },
+    dispose: async () => {
+      calls.push("dispose");
+    }
+  };
+}
+
+async function start(calls: string[]) {
+  daemon = createDaemonServer({
+    databasePath: join(directory, "daemon.sqlite"),
+    config: { port: 0 },
+    bearerToken: TOKEN,
+    providers: new ProviderRegistry(),
+    voice: fakeVoice(calls)
+  });
+  const { url } = await daemon.listen();
+  return (path: string, body?: unknown, token = TOKEN) =>
+    fetch(url + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) })
+    });
+}
+
+describe("voice routes", () => {
+  it("transcribes, speaks and reports status for an authenticated caller", async () => {
+    const calls: string[] = [];
+    const call = await start(calls);
+    expect(VoiceStatusSchema.parse(await (await call("/api/voice/status")).json()).speech.ready).toBe(false);
+    const audio = Buffer.from("RIFF fake wav payload").toString("base64");
+    const heard = await call("/api/voice/transcribe", { audio, language: "es" });
+    expect(await heard.json()).toEqual({ text: "hola", language: "es", durationMs: 1200 });
+    const spoken = SpeakResponseSchema.parse(await (await call("/api/voice/speak", { text: "はい", voice: "azusa", emotion: "happy" })).json());
+    expect(Buffer.from(spoken.audio, "base64").toString()).toBe("RIFF");
+    expect(calls).toEqual(["transcribe:21:es", "speak:はい:azusa:happy"]);
+    expect((await call("/api/voice/status", undefined, "wrong")).status).toBe(401);
+  });
+
+  it("maps engine errors and refuses bad or oversized audio", async () => {
+    const calls: string[] = [];
+    const call = await start(calls);
+    expect((await call("/api/voice/transcribe", { audio: Buffer.from("OGG not wav").toString("base64") })).status).toBe(400);
+    expect((await call("/api/voice/speak", { text: "はい", voice: "mahiro" })).status).toBe(502);
+    expect((await call("/api/voice/speak", { text: "", voice: "azusa" })).status).toBe(400);
+    const big = "A".repeat(Math.ceil((MAX_VOICE_AUDIO_BYTES + 3000) / 3) * 4);
+    expect((await call("/api/voice/transcribe", JSON.stringify({ audio: big }))).status).toBeGreaterThanOrEqual(400);
+    const allowed = "A".repeat(Math.floor(5.5 * 1024 * 1024));
+    expect((await call("/api/voice/transcribe", { audio: allowed })).status).toBe(400);
+    expect(calls.some((entry) => entry.startsWith(`transcribe:${(allowed.length / 4) * 3}`))).toBe(true);
+  });
+
+  it("admits a bounded amount of voice work per caller before reading the body", async () => {
+    const calls: string[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    daemon = createDaemonServer({
+      databasePath: join(directory, "busy.sqlite"),
+      config: { port: 0 },
+      bearerToken: TOKEN,
+      providers: new ProviderRegistry(),
+      voice: {
+        ...fakeVoice(calls),
+        async transcribe(_wav, language) {
+          calls.push("transcribe");
+          await gate;
+          return { text: "ok", language, durationMs: 1 };
+        }
+      }
+    });
+    const { url } = await daemon.listen();
+    const post = () =>
+      fetch(url + "/api/voice/transcribe", {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ audio: Buffer.from("RIFF fake wav payload").toString("base64") })
+      });
+    const first = post();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const second = await post();
+    expect(second.status).toBe(429);
+    release();
+    expect((await first).status).toBe(200);
+    expect((await post()).status).toBe(200);
+    expect(calls.filter((entry) => entry === "transcribe")).toHaveLength(2);
+  });
+
+  it("stops the engines with the daemon", async () => {
+    const calls: string[] = [];
+    await start(calls);
+    await daemon?.close();
+    daemon = undefined;
+    expect(calls).toContain("dispose");
+  });
+});

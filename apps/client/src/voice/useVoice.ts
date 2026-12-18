@@ -1,0 +1,127 @@
+import { useEffect, useRef, useState } from "react";
+import type { BotVisualMood, TranscribeLanguage, VoiceCharacterId } from "@requena-bots/shared";
+import { isCompanionModel, type Model } from "../preferences.js";
+import type { Workspace } from "../useWorkspace.js";
+import { fromBase64, toBase64 } from "./audio.js";
+import { createCall, createDictation, type Call, type CallState } from "./call.js";
+import { createPlayer, openMicrophone } from "./devices.js";
+
+/** The voice of a 3D model. Characters without their own voice use Azusa's. */
+export function voiceFor(model: Model): VoiceCharacterId {
+  return isCompanionModel(model) ? model : "azusa";
+}
+
+/** Companion mood for a call phase and the emotion of the current line. */
+export function callMood(state: CallState | null): BotVisualMood {
+  if (!state) return "idle";
+  if (state.phase === "failed") return "error";
+  if (state.phase === "transcribing" || state.phase === "thinking") return "thinking";
+  if (state.phase === "speaking")
+    return state.emotion === "happy" ? "happy" : state.emotion === "annoyed" ? "working" : "idle";
+  return "idle";
+}
+
+function transcriber(w: Workspace) {
+  return async (wav: Uint8Array, language: TranscribeLanguage) => {
+    if (!w.api) throw new Error("Connect to your Mac to use voice.");
+    return (await w.api.transcribe(toBase64(wav), language)).text;
+  };
+}
+
+/**
+ * Voice call with the selected bot: hands-free listening, local transcription, a spoken reply in
+ * `character`'s voice and an AnalyserNode for lip sync. The turns also appear in the chat.
+ */
+export function useVoiceCall(w: Workspace, character: VoiceCharacterId, language: TranscribeLanguage = "auto") {
+  const [state, setState] = useState<CallState | null>(null);
+  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+  const call = useRef<Call | null>(null);
+  const latest = useRef(w);
+  latest.current = w;
+  useEffect(() => () => call.current?.end(), []);
+  function start() {
+    call.current?.end();
+    const next = createCall({
+      openMicrophone,
+      createPlayer,
+      language,
+      transcribe: (wav, lang) => transcriber(latest.current)(wav, lang),
+      async speak(text, emotion) {
+        const api = latest.current.api;
+        if (!api) throw new Error("Connect to your Mac to use voice.");
+        return fromBase64((await api.speak(text, character, emotion)).audio);
+      },
+      async send(text, onEvent, signal) {
+        const ok = await latest.current.send(text, () => {}, () => {}, { voice: { character }, onEvent, signal });
+        if (!ok) throw new Error("The bot could not take this turn. Try again in a moment.");
+      },
+      onState(next) {
+        setState(next);
+        setAnalyser(call.current?.analyser ?? null);
+      }
+    });
+    call.current = next;
+    void next.start();
+  }
+  return {
+    state,
+    analyser,
+    mood: callMood(state),
+    active: state !== null && state.phase !== "ended" && state.phase !== "failed",
+    start,
+    end() {
+      call.current?.end();
+      call.current = null;
+      setAnalyser(null);
+    },
+    mute: (muted: boolean) => call.current?.mute(muted),
+    interrupt: () => call.current?.interrupt(),
+    type: (text: string) => call.current?.ask(text)
+  };
+}
+
+/** Push-to-talk dictation that returns the transcript for the composer. */
+export function useDictation(w: Workspace, language: TranscribeLanguage = "auto") {
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [error, setError] = useState("");
+  const latest = useRef(w);
+  latest.current = w;
+  const dictation = useRef(
+    createDictation({ openMicrophone, language, transcribe: (wav, lang) => transcriber(latest.current)(wav, lang) })
+  );
+  useEffect(() => () => dictation.current.cancel(), []);
+  return {
+    recording,
+    transcribing,
+    error,
+    get level() {
+      return dictation.current.level;
+    },
+    async start() {
+      setError("");
+      try {
+        await dictation.current.start();
+        setRecording(true);
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : "Microphone unavailable.");
+      }
+    },
+    async stop(): Promise<string> {
+      setRecording(false);
+      setTranscribing(true);
+      try {
+        return await dictation.current.stop();
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : "Transcription failed.");
+        return "";
+      } finally {
+        setTranscribing(false);
+      }
+    },
+    cancel() {
+      dictation.current.cancel();
+      setRecording(false);
+    }
+  };
+}

@@ -150,6 +150,20 @@ afterEach(async () => {
   rmSync(directory, { recursive: true });
 });
 
+describe("voice replies", () => {
+  it("asks for the spoken format only on messages that request a voice", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["research"] });
+    await collect(controlPlane.sendMessage(id, { content: "hola", voice: { character: "azusa" } }));
+    const spoken = prompts.at(-1) ?? "";
+    expect(spoken).toContain("This turn is a voice call. Speak as Azusa Nakano");
+    expect(spoken).toContain("[JP]:");
+    expect(spoken.indexOf("[ES]:")).toBeLessThan(spoken.lastIndexOf("Reply to the latest message"));
+    await collect(controlPlane.sendMessage(id, { content: "y ahora por escrito" }));
+    expect(prompts.at(-1) ?? "").not.toContain("[JP]:");
+  });
+});
+
 describe("bots", () => {
   it("seeds the default fleet once, in a private WAL database", async () => {
     const first = open();

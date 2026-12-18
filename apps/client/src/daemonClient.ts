@@ -29,7 +29,14 @@ import {
   type ChatStreamEvent,
   type PendingApprovalRecord,
   type ProviderHealthStatus,
-  type ReviewKnowledgeRequest
+  type ReviewKnowledgeRequest,
+  SpeakResponseSchema,
+  TranscribeResponseSchema,
+  VoiceStatusSchema,
+  type TranscribeLanguage,
+  type VoiceCharacterId,
+  type VoiceEmotion,
+  type VoiceReplyRequest
 } from "@requena-bots/shared";
 import { connections, governed } from "./governed.js";
 import { INITIAL_CLIENT_SHELL } from "./index.js";
@@ -370,7 +377,8 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       content: string,
       emit: (e: ChatStreamEvent) => void,
       turnSignal?: AbortSignal,
-      members?: readonly string[]
+      members?: readonly string[],
+      voice?: VoiceReplyRequest
     ) {
       return request(
         sessionPath(id) + "/messages",
@@ -455,11 +463,16 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
           if (!failed && !completed) throw new Error(interrupted);
         },
         "POST",
-        SendMessageRequestSchema.parse({ content, botId, acceptToolEvents: true }),
+        SendMessageRequestSchema.parse({ content, botId, acceptToolEvents: true, voice }),
         turnSignal,
         true
       );
     },
+    voiceStatus: async () => VoiceStatusSchema.parse(await json("voice/status")),
+    transcribe: async (audio: string, language: TranscribeLanguage) =>
+      TranscribeResponseSchema.parse(await json("voice/transcribe", "POST", { audio, language })),
+    speak: async (text: string, voice: VoiceCharacterId, emotion: VoiceEmotion) =>
+      SpeakResponseSchema.parse(await json("voice/speak", "POST", { text, voice, emotion })),
     async memory(botId: string) {
       const value = await json("memory?botId=" + encodeURIComponent(botId));
       return {

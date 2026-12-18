@@ -76,3 +76,12 @@ export function createDefaultProviderRegistry(
   registry.register(new AntigravityAdapter(options));
   return registry;
 }
+export {
+  createVoiceEngines,
+  defaultVoiceConfig,
+  readWav,
+  VoiceError,
+  type VoiceEngineConfig,
+  type VoiceEngines,
+  type WavInfo
+} from "./voice.js";

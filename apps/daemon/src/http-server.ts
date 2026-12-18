@@ -17,7 +17,12 @@ import {
   type EgressTransport,
   type McpTransport
 } from "@requena-bots/control-plane";
-import { createDefaultProviderRegistry, type ProviderRegistry } from "@requena-bots/providers";
+import {
+  createDefaultProviderRegistry,
+  createVoiceEngines,
+  type ProviderRegistry,
+  type VoiceEngines
+} from "@requena-bots/providers";
 import {
   SandboxZoneError,
   SandboxZoneManager,
@@ -77,6 +82,7 @@ import {
   parseBearer
 } from "./network.js";
 import { json, param, route, type Route, type RouteResult } from "./routing.js";
+import { createVoiceRoutes, MAX_VOICE_BODY_BYTES, VOICE_TRANSCRIBE_PATH } from "./voice-routes.js";
 import { SandboxEgressProxy } from "./sandbox-egress-proxy.js";
 import { DaemonScheduler } from "./scheduler.js";
 import { SseWriter } from "./sse.js";
@@ -123,6 +129,7 @@ export interface DaemonServerOptions {
   readonly egressResolver?: EgressResolver;
   readonly mcpTransport?: McpTransport;
   readonly allowLoopbackEgressForTests?: boolean;
+  readonly voice?: VoiceEngines;
 }
 
 export interface DaemonAddress {
@@ -202,7 +209,7 @@ function decodePath(pathname: string): readonly string[] {
   }
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+async function readJsonBody(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
   const mediaType = request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
   if (mediaType !== "application/json") {
     throw new HttpError(415, "unsupported_media_type", "Send the body as application/json.");
@@ -211,8 +218,8 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) {
-      throw new HttpError(413, "payload_too_large", `The body exceeds ${MAX_BODY_BYTES} bytes.`);
+    if (size > maxBytes) {
+      throw new HttpError(413, "payload_too_large", `The body exceeds ${maxBytes} bytes.`);
     }
     chunks.push(chunk);
   }
@@ -511,10 +518,12 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     tick: () => controlPlane.tickRoutines(),
     logError
   });
+  const voice = options.voice ?? createVoiceEngines();
   const routes = [
     ...createRoutes(controlPlane, createProviderHealthCache(providers), () =>
       scheduler.getSchedulerStatus()
     ),
+    ...createVoiceRoutes(voice),
     ...createSandboxRoutes(controlPlane, { zones: sandboxes, transport: sandboxTransport }),
     ...createMcpRoutes(controlPlane),
     ...createIntegrationRoutes(controlPlane),
@@ -685,7 +694,11 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
         presentedBearer: parseBearer(request.headers.authorization),
         hasGovernedAccess: hasGovernedAccess(request),
         requireGovernedAccess: () => assertGovernedAccess(request),
-        readBody: () => readJsonBody(request),
+        readBody: () =>
+          readJsonBody(
+            request,
+            method === "POST" && pathname === VOICE_TRANSCRIBE_PATH ? MAX_VOICE_BODY_BYTES : MAX_BODY_BYTES
+          ),
         readOptionalBody: async () => (hasBody(request) ? readJsonBody(request) : {})
       })
     );
@@ -746,7 +759,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     async close() {
       const closed = server.listening ? once(server, "close") : undefined;
       server.close();
-      await Promise.all([scheduler.stop(), egressProxy.close()]);
+      await Promise.all([scheduler.stop(), egressProxy.close(), voice.dispose()]);
       await Promise.all([controlPlane.close(), sandboxes.dispose()]);
       await Promise.allSettled(streams);
       server.closeAllConnections();

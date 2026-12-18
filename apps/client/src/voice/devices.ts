@@ -1,0 +1,122 @@
+export interface Microphone {
+  readonly rate: number;
+  readonly level: number;
+  stop(): void;
+}
+
+/** Opens the microphone with echo cancellation and streams mono frames at the device rate. */
+export async function openMicrophone(onFrame: (frame: Float32Array) => void): Promise<Microphone> {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+  });
+  let context: AudioContext | undefined;
+  const release = () => {
+    for (const track of stream.getTracks()) track.stop();
+    void context?.close().catch(() => undefined);
+  };
+  try {
+    context = new AudioContext();
+    const audio = context;
+    const source = audio.createMediaStreamSource(stream);
+    const processor = audio.createScriptProcessor(2048, 1, 1);
+    const mute = audio.createGain();
+    mute.gain.value = 0;
+    let level = 0;
+    processor.onaudioprocess = (event) => {
+      const frame = new Float32Array(event.inputBuffer.getChannelData(0));
+      let sum = 0;
+      for (const sample of frame) sum += sample * sample;
+      level = Math.sqrt(sum / frame.length);
+      onFrame(frame);
+    };
+    source.connect(processor);
+    processor.connect(mute);
+    mute.connect(audio.destination);
+    if (audio.state === "suspended") await audio.resume();
+    return {
+      rate: audio.sampleRate,
+      get level() {
+        return level;
+      },
+      stop() {
+        processor.onaudioprocess = null;
+        source.disconnect();
+        processor.disconnect();
+        release();
+      }
+    };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+export interface Player {
+  readonly analyser: AnalyserNode | null;
+  readonly playing: boolean;
+  enqueue(wav: Uint8Array<ArrayBuffer>): Promise<void>;
+  stop(): void;
+  close(): void;
+}
+
+/**
+ * Plays WAV clips back to back through an AnalyserNode, so the 3D companion can lip-sync to the
+ * real voice. `onIdle` fires when the queue drains.
+ */
+export function createPlayer(onIdle: () => void = () => {}): Player {
+  let context: AudioContext | null = null;
+  let analyser: AnalyserNode | null = null;
+  let endAt = 0;
+  let epoch = 0;
+  const sources = new Set<AudioBufferSourceNode>();
+  function ensure() {
+    if (!context) {
+      context = new AudioContext();
+      analyser = context.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.connect(context.destination);
+    }
+    return { context, analyser: analyser as AnalyserNode };
+  }
+  return {
+    get analyser() {
+      return analyser;
+    },
+    get playing() {
+      return sources.size > 0;
+    },
+    async enqueue(wav) {
+      const mine = epoch;
+      const { context: audio, analyser: output } = ensure();
+      if (audio.state === "suspended") await audio.resume();
+      const buffer = await audio.decodeAudioData(wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength));
+      if (mine !== epoch || context !== audio) return;
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.connect(output);
+      const start = Math.max(audio.currentTime + 0.02, endAt);
+      endAt = start + buffer.duration;
+      sources.add(source);
+      source.onended = () => {
+        sources.delete(source);
+        if (sources.size === 0) onIdle();
+      };
+      source.start(start);
+    },
+    stop() {
+      epoch++;
+      for (const source of sources) {
+        source.onended = null;
+        source.stop();
+      }
+      sources.clear();
+      endAt = 0;
+    },
+    close() {
+      this.stop();
+      void context?.close();
+      context = null;
+      analyser = null;
+    }
+  };
+}

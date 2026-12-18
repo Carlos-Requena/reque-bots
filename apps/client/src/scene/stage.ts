@@ -39,6 +39,7 @@ export interface SceneState {
   paused: boolean;
   speech?: Speech | null;
   face?: FaceTuning | undefined;
+  voice?: AnalyserNode | null;
 }
 
 function atmosphere(scene: Scene) {
@@ -297,6 +298,7 @@ export function mountStage(
         frame.scale.setScalar(stageScale);
         frame.add(model.body);
         if (state.face) model.face.setTuning(state.face);
+        if (state.voice) model.listen(state.voice);
         invalidate();
         onStatus("ready");
       })
@@ -316,6 +318,7 @@ export function mountStage(
         live?.say(next.speech.text);
       }
       if (next.face && next.face !== state.face) live?.face.setTuning(next.face);
+      if (next.voice !== state.voice) live?.listen(next.voice ?? null);
       state = next;
       if (pauseChanged) syncLoop();
     },

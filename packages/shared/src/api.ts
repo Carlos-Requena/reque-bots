@@ -21,6 +21,7 @@ import {
 } from "./ids.js";
 import { RalseiAppearanceSchema } from "./ralsei.js";
 import { IsoTimestampSchema } from "./time.js";
+import { VoiceReplyRequestSchema } from "./voice.js";
 
 export { IsoTimestampSchema } from "./time.js";
 
@@ -488,6 +489,7 @@ export type CreateSessionRequest = z.infer<typeof CreateSessionRequestSchema>;
 /**
  * `acceptToolEvents: true` tells that the client handles `tool_result` and `tool_approval_required`.
  * Only then may the bots of this message act, and only then does its stream hold those events.
+ * `voice` asks for a spoken `[EMOTION]` / `[JP]` / `[ES]` reply in that character's voice.
  */
 export const SendMessageRequestSchema = z
   .object({
@@ -497,7 +499,8 @@ export const SendMessageRequestSchema = z
       .refine((value) => value.trim().length > 0, { message: "Message content cannot be blank." }),
     botId: IdSchema.optional(),
     user: UserSchema.optional(),
-    acceptToolEvents: z.boolean().optional()
+    acceptToolEvents: z.boolean().optional(),
+    voice: VoiceReplyRequestSchema.optional()
   })
   .strict();
 export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>;

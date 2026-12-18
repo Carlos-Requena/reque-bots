@@ -9,7 +9,9 @@ import {
   type ProactivityState,
   type RalseiAppearanceConfig,
   type SessionRecord,
-  type SubscriptionProvider
+  type SubscriptionProvider,
+  type ChatStreamEvent,
+  type VoiceReplyRequest
 } from "@requena-bots/shared";
 import {
   canDecide,
@@ -57,6 +59,12 @@ export function latest(sessions: SessionRecord[], botId: string) {
   return sessions.find(
     ({ isGroupChat, botIds, sessionKind }) => sessionKind === "chat" && !isGroupChat && botIds.includes(botId)
   );
+}
+
+export interface SendOptions {
+  voice?: VoiceReplyRequest;
+  onEvent?: (event: ChatStreamEvent) => void;
+  signal?: AbortSignal;
 }
 
 interface WorkspaceData {
@@ -346,7 +354,12 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       });
     });
   }
-  function send(text: string, accepted: () => void, restore: (sessionId: string) => void) {
+  function send(
+    text: string,
+    accepted: () => void,
+    restore: (sessionId: string) => void,
+    options: SendOptions = {}
+  ) {
     return run(async () => {
       if (!api) {
         const thread = current ?? (await create());
@@ -397,6 +410,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
           selected,
           text,
           (event) => {
+            options.onEvent?.(event);
             if (event.type === "turn_started" && !started) {
               started = true;
               accepted();
@@ -422,8 +436,9 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
               };
             });
           },
-          controller.signal,
-          session?.botIds ?? [selected]
+          options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
+          session?.botIds ?? [selected],
+          options.voice
         );
         if (compacted) {
           const detail = await api.session(sessionId, controller.signal);
@@ -438,7 +453,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
           );
         }
       } catch (failure) {
-        const stopped = controller.signal.aborted;
+        const stopped = controller.signal.aborted || options.signal?.aborted === true;
         if (!sessionId) {
           if (!stopped) throw failure;
           return;

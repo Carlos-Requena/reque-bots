@@ -1833,3 +1833,300 @@ dialog:has(.connection-settings) {
 @media (max-width: 380px) {
   .plugins-view > .segment button { font-size: 12px; padding-inline: 3px; }
 }
+
+.chat .call-trigger {
+  width: auto;
+  padding-inline: 12px;
+  font-size: 13px;
+  font-weight: 540;
+  gap: 6px;
+  border-radius: 20px;
+}
+.chat .call-trigger svg { width: 17px; }
+@container (max-width: 555px) {
+  .chat .call-trigger { width: 36px; padding: 0; }
+  .call-trigger span { display: none; }
+  .model-trigger { max-width: 29cqw; }
+}
+@container (max-width: 385px) {
+  .model-trigger > span { display: none; }
+}
+.composer { position: relative; }
+.composer:has(.dictation-status) { margin-top: 60px; }
+.dictation-status {
+  position: absolute;
+  bottom: calc(100% + 9px);
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  max-width: 100%;
+  padding: 5px 12px 5px 16px;
+  font-size: 14px;
+  border-radius: 22px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 18px #0001;
+}
+.dictation-status [role="alert"] { color: var(--alert); }
+.dictation-status .icon { margin-right: -6px; }
+.composer .dictate[aria-pressed="true"], .composer .dictate[aria-pressed="true"]:hover {
+  color: white;
+  background: #d82c43;
+}
+.dictate .lucide-square { width: 14px; }
+.voice-meter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 23px;
+  color: #138767;
+}
+[data-theme="Dark"] .voice-meter { color: #54dbb2; }
+.dictation-status .voice-meter { color: var(--alert); }
+.voice-meter i { width: 3px; border-radius: 3px; background: currentColor; }
+.voice-call {
+  position: fixed;
+  inset: var(--call-top, 0) 0 auto;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  height: var(--call-height, 100dvh);
+  max-height: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.call-surface {
+  height: 100%;
+  min-height: 310px;
+  padding: calc(var(--top) + clamp(14px, 3.5dvh, 40px)) max(16px, env(safe-area-inset-right))
+    calc(var(--bottom) + clamp(16px, 3.5dvh, 36px)) max(16px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
+  text-align: center;
+  background: radial-gradient(ellipse 75% 55% at 50% 40%, color-mix(in srgb, var(--aura) 21%, transparent), transparent);
+}
+.call-heading, .call-captions, .call-error, .call-activity, .call-controls, .call-type {
+  position: relative;
+  flex: none;
+  width: min(100%, 520px);
+}
+.call-heading {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  z-index: 1;
+  pointer-events: none;
+}
+.call-heading h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  font-size: clamp(20px, 2.8dvh, 28px);
+  font-weight: 600;
+}
+.call-phase {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 23px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.call-phase svg { width: 17px; }
+.call-phase.speaking svg { color: var(--blue); stroke-width: 2.4; }
+.call-portrait {
+  flex: 1;
+  min-height: 0;
+  width: 100vw;
+  container-type: size;
+}
+.call-portrait .stage {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: none;
+}
+.call-portrait .stage :is(.mood, small, button) { display: none; }
+.call-portrait .fallback { padding: 16px; }
+.call-portrait .fallback .mark { width: min(40vw, 36cqh); height: min(40vw, 36cqh); }
+.close-up .stage {
+  height: min(100%, 108vw);
+  top: 50%;
+  transform: translateY(-50%);
+  mask-image: linear-gradient(black 76%, transparent 97%);
+}
+.close-up[data-model="mihari"] .stage { max-height: 92vw; }
+.close-up canvas {
+  position: absolute;
+  left: 50%;
+  top: -10%;
+  width: min(150cqh, 162vw);
+  height: 159%;
+  transform: translateX(-50%);
+}
+.call-portrait .stage:has(canvas:focus-visible) { outline: 2px solid var(--blue); outline-offset: -3px; }
+.call-captions {
+  display: grid;
+  justify-items: center;
+  width: min(100%, 640px);
+  overflow-wrap: anywhere;
+}
+.call-captions p {
+  font-size: clamp(19px, 2.6dvh, 26px);
+  line-height: 1.25;
+  letter-spacing: -.03em;
+  font-weight: 560;
+  text-wrap: balance;
+  max-height: 3.75em;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.call-captions .call-user {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-bottom: 8px;
+  font-size: 14px;
+}
+.call-captions [lang="ja"] {
+  margin-top: 6px;
+  font-size: 14px;
+  max-height: 2.9em;
+  overflow: auto;
+}
+.call-error {
+  max-height: 12dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--alert);
+  margin: 8px 0 16px;
+  font-size: 14px;
+}
+.call-activity, .call-type {
+  margin-top: clamp(12px, 2.8dvh, 26px);
+  background: var(--card);
+  border-radius: 22px;
+  border: 1px solid var(--line);
+  box-shadow: 0 3px 14px #00000006;
+}
+.call-activity > button {
+  width: 100%;
+  height: 46px;
+  padding: 0 15px;
+  border-radius: 22px;
+  font-size: 13px;
+  gap: 9px;
+}
+.call-activity svg { width: 17px; }
+.call-activity .attention { color: var(--amber); }
+.call-activity button small {
+  flex: 1;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.call-activity button[aria-expanded="true"] .lucide-chevron-up { transform: rotate(180deg); }
+#call-events {
+  text-align: left;
+  max-height: min(28dvh, calc(var(--call-height, 100dvh) * .32));
+  overflow: auto;
+  padding: 4px 12px 12px;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+#call-events .card { width: 100%; box-shadow: none; border-radius: 14px; }
+#call-events .choices button { min-height: 42px; }
+.call-type {
+  display: flex;
+  align-items: center;
+  padding: 4px 6px 4px 14px;
+  margin-top: 10px;
+  border-radius: 26px;
+}
+.call-type input:not([type="color"], [type="checkbox"]) {
+  border: none;
+  background: transparent;
+  outline: none;
+  padding: 6px 0;
+  font-size: 16px;
+}
+.call-type:focus-within { border-color: var(--muted); }
+.call-controls {
+  display: flex;
+  max-width: 400px;
+  justify-content: space-around;
+  margin-top: clamp(16px, 3dvh, 30px);
+}
+.call-controls button {
+  flex-direction: column;
+  font-size: 12px;
+  gap: 7px;
+  min-width: 60px;
+  font-weight: 500;
+}
+.call-controls span {
+  width: clamp(48px, 7dvh, 64px);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--bubble);
+}
+.call-controls svg { width: 23px; height: 23px; }
+.call-controls .lucide-square { width: 17px; }
+.call-controls :is([aria-pressed="true"], [aria-expanded="true"]) span {
+  background: var(--button);
+  color: var(--on-button);
+}
+.call-controls .end-call span { background: #d82c43; color: white; }
+@media (hover: hover) {
+  .call-controls button:enabled:hover span { box-shadow: 0 0 0 5px var(--hover); }
+  .call-activity > button:hover { background: var(--hover); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .voice-meter i { transition: height 80ms linear; }
+  .call-controls span, .call-activity .lucide-chevron-up { transition: .18s ease; }
+  .dictate .lucide-loader-circle, .call-phase .lucide-loader-circle { animation: voice-spin 1.2s linear infinite; }
+}
+@keyframes voice-spin { to { transform: rotate(1turn); } }
+.voice-call { container-type: size; }
+@container (min-width: 1180px) and (min-height: 640px) {
+  .call-activity {
+    position: absolute;
+    top: calc(var(--top) + 32px);
+    right: 32px;
+    width: min(27vw, 372px);
+    margin: 0;
+  }
+  #call-events { max-height: 58cqh; }
+  .call-activity .lucide-chevron-up { transform: rotate(180deg); }
+  .call-activity button[aria-expanded="true"] .lucide-chevron-up { transform: none; }
+  .call-captions { margin-bottom: 12px; }
+}
+@container (max-height: 600px) {
+  .call-surface { padding-block: calc(var(--top) + 6px) calc(var(--bottom) + 8px); }
+  .call-heading { display: flex; justify-content: center; gap: 12px; }
+  .call-heading h2 { font-size: 16px; }
+  .call-phase { flex: none; }
+  .call-controls, .call-activity, .call-type { margin-top: 8px; }
+  .call-controls span { width: 44px; }
+  .call-controls button { gap: 2px; }
+  .call-captions p { font-size: 17px; max-height: 2.5em; }
+  .call-captions [lang="ja"] { max-height: 1.45em; margin-top: 2px; }
+  .call-captions .call-user { margin-bottom: 2px; font-size: 13px; }
+  .call-activity > button { height: 42px; }
+  .call-surface:has(.call-type) .call-captions small { display: none; }
+  .call-surface { overflow-y: auto; }
+  #call-events { max-height: 26cqh; }
+}

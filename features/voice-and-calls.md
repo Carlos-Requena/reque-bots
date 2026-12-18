@@ -1,0 +1,57 @@
+# Voice calls and dictation
+
+## Entry Points
+- **Contracts and reply format**: `packages/shared/src/voice.ts`
+- **Local engines**: `packages/providers/src/voice.ts`
+- **Daemon routes**: `apps/daemon/src/voice-routes.ts`
+- **Prompt**: `packages/control-plane/src/prompt.ts`
+- **Client pipeline**: `apps/client/src/voice/audio.ts`, `apps/client/src/voice/devices.ts`, `apps/client/src/voice/call.ts`, `apps/client/src/voice/useVoice.ts`
+- **Call and dictation UI**: `apps/client/src/App.tsx`, `apps/client/src/Chat.tsx`, `apps/client/src/VoiceCall.tsx`, `apps/client/src/VoiceControls.tsx`, `apps/client/src/style.css`
+
+## What it does
+
+Talk to a companion hands-free, or dictate a message, with speech recognised and synthesised only on the owner's Mac.
+
+1. **Listen.** The client opens the microphone with echo cancellation. An energy voice-activity detector with an adaptive noise floor cuts each utterance (120 ms to start, 750 ms of quiet to end, at least 350 ms, at most 30 s). The audio is resampled to 16 kHz mono PCM16 WAV.
+2. **Transcribe.** `POST /api/voice/transcribe` sends base64 WAV (up to 6 MiB, about 3 minutes) to `whisper-server` (whisper.cpp, `ggml-large-v3-turbo-q5_0`). Spanish, English and Japanese are detected automatically. Warm transcription takes about 1.2 s.
+3. **Reply.** The call sends the text as a normal chat turn with `voice: { character }`. The control plane then adds rules that make the bot answer in three lines: `[EMOTION]` (neutral, happy, shy or annoyed), `[JP]` (natural spoken Japanese, 1–3 sentences, English words in katakana) and `[ES]` (Spanish subtitles). The turn, its tool activity and approvals appear in the chat as usual.
+4. **Speak.** `createVoiceReplyParser` reads the stream. Each Japanese sentence goes to `POST /api/voice/speak` as soon as it ends, while subtitles stream. VOICEVOX synthesises the next sentence while the current one plays. Playback runs through an `AnalyserNode` that drives the companion's lip sync.
+5. **Dictate.** `useDictation` records until the user stops, then transcribes into the composer.
+
+| Companion | VOICEVOX voice | neutral / happy / shy / annoyed styles |
+| --- | --- | --- |
+| Azusa | 四国めたん | 2 / 0 / 36 / 6 |
+| Mihari | 九州そら | 16 / 15 / 19 / 18 |
+| Mahiro | あんこもん | 116 / 113 / 117 / 114 |
+
+Other 3D models use Azusa's voice.
+
+## In chat
+
+- Tap **Call** in the header to check the Mac's voice engines and request microphone access. The [saved companion](ralsei-3d-and-animated-bots.md) fills the screen. The current Spanish subtitle appears above the spoken Japanese line.
+- **Mute** pauses listening. **Type** mutes the mic until you close the keyboard, restoring the previous mute setting. **Interrupt** stops the current reply. **End call** or Escape returns to chat.
+- Expand **Activity** for this conversation's pending approvals and five latest tool results or handoffs. It opens alongside the companion on wide desktops.
+- Tap the composer microphone to dictate, then tap Stop to insert the transcript at the cursor or replace the selection. Review the draft before sending. Cancel discards the recording. Dictation only requires Whisper.
+
+## Engines
+
+The daemon starts each engine on first use, on a free loopback port, in its own process group, with the provider environment allowlist. A crashed engine restarts on the next request, and closing the daemon stops both. `GET /api/voice/status` reports whether each one is installed and running. Defaults, overridable with `REQUENA_WHISPER_SERVER`, `REQUENA_WHISPER_MODEL` and `REQUENA_VOICEVOX_DIR`:
+
+- `whisper-server` from Homebrew `whisper-cpp`, with the model in `~/.requena-bots/voice/whisper/`.
+- The native VOICEVOX engine 0.26.2 for Apple Silicon in `~/.requena-bots/voice/voicevox/macos-arm64/`. No Docker is needed. Credit the voices as "VOICEVOX:<character>" wherever they are published.
+
+The voice routes follow the chat routes: any authenticated caller, including a paired iPhone, may use them. Audio never leaves the Mac. The app asks for the microphone through `NSMicrophoneUsageDescription` on macOS and iOS.
+
+Limits:
+- The daemon admits at most 2 transcriptions and 4 syntheses at once. One caller (a bearer token) gets 1 and 2 of them. It checks this before reading the body and answers 429 rather than queueing.
+- Engine requests time out after 30 s.
+- WAV uploads must be whole, untruncated PCM frames.
+- A call cuts an utterance at 30 s, pauses included. Dictation keeps at most 170 s.
+
+The client synthesises one sentence at a time, the next while the current one plays. Interrupt silences the reply and ignores the rest of its stream, but lets the daemon finish that turn. The next utterance waits for it instead of hitting a busy session. Ending the call aborts the stream. An engine that dies, even by a signal, restarts on the next request. Closing the daemon waits for both engines to exit, escalating from SIGTERM to SIGKILL. An action block in a voice reply is never spoken or subtitled.
+
+## Verification
+
+`apps/client/src/VoiceCall.test.tsx` checks the saved model, subtitles, microphone states, activity, setup hints and draft insertion. On iPhone, check both themes, the keyboard and safe areas. On desktop, tab through the call and press Escape to return focus to chat.
+
+Run `pnpm check`. `packages/shared/src/voice.test.ts` streams replies in several chunk sizes. `packages/providers/src/voice.test.ts` starts stand-in engines, transcribes and synthesises, and checks that they stop. `apps/daemon/src/voice-routes.test.ts` covers authentication, size limits and error mapping. `apps/client/src/voice/voice.test.ts` drives a whole call with fakes, including mute, empty transcripts and interruption. For a live check, start a daemon with a scratch database, call `/api/voice/speak` for each companion, convert the WAV to 16 kHz and transcribe it back. Microphone capture inside the Tauri app and on iPhone must be checked by hand.
