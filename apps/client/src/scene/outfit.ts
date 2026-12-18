@@ -1,5 +1,5 @@
 import { DoubleSide, type Group, Vector3 } from "three";
-import type { Character } from "../preferences.js";
+import type { ProceduralCharacter } from "../preferences.js";
 import { ball, group, line, loft } from "./shapes.js";
 import { bow, clay, panel, sides, type Palette } from "./clay.js";
 import { zigzag } from "./props.js";
@@ -158,8 +158,7 @@ function tunic(body: Group, m: Palette) {
   return cloak(body, m);
 }
 
-function uniform(body: Group, m: Palette, lab: boolean) {
-  const pink = clay("#e2859b");
+function uniform(body: Group, m: Palette) {
   const pleats = loft(
     body,
     m.skirt,
@@ -182,7 +181,7 @@ function uniform(body: Group, m: Palette, lab: boolean) {
     position.setZ(i, position.getZ(i) * scale);
   }
   pleats.geometry.computeVertexNormals();
-  loft(body, lab ? pink : m.cloth, [
+  loft(body, m.cloth, [
     [0.907, 0, 0],
     [0.923, 0.496, 0.398],
     [0.966, 0.52, 0.409],
@@ -191,71 +190,46 @@ function uniform(body: Group, m: Palette, lab: boolean) {
     [1.732, 0.296, 0.219],
     [1.776, 0, 0]
   ]);
-  const coat = group(body);
-  if (lab)
-    loft(coat, m.cloth, [
-      [0.597, 0, 0, 0, -0.297],
-      [0.61, 0.564, 0.224, 0, -0.286],
-      [0.741, 0.601, 0.24, 0, -0.25],
-      [1.17, 0.471, 0.222, 0, -0.206],
-      [1.555, 0.463, 0.198, 0, -0.143],
-      [1.723, 0, 0]
-    ]);
   for (const s of sides) {
-    const lapel = group(lab ? coat : body, s * 0.249, 1.444, 0.283);
+    const lapel = group(body, s * 0.249, 1.444, 0.283);
     lapel.rotation.set(-0.157, s * 0.369, -s * 0.44);
     ball(lapel, m.cloth, 0, 0, 0, 0.106, 0.284, 0.062);
-    if (lab) {
-      loft(coat, m.cloth, [
-        [0.596, 0, 0, 0.49 * s],
-        [0.613, 0.237, 0.386, s * 0.467, -0.026],
-        [0.761, 0.261, 0.415, s * 0.412, -0.011],
-        [1.252, 0.231, 0.361, s * 0.292],
-        [1.621, 0.242, 0.261, s * 0.25],
-        [1.731, 0, 0, s * 0.219]
-      ]);
-      panel(coat, m.cloth, s * 0.439, 0.894, 0.359, 0.201, 0.147, 0.014, 0.016).rotation.y = s * 0.382;
-    }
     ball(body, m.white, s * 0.108, 1.561, 0.31, 0.095, 0.173, 0.044).rotation.z = s * 0.577;
   }
-  loft(body, lab ? pink : m.white, [
+  loft(body, m.white, [
     [1.224, 0, 0, 0, 0.343],
     [1.442, 0.148, 0.055, 0, 0.316],
     [1.654, 0.172, 0.07, 0, 0.27],
     [1.71, 0, 0, 0, 0.253]
   ]);
   bow(body, m.accent, 0, 1.507, 0.399, 0.733);
-  for (let i = 0; i < 2; i++) ball(body, lab ? m.white : m.gold, 0, 1.068 + i * 0.129, 0.377, 0.027);
-  return coat;
+  for (let i = 0; i < 2; i++) ball(body, m.gold, 0, 1.068 + i * 0.129, 0.377, 0.027);
 }
 
-export function outfit(body: Group, m: Palette, id: Character) {
-  const mage = id === "megumin",
-    lab = id === "mihari";
+export function outfit(body: Group, m: Palette, id: ProceduralCharacter) {
+  const mage = id === "megumin";
   const feet = legs(body, m, mage);
   const mantle = mage ? tunic(body, m) : undefined;
-  const coat = mage ? undefined : uniform(body, m, lab);
+  if (!mage) uniform(body, m);
   const hands = sides.map((s) => {
     const arm = group(body);
     const hand = group(arm);
     ball(hand, m.skin, 0, 0, 0, 0.132, 0.135, 0.116);
     ball(hand, m.skin, -s * 0.085, 0.055, 0.06, 0.068, 0.078, 0.062);
-    const fretting = (id === "mio" && s === -1) || (id === "azusa" && s === 1);
+    const fretting = id === "mio" && s === -1;
     const rest = new Vector3(s * 0.655, 1.005, 0.245);
     const hold = mage
       ? new Vector3(s * 0.905, s === 1 ? 1.142 : 1.365, 0.595)
-      : lab
-        ? new Vector3(s * 0.304 + 0.066, 1.147 - s * 0.036, 0.715)
-        : fretting
+      : fretting
           ? new Vector3(s * 0.684, 1.443, 0.865)
           : new Vector3(s * 0.416, 0.943, 0.915);
     function pose(amount: number, lift: number, beat: number) {
       hand.position.lerpVectors(rest, hold, mage ? 1 : amount);
       hand.position.y += lift * (mage ? (s === 1 ? 0.146 : 0.325) : 0.297 - amount * 0.255) + beat * 0.025;
       hand.position.x += s * 0.139 * lift * (1 - amount);
-      if (!mage && !lab && !fretting) hand.position.y += amount * beat * 0.089;
+      if (!mage && !fretting) hand.position.y += amount * beat * 0.089;
     }
     return { hand, pose };
   });
-  return { hands, feet, coat, mantle };
+  return { hands, feet, mantle };
 }

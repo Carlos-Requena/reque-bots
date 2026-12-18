@@ -1,28 +1,27 @@
 import { Group } from "three";
 import type { BotVisualMood, RalseiAppearanceConfig } from "@requena-bots/shared";
-import type { Character } from "../preferences.js";
+import type { ProceduralCharacter } from "../preferences.js";
 import { group } from "./shapes.js";
 import { materials } from "./clay.js";
 import { hairstyle } from "./hair.js";
 import { portrait } from "./portrait.js";
 import { outfit } from "./outfit.js";
-import { explosionStaff, instrument, tablet, wizardHat } from "./props.js";
+import { explosionStaff, instrument, wizardHat } from "./props.js";
 
-export function createCharacter(id: Character) {
+export function createCharacter(id: ProceduralCharacter) {
   const body = new Group();
   const figure = group(body);
   const mage = id === "megumin";
   if (mage) figure.scale.setScalar(0.881);
   const head = group(figure, 0, 2.718, 0);
-  const m = materials(id);
+  const m = materials();
   const { eyes, smile, open } = portrait(head, m, id);
   const tails = hairstyle(head, m, id);
-  const { hands, feet, coat, mantle } = outfit(figure, m, id);
+  const { hands, feet, mantle } = outfit(figure, m, id);
   const wizard = mage ? wizardHat(head, m) : undefined;
   const right = hands[1];
   const orb = mage && right ? explosionStaff(right.hand, m) : undefined;
-  const accessory =
-    wizard?.hat ?? (id === "mihari" ? tablet(figure, m) : instrument(figure, m, id === "mio"));
+  const accessory = wizard?.hat ?? instrument(figure, m);
   function paint(config: RalseiAppearanceConfig) {
     const alternate = config.furVariant === "shadow";
     m.hair.color.set(config.heartColor);
@@ -39,11 +38,8 @@ export function createCharacter(id: Character) {
       orb.color.copy(m.iris.color);
       orb.emissive.copy(m.iris.color);
       if (alternate) mantle.cloth.color.copy(m.cloth.color);
-    } else if (id === "mihari" && coat) {
-      coat.visible = !alternate;
-      m.lining.color.set("#c5a8e0");
     } else {
-      m.skirt.color.set(alternate ? (id === "azusa" ? "#753749" : "#354568") : "#9aa4b8");
+      m.skirt.color.set(alternate ? "#354568" : "#9aa4b8");
       if (alternate) m.cloth.color.multiplyScalar(0.47);
     }
   }
@@ -70,7 +66,7 @@ export function createCharacter(id: Character) {
       figure.scale.setScalar(1 - 0.119 * Math.max(0, Math.min(1, amount)));
       wizard.tassel.rotation.z = -2.044 + 0.157 * beat + hop * 0.35;
     } else {
-      accessory.rotation.z = (id === "mihari" ? 0.211 : 0) + 0.022 * beat + 0.041 * hop;
+      accessory.rotation.z = 0.022 * beat + 0.041 * hop;
     }
     const lift = happy
       ? 1 + hop * 0.15

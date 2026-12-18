@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { RotateCcw, MoveHorizontal } from "lucide-react";
 import type { BotVisualMood, RalseiAppearanceConfig } from "@requena-bots/shared";
 import { moods } from "./preview.js";
-import type { SceneState, StageStatus, mountStage } from "./scene/stage.js";
+import type { SceneState, Speech, StageStatus, mountStage } from "./scene/stage.js";
+import type { FaceTuning } from "./scene/companion/faceStyles.js";
 import { BotMark } from "./Avatar.js";
 
 function useScene(state: SceneState) {
@@ -60,7 +61,10 @@ export function Stage({
   label,
   appearance,
   paused,
-  mood
+  mood,
+  face,
+  speech = null,
+  onStatus
 }: {
   model: Model;
   source: string | null;
@@ -68,9 +72,13 @@ export function Stage({
   appearance: RalseiAppearanceConfig;
   paused: boolean;
   mood: BotVisualMood;
+  face?: FaceTuning | undefined;
+  speech?: Speech | null;
+  onStatus?: (status: StageStatus) => void;
 }) {
   const [reset, setReset] = useState(0);
-  const { ref, status } = useScene({ model, source, appearance, reset, mood, paused });
+  const { ref, status } = useScene({ model, source, appearance, reset, mood, paused, face, speech });
+  useEffect(() => onStatus?.(status), [onStatus, status]);
   return (
     <section className="stage" style={{ "--glow": appearance.accentGlowColor } as React.CSSProperties}>
       <canvas
@@ -83,7 +91,11 @@ export function Stage({
         <div className="fallback">
           <BotMark mood={mood} variant={styleForModel(model)} appearance={appearance} />
           {status === "invalid" ? (
-            <span role="alert">Cannot display this GLB. Choose a model with embedded textures.</span>
+            <span role="alert">
+              {source
+                ? "Cannot display this GLB. Choose a model with embedded textures."
+                : "This 3D companion could not load. Showing the 2D avatar instead."}
+            </span>
           ) : status === "offline" ? (
             "Enable WebGL 2 for 3D."
           ) : (

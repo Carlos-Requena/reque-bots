@@ -1,9 +1,9 @@
 import type { Group } from "three";
-import type { Character } from "../preferences.js";
-import { ball, group, line, loft } from "./shapes.js";
-import { bow, sides, type Palette } from "./clay.js";
+import type { ProceduralCharacter } from "../preferences.js";
+import { group, loft } from "./shapes.js";
+import { sides, type Palette } from "./clay.js";
 
-function fringe(head: Group, m: Palette, id: Character) {
+function fringe(head: Group, m: Palette, id: ProceduralCharacter) {
   function lock(root: number, middle: number, tip: number, end: number, width: number, offset = 0) {
     const strand = loft(head, m.hair, [
       [end, 0, 0, tip],
@@ -30,44 +30,17 @@ function fringe(head: Group, m: Palette, id: Character) {
     lock(0.203, 0.051, -0.091, 0.049, 0.051, 0.035);
     lock(0.307, 0.439, 0.501, 0.068, 0.162, 0.024);
     lock(0.446, 0.673, 0.711, -0.15, 0.241);
-  } else if (id === "megumin") {
+  } else {
     for (const s of sides) {
       lock(s * 0.455, s * 0.754, s * 0.748, -0.123, 0.219);
       lock(s * 0.322, s * 0.466, s * 0.561, 0.137, 0.167, 0.018);
       lock(s * 0.111, s * 0.253, s * 0.191, 0.071, 0.16, 0.046);
     }
     lock(-0.078, -0.059, 0.063, -0.021, 0.231, 0.067);
-  } else {
-    lock(-0.429, -0.732, -0.767, -0.151, 0.267);
-    lock(0.443, 0.705, 0.735, -0.091, 0.24);
-    lock(0.336, 0.366, 0.466, 0.12, 0.183, 0.022);
-    lock(-0.235, -0.36, -0.242, id === "azusa" ? -0.043 : 0.014, 0.181, 0.019);
-    lock(-0.042, 0.002, 0.147, id === "azusa" ? -0.243 : -0.153, 0.287, 0.058);
-    if (id === "mihari") lock(0.123, 0.202, 0.279, -0.017, 0.132, 0.029);
-  }
-  if (id === "mihari") {
-    const clip = group(head, 0.084, 0.412, 1.158);
-    clip.rotation.set(-0.21, 0.069, 0.226);
-    line(
-      clip,
-      m.gold,
-      0.031,
-      [0.169, 0, -0.006],
-      [0.16, 0.092, 0],
-      [0.117, 0.108, 0],
-      [-0.046, 0.108, 0.011],
-      [-0.139, 0.083, 0.01],
-      [-0.175, 0.003, 0],
-      [-0.139, -0.086, 0],
-      [-0.057, -0.109, 0],
-      [0.117, -0.109, -0.014],
-      [0.16, -0.097, -0.015],
-      [0.169, 0, -0.006]
-    );
   }
 }
 
-export function hairstyle(head: Group, m: Palette, id: Character) {
+export function hairstyle(head: Group, m: Palette, id: ProceduralCharacter) {
   const crown = group(head);
   loft(crown, m.hair, [
     [-1, 0, 0, 0, -0.39],
@@ -82,7 +55,7 @@ export function hairstyle(head: Group, m: Palette, id: Character) {
   ]);
   fringe(crown, m, id);
   const tails = sides.map((s) => {
-    const long = id === "mio" || (id === "azusa" && s === 1) || (id === "mihari" && s === 1);
+    const long = id === "mio";
     const end = long ? -1.373 : -0.861;
     loft(crown, m.hair, [
       [end, 0, 0, s * 0.724, 0.53],
@@ -103,48 +76,7 @@ export function hairstyle(head: Group, m: Palette, id: Character) {
     const pivot = group(crown, s * 1.019, 0.396, -0.203);
     const tail = group(pivot);
     tail.scale.x = s;
-    if (id === "azusa" || id === "mihari") {
-      const scientist = id === "mihari";
-      const tip = scientist ? -1.78 : -2.595;
-      const reach = scientist ? 0.732 : 0.285;
-      ball(tail, scientist ? m.accent : m.dark, 0.023, 0.025, 0, 0.187, 0.178, 0.177);
-      loft(tail, m.hair, [
-        [tip, 0, 0, reach, -0.148],
-        [tip + 0.154, 0.104, 0.082, scientist ? 0.617 : 0.466, -0.104],
-        [tip + 0.517, 0.185, 0.161, 0.515, -0.092],
-        [-0.644, 0.216, 0.224, 0.309, -0.046],
-        [-0.157, 0.205, 0.218, 0.204, 0],
-        [0.106, 0.151, 0.152, 0.135, 0],
-        [0.182, 0, 0, 0.061, 0]
-      ]);
-      loft(tail, scientist ? m.lining : m.hair, [
-        [tip - 0.103, 0, 0, scientist ? 0.322 : 0.048, 0.02],
-        [tip + 0.236, 0.108, 0.116, scientist ? 0.307 : 0.226, 0.04],
-        [tip + 0.641, 0.141, 0.129, 0.312, 0.045],
-        [-0.277, 0.132, 0.151, 0.172, 0.028],
-        [0.066, 0, 0, 0.069, 0]
-      ]);
-      if (scientist) {
-        ball(tail, m.accent, 0.171, 0.087, 0.033, 0.157, 0.111, 0.344);
-        const ribbon = bow(tail, m.accent, 0.159, 0.107, 0.307, 1.393);
-        ribbon.rotation.z = -0.31;
-        bow(tail, m.accent, 0.159, 0.107, -0.249, 1.393).rotation.set(0, Math.PI, 0.31);
-        loft(crown, m.lining, [
-          [-1.171, 0, 0, s * 0.921, 0.382],
-          [-0.928, 0.089, 0.079, s * 0.942, 0.368],
-          [-0.364, 0.112, 0.092, s * 0.957, 0.303],
-          [0.126, 0, 0, s * 0.933, 0.29]
-        ]);
-      } else {
-        loft(tail, m.hair, [
-          [tip + 0.143, 0, 0, 0.627, -0.243],
-          [tip + 0.55, 0.062, 0.054, 0.749, -0.162],
-          [-1.27, 0.065, 0.072, 0.605, -0.132],
-          [-0.35, 0.052, 0.062, 0.32, -0.088],
-          [0.083, 0, 0, 0.088, 0]
-        ]);
-      }
-    } else if (id === "megumin") {
+    if (id === "megumin") {
       loft(tail, m.hair, [
         [-1.829, 0, 0, -0.273, 0.426],
         [-1.608, 0.124, 0.116, -0.127, 0.356],

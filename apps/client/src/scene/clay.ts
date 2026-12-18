@@ -7,14 +7,13 @@ import {
   type Material
 } from "three";
 import { ball, group, loft, mesh } from "./shapes.js";
-import type { Character } from "../preferences.js";
 
 export const sides = [-1, 1];
 export function clay(color: string, roughness = 0.73) {
   return new MeshStandardMaterial({ color, roughness });
 }
 
-export function materials(id: Character) {
+export function materials() {
   return {
     skin: clay("#ffdbc3"),
     blush: clay("#ff98a0"),
@@ -32,8 +31,8 @@ export function materials(id: Character) {
     dark: clay("#343040"),
     shoe: clay("#482f32", 0.47),
     metal: clay("#d5d9e3", 0.32),
-    gold: clay(id === "mihari" ? "#e5ba83" : "#f2c249", 0.38),
-    skirt: clay(id === "mihari" ? "#5f5d66" : "#9aa4b8"),
+    gold: clay("#f2c249", 0.38),
+    skirt: clay("#9aa4b8"),
     lining: clay("#6b5973")
   };
 }

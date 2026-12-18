@@ -28,7 +28,7 @@ describe("animated avatar styles", () => {
       expect(path).toBeDefined();
       return path;
     });
-    expect(new Set(paths).size).toBe(14);
+    expect(new Set(paths).size).toBe(avatarStyles.length);
   });
   it.each(avatarStyles)("renders %s with two expressive eyes for each activity", (variant) => {
     for (const mood of BotVisualMoodSchema.options) {
@@ -127,7 +127,7 @@ describe("3D Studio", () => {
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => values.set(key, value)
     };
-    expect(Object.values(models)).toEqual(["Ralsei", "Megumin", "Azusa", "Mio", "Mihari"]);
+    expect(Object.values(models)).toEqual(["Ralsei", "Megumin", "Azusa", "Mio", "Mihari", "Mahiro"]);
     for (const id of Object.keys(models)) {
       if (!isModel(id)) throw new Error("Missing model");
       saveModel(storage, id, id);

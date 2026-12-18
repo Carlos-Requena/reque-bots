@@ -10,7 +10,8 @@ const silhouettes: Record<Character, string> = {
   megumin: "M11 23Q32 8 53 23L55 43L50 40L49 51L14 51L9 39L6 42Z",
   azusa: "M17 20C-4 9 10 42 1 54Q8 52 11 34L14 48H50L53 34Q56 52 63 54C54 42 68 9 47 20Z",
   mio: "M10 28C9 -1 55 -1 54 28L59 56L53 52L53 59L13 59L10 53L5 56Z",
-  mihari: "M20 17C2 -3 8 34 1 46L7 43L9 50L15 34V46H49V34L55 50L57 43L63 46C56 34 62 -3 44 17Z"
+  mihari: "M20 17C2 -3 8 34 1 46L7 43L9 50L15 34V46H49V34L55 50L57 43L63 46C56 34 62 -3 44 17Z",
+  mahiro: "M14 18C-2 16 4 40 0 52L6 49L5 57L12 50L14 58L50 58L52 50L59 57L58 49L64 52C60 40 66 16 50 18Z"
 };
 
 const shapes = {
@@ -98,6 +99,7 @@ function Chibi({ variant, appearance: a }: { variant: Character; appearance: Ral
   const ribbon = a.scarfColor;
   const wizard = variant === "megumin";
   const lab = variant === "mihari";
+  const home = variant === "mahiro";
   const outfit = wizard
     ? a.robeColor
     : lab
@@ -159,6 +161,10 @@ function Chibi({ variant, appearance: a }: { variant: Character; appearance: Ral
           <path d="M41 30V39M37 33H45" stroke="#fff3cd" strokeWidth="2" />
         </>
       )}
+      {home && a.wearingHat && (
+        <path d="M31 11C25 1 36-4 40 3C41 6 37 8 35 5C34 2 30 4 33 10Z" fill={hair} />
+      )}
+      {home && <rect x="27" y="51" width="10" height="4" rx="1" fill={ribbon} />}
       {lab && (
         <>
           <path d="M6 17L15 12L12 24ZM58 17L49 12L52 24Z" fill={ribbon} />

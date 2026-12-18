@@ -1,20 +1,18 @@
 import { Float32BufferAttribute, SphereGeometry, Shape, type Group } from "three";
-import type { Character } from "../preferences.js";
+import type { ProceduralCharacter } from "../preferences.js";
 import { ball, group, line, mesh } from "./shapes.js";
 import { relief, sides, type Palette } from "./clay.js";
 
 const expressions = {
   megumin: { spacing: 0.379, level: -0.286, width: 0.897, height: 0.831, lip: -0.718, smile: 0.9 },
-  azusa: { spacing: 0.396, level: -0.283, width: 0.908, height: 0.875, lip: -0.722, smile: 0.929 },
-  mio: { spacing: 0.385, level: -0.288, width: 0.875, height: 0.852, lip: -0.73, smile: 0.863 },
-  mihari: { spacing: 0.394, level: -0.28, width: 0.895, height: 0.911, lip: -0.726, smile: 1.116 }
+  mio: { spacing: 0.385, level: -0.288, width: 0.875, height: 0.852, lip: -0.73, smile: 0.863 }
 };
 
 function surface(x: number, y: number) {
   return 0.034 + 0.916 * Math.sqrt(1 - (x / 1.05) ** 2 - ((y + 0.086) / 0.99) ** 2);
 }
 
-function complexion(head: Group, m: Palette, id: Character) {
+function complexion(head: Group, m: Palette) {
   const shape = new SphereGeometry(1, 96, 72);
   shape.scale(1.05, 0.99, 0.916);
   const position = shape.getAttribute("position");
@@ -30,7 +28,7 @@ function complexion(head: Group, m: Palette, id: Character) {
   skin.vertexColors = true;
   mesh(head, shape, skin, 0, -0.086, 0.034);
   for (const s of sides) {
-    const marks = id === "mihari" ? 3 : 2;
+    const marks = 2;
     for (let i = 0; i < marks; i++) {
       const x = s * (0.518 + 0.05 * i);
       const y = -0.59 + i * 0.006;
@@ -72,9 +70,9 @@ function patch(head: Group, m: Palette) {
   line(head, m.shoe, 0.023, [0.568, -0.129, 0.827], [0.765, -0.078, 0.691], [1, -0.005, 0.34]);
 }
 
-export function portrait(head: Group, m: Palette, id: Character) {
+export function portrait(head: Group, m: Palette, id: ProceduralCharacter) {
   const { spacing, level, width, height, lip, smile: size } = expressions[id];
-  complexion(head, m, id);
+  complexion(head, m);
   const eyes = sides.flatMap((s) => {
     ball(head, m.skin, s * 0.987, -0.317, 0.135, 0.145, 0.187, 0.136);
     if (id === "megumin" && s === 1) {
@@ -90,12 +88,7 @@ export function portrait(head: Group, m: Palette, id: Character) {
     ball(gaze, m.ink, 0, 0, 0, 0.178, 0.244, 0.034);
     ball(gaze, m.iris, 0, -0.037, 0.018, 0.15, 0.198, 0.026);
     ball(gaze, m.light, 0, -0.13, 0.034, 0.122, 0.089, 0.014);
-    if (id === "mihari") {
-      ball(gaze, m.iris, 0, 0.032, 0.039, 0.107, 0.166, 0.015);
-      ball(gaze, m.light, 0, 0.013, 0.056, 0.046, 0.09, 0.009);
-    } else {
-      ball(gaze, m.ink, 0, 0.033, 0.04, 0.123, id === "mio" ? 0.177 : 0.163, 0.021);
-    }
+    ball(gaze, m.ink, 0, 0.033, 0.04, 0.123, id === "mio" ? 0.177 : 0.163, 0.021);
     ball(gaze, m.shine, -0.071, 0.109, 0.061, 0.056, 0.06, 0.015);
     ball(gaze, m.shine, 0.094, -0.109, 0.054, 0.023);
     ball(gaze, m.shine, -0.012, -0.163, 0.051, 0.011);
@@ -135,7 +128,7 @@ export function portrait(head: Group, m: Palette, id: Character) {
     return [{ s, gaze, pupil, brow, happy, dizzy }];
   });
   const lips = group(head, 0, lip, surface(0, lip));
-  lips.rotation.set(0.678, 0, id === "megumin" ? 0.13 : id === "mihari" ? 0.072 : 0);
+  lips.rotation.set(0.678, 0, id === "megumin" ? 0.13 : 0);
   lips.scale.set(size, size, 0.56);
   const smile = line(
     lips,
@@ -153,7 +146,7 @@ export function portrait(head: Group, m: Palette, id: Character) {
   mouth.bezierCurveTo(0.134, 0.093, -0.134, 0.093, -0.14, 0.049);
   relief(open, m.mouth, mouth, 0.049, 0.012).position.z = -0.031;
   ball(open, m.tongue, 0, -0.061, 0.026, 0.096, 0.054, 0.015);
-  if (id === "azusa" || id === "mio") ball(open, m.white, 0, 0.056, 0.03, 0.076, 0.014, 0.007);
+  if (id === "mio") ball(open, m.white, 0, 0.056, 0.03, 0.076, 0.014, 0.007);
   head.traverse((part) => {
     part.castShadow = false;
     part.receiveShadow = false;

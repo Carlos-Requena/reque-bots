@@ -5,6 +5,7 @@ import {
   type RalseiAppearanceConfig
 } from "@requena-bots/shared";
 import { daemonOrigin, localDaemon, type Connection } from "./daemonClient.js";
+import { clampTuning, DEFAULT_FACE_TUNING, type FaceTuning } from "./scene/companion/faceStyles.js";
 
 export const themes = ["System", "Light", "Dark"] as const;
 export type Theme = (typeof themes)[number];
@@ -49,6 +50,7 @@ export const avatarStyles = [
   "azusa",
   "mio",
   "mihari",
+  "mahiro",
   "circle-pop",
   "squircle-hop",
   "teardrop-peek",
@@ -94,7 +96,8 @@ export const models = {
   megumin: "Megumin",
   azusa: "Azusa",
   mio: "Mio",
-  mihari: "Mihari"
+  mihari: "Mihari",
+  mahiro: "Mahiro"
 } as const;
 
 export type Model = keyof typeof models;
@@ -134,10 +137,22 @@ export async function validateGlb(file: File) {
 }
 
 export type Character = Exclude<Model, "ralsei-classic">;
-export const characters: readonly Character[] = ["megumin", "azusa", "mio", "mihari"];
+export type ProceduralCharacter = "megumin" | "mio";
+export const characters: readonly Character[] = ["megumin", "azusa", "mio", "mihari", "mahiro"];
 
 export function isCharacter(value: string): value is Character {
-  return value === "megumin" || value === "azusa" || value === "mio" || value === "mihari";
+  return characters.some((character) => character === value);
+}
+
+export const companionModels = ["azusa", "mihari", "mahiro"] as const;
+export type CompanionModel = (typeof companionModels)[number];
+
+export function isCompanionModel(value: string): value is CompanionModel {
+  return companionModels.some((model) => model === value);
+}
+
+export function isProcedural(value: Character): value is ProceduralCharacter {
+  return value === "megumin" || value === "mio";
 }
 
 export function styleForModel(model: Model): AvatarStyle {
@@ -189,6 +204,15 @@ export const presets: Record<Model, RalseiAppearanceConfig> = {
     robeColor: "#f6f7fb",
     heartColor: "#6b5450",
     accentGlowColor: "#c5a8e0"
+  },
+  mahiro: {
+    ...uniform,
+    hatColor: "#3f5a86",
+    scarfColor: "#e2707e",
+    glassesColor: "#e9a95a",
+    robeColor: "#f4f6fb",
+    heartColor: "#f2c4c2",
+    accentGlowColor: "#ff9fb4"
   }
 };
 
@@ -235,6 +259,13 @@ export const controls = {
     shadow: "Casual",
     accessory: "Tablet",
     colors: { ...uniformLabels, robeColor: "Coat", hatColor: "Tablet", scarfColor: "Bows" }
+  },
+  mahiro: {
+    variant: "Outfit",
+    light: "Home",
+    shadow: "Lazy day",
+    accessory: "Ahoge",
+    colors: { ...uniformLabels, robeColor: "T-shirt", hatColor: "Track pants", scarfColor: "Label" }
   }
 };
 
@@ -264,4 +295,21 @@ export function savePalette(
   appearance: RalseiAppearanceConfig
 ) {
   storage.setItem(paletteKey(id, model), JSON.stringify(appearance));
+}
+
+function faceKey(id: string, model: Model) {
+  return "requena.face." + model + "." + id;
+}
+
+export function readFace(storage: Pick<Storage, "getItem">, id: string, model: Model): FaceTuning {
+  try {
+    const raw: unknown = JSON.parse(storage.getItem(faceKey(id, model)) ?? "null");
+    return raw && typeof raw === "object" ? clampTuning(raw) : DEFAULT_FACE_TUNING;
+  } catch {
+    return DEFAULT_FACE_TUNING;
+  }
+}
+
+export function saveFace(storage: Pick<Storage, "setItem">, id: string, model: Model, tuning: FaceTuning) {
+  storage.setItem(faceKey(id, model), JSON.stringify(clampTuning(tuning)));
 }

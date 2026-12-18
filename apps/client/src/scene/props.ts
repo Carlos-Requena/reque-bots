@@ -170,34 +170,11 @@ export function explosionStaff(hand: Group, m: Palette) {
   return jewel;
 }
 
-export function tablet(parent: Group, m: Palette) {
-  const slate = group(parent, 0.081, 1.221, 0.567);
-  slate.rotation.set(-0.1, -0.097, 0.211);
-  panel(slate, m.prop, 0, 0, 0, 0.596, 0.746, 0.052, 0.052);
-  for (let i = 0; i < 3; i++)
-    ball(slate, i === 0 ? m.dark : m.white, -0.243 + 0.063 * i, 0.322, 0.105, i === 0 ? 0.025 : 0.014);
-  const mark = group(slate, 0, -0.036, 0.109);
-  line(
-    mark,
-    m.white,
-    0.018,
-    [-0.032, 0.089, 0],
-    [-0.033, 0.021, 0],
-    [-0.089, -0.087, 0],
-    [0.089, -0.087, 0],
-    [0.033, 0.021, 0],
-    [0.032, 0.089, 0]
-  );
-  line(mark, m.white, 0.016, [-0.057, 0.09, 0], [0.057, 0.09, 0]);
-  ball(mark, m.accent, 0, -0.047, 0, 0.05, 0.024, 0.009);
-  return slate;
-}
-
-export function instrument(parent: Group, m: Palette, bass: boolean) {
+export function instrument(parent: Group, m: Palette) {
   const pivot = group(parent, 0, 1.057, 0.686);
   const guitar = group(pivot);
-  guitar.scale.x = bass ? -1 : 1;
-  guitar.rotation.z = (bass ? -1 : 1) * 0.551;
+  guitar.scale.x = -1;
+  guitar.rotation.z = -0.551;
   const wood = clay("#43292b", 0.45);
   const shell = new Shape();
   shell.moveTo(-0.889, -0.036);
@@ -210,20 +187,18 @@ export function instrument(parent: Group, m: Palette, bass: boolean) {
   shell.bezierCurveTo(-0.35, -0.223, -0.32, -0.439, -0.612, -0.411);
   shell.bezierCurveTo(-0.789, -0.393, -0.882, -0.255, -0.889, -0.036);
   const body = relief(guitar, m.prop, shell, 0.102, 0.033);
-  if (bass) {
-    const geometry = body.geometry;
-    const p = geometry.getAttribute("position");
-    const shades = [];
-    const color = new Color();
-    const edge = new Color(0.19, 0.22, 0.33);
-    for (let i = 0; i < p.count; i++) {
-      const radius = Math.hypot((p.getX(i) + 0.421) * 1.87, p.getY(i) * 2.65);
-      color.setRGB(3.47, 5.51, 4.1).lerp(edge, Math.min(1, Math.max(0, (radius - 0.44) * 1.64)));
-      shades.push(color.r, color.g, color.b);
-    }
-    geometry.setAttribute("color", new Float32BufferAttribute(shades, 3));
-    m.prop.vertexColors = true;
+  const geometry = body.geometry;
+  const p = geometry.getAttribute("position");
+  const shades = [];
+  const color = new Color();
+  const edge = new Color(0.19, 0.22, 0.33);
+  for (let i = 0; i < p.count; i++) {
+    const radius = Math.hypot((p.getX(i) + 0.421) * 1.87, p.getY(i) * 2.65);
+    color.setRGB(3.47, 5.51, 4.1).lerp(edge, Math.min(1, Math.max(0, (radius - 0.44) * 1.64)));
+    shades.push(color.r, color.g, color.b);
   }
+  geometry.setAttribute("color", new Float32BufferAttribute(shades, 3));
+  m.prop.vertexColors = true;
   const guard = new Shape();
   guard.moveTo(-0.564, 0);
   guard.bezierCurveTo(-0.55, 0.241, -0.321, 0.243, -0.14, 0.274);
@@ -231,7 +206,7 @@ export function instrument(parent: Group, m: Palette, bass: boolean) {
   guard.bezierCurveTo(-0.195, 0.017, -0.082, -0.135, 0.002, -0.207);
   guard.bezierCurveTo(0.03, -0.263, -0.149, -0.186, -0.354, -0.222);
   guard.bezierCurveTo(-0.517, -0.233, -0.591, -0.168, -0.564, 0);
-  relief(guitar, bass ? wood : m.white, guard, 0.008, 0.006).position.z = 0.138;
+  relief(guitar, wood, guard, 0.008, 0.006).position.z = 0.138;
   panel(guitar, wood, 0.509, 0, 0.087, 1.306, 0.159, 0.059);
   panel(guitar, m.dark, 0.509, 0, 0.145, 1.306, 0.139, 0.014, 0.003);
   for (let i = 0; i < 18; i++) {
@@ -240,16 +215,16 @@ export function instrument(parent: Group, m: Palette, bass: boolean) {
     if ([3, 5, 7, 9, 12, 15].includes(i)) ball(guitar, m.white, x + 0.034, 0, 0.165, 0.011);
   }
   for (const x of [-0.431, -0.234])
-    panel(guitar, m.ink, x, 0, 0.153, 0.049, 0.218, 0.019).rotation.z = bass ? 0 : -0.119;
+    panel(guitar, m.ink, x, 0, 0.153, 0.049, 0.218, 0.019).rotation.z = 0;
   panel(guitar, m.metal, -0.638, 0, 0.136, 0.154, 0.227, 0.027);
   const plate = group(guitar, -0.466, -0.263, 0.137);
   plate.rotation.z = 0.312;
   panel(plate, m.metal, 0, 0, 0, 0.242, 0.077, 0.014, 0.013);
   for (const x of [-0.081, 0, 0.081]) ball(plate, m.ink, x, 0, 0.028, 0.029, 0.029, 0.021);
-  const count = bass ? 4 : 6;
+  const count = 4;
   for (let i = 0; i < count; i++) {
     const y = (i / (count - 1) - 0.5) * 0.117;
-    line(guitar, m.metal, bass ? 0.005 : 0.003, [-0.687, y, 0.184], [1.171, y, 0.184]);
+    line(guitar, m.metal, 0.005, [-0.687, y, 0.184], [1.171, y, 0.184]);
   }
   const stock = new Shape();
   stock.moveTo(1.132, 0.069);
@@ -258,12 +233,12 @@ export function instrument(parent: Group, m: Palette, bass: boolean) {
   stock.bezierCurveTo(1.39, -0.029, 1.407, -0.17, 1.289, -0.117);
   stock.lineTo(1.132, -0.068);
   stock.closePath();
-  relief(guitar, bass ? clay("#ffd593") : m.prop, stock, 0.081, 0.016).position.z = 0.064;
+  relief(guitar, clay("#ffd593"), stock, 0.081, 0.016).position.z = 0.064;
   for (let i = 0; i < count; i++) {
     const x = 1.208 + (i * 0.329) / (count - 1);
     const y = 0.083 + (x - 1.132) * 0.2;
     line(guitar, m.metal, 0.011, [x, y - 0.071, 0.163], [x, y + 0.043, 0.121]);
-    ball(guitar, m.metal, x, y + 0.047, 0.121, bass ? 0.041 : 0.028, 0.029, 0.021);
+    ball(guitar, m.metal, x, y + 0.047, 0.121, 0.041, 0.029, 0.021);
     ball(guitar, m.metal, x, y - 0.066, 0.16, 0.022);
   }
   const strap = group(pivot);

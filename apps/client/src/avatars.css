@@ -329,7 +329,7 @@
   75% { transform: translateX(2px) rotate(4deg); }
 }
 
-.mark:is(.megumin,.azusa,.mio,.mihari) {
+.mark:is(.megumin,.azusa,.mio,.mihari,.mahiro) {
   --look: read;
   --expression: bright;
   --smile: delight;
@@ -354,6 +354,12 @@
   0%, 100% { transform: translateY(1px); }
   33% { transform: rotate(-5deg) translateY(-1px); }
   78% { transform: rotate(5deg) scale(1.03); }
+}
+@keyframes mahiro {
+  0%, 100% { transform: rotate(2deg) translateY(1px); }
+  30%, 52% { transform: rotate(-5deg); }
+  68% { transform: scale(1.05,.93); }
+  80% { transform: translateY(-3px) rotate(4deg); }
 }
 @keyframes mihari {
   0%, 100% { transform: rotate(-4deg); }

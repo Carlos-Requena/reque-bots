@@ -81,7 +81,7 @@ export function normalizeModel(root: Group) {
   return { body, width: Math.max(size.x, size.z) * body.scale.x };
 }
 
-export async function loadModel(url: string, signal: AbortSignal) {
+export async function fetchGltf(url: string, signal: AbortSignal) {
   const response = await fetch(url, { signal, redirect: "error" });
   if (!response.ok) throw new Error("Model unavailable.");
   const manager = new LoadingManager();
@@ -90,8 +90,16 @@ export async function loadModel(url: string, signal: AbortSignal) {
     throw new Error("Only embedded GLB resources are supported.");
   });
   const gltf = await new GLTFLoader(manager).parseAsync(await response.arrayBuffer(), "");
-  try {
+  if (signal.aborted) {
+    disposeTree(...gltf.scenes);
     signal.throwIfAborted();
+  }
+  return gltf;
+}
+
+export async function loadModel(url: string, signal: AbortSignal) {
+  const gltf = await fetchGltf(url, signal);
+  try {
     return { ...normalizeModel(gltf.scene), dispose: () => disposeTree(...gltf.scenes) };
   } catch (error) {
     disposeTree(...gltf.scenes);

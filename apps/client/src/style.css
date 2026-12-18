@@ -896,6 +896,30 @@ label {
 .actions .primary {
   flex: 1;
 }
+.face-tuning {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.face-tuning legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+.face-tuning label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.face-tuning .row,
+.face-tuning small {
+  grid-column: 1 / -1;
+}
 .swatches label {
   display: flex;
   align-items: center;

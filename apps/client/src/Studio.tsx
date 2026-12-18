@@ -15,11 +15,14 @@ import {
   avatarStyles,
   controls,
   isCharacter,
+  isCompanionModel,
   isModel,
   modelForStyle,
   models,
   presets,
+  readFace,
   readModel,
+  saveFace,
   saveModel,
   savePalette,
   styleForModel,
@@ -28,6 +31,26 @@ import {
   type Model
 } from "./preferences.js";
 import { Stage } from "./Stage.js";
+import { DEFAULT_FACE_TUNING, FACE_TUNING_LIMITS, type FaceTuning } from "./scene/companion/faceStyles.js";
+import type { Speech, StageStatus } from "./scene/stage.js";
+
+const faceControls: [keyof FaceTuning, string][] = [
+  ["eyeScale", "Eye size"],
+  ["eyeSpacing", "Eye distance"],
+  ["eyeY", "Eye height"],
+  ["browScale", "Brow size"],
+  ["browY", "Brow height"],
+  ["mouthScale", "Mouth size"],
+  ["mouthY", "Mouth height"]
+];
+
+function storedFace(id: string, model: Model) {
+  try {
+    return readFace(localStorage, id, model);
+  } catch {
+    return DEFAULT_FACE_TUNING;
+  }
+}
 import { colors, moods } from "./preview.js";
 import { providers, type Workspace } from "./useWorkspace.js";
 
@@ -76,6 +99,10 @@ export function Studio({
   const [initialModel, setInitialModel] = useState(() => readModel(localStorage, original.id));
   const [model, setModel] = useState(initialModel);
   const [drafts, setDrafts] = useState<Partial<Record<Model, RalseiAppearanceConfig>>>({});
+  const [faceDrafts, setFaceDrafts] = useState<Partial<Record<Model, FaceTuning>>>({});
+  const [speech, setSpeech] = useState<Speech | null>(null);
+  const [stageStatus, setStageStatus] = useState<StageStatus>("loading");
+  const face = useMemo(() => faceDrafts[model] ?? storedFace(original.id, model), [faceDrafts, model, original.id]);
   const labels = controls[model];
   const appearance = useMemo(
     () =>
@@ -116,6 +143,7 @@ export function Studio({
     request.current++;
     setFileError("");
     setLocal(undefined);
+    setSpeech(null);
     if (reset) setDrafts({});
     setModel(value);
     if (!creating) persistModel(value);
@@ -145,6 +173,7 @@ export function Studio({
       request.current++;
       setFileError("");
       setLocal(undefined);
+      setSpeech(null);
       setModel(matched);
       if (!creating) persistModel(matched);
     }
@@ -153,6 +182,17 @@ export function Studio({
   const [threshold, setThreshold] = useState(String(original.compaction.autoCompactAtTokens));
   const [demo, preview] = useState<BotVisualMood>("idle");
 
+  function tuneFace(patch: Partial<FaceTuning>) {
+    setSaved(false);
+    setFaceDrafts({ ...faceDrafts, [model]: { ...face, ...patch } });
+  }
+  function persistFaces(id: string) {
+    try {
+      for (const [key, value] of Object.entries(faceDrafts)) if (isModel(key) && value) saveFace(localStorage, id, key, value);
+    } catch {
+      setFileError("Face changes last for this session. Device storage is unavailable.");
+    }
+  }
   function paint(patch: Partial<RalseiAppearanceConfig>) {
     setSaved(false);
     setDrafts({ ...drafts, [model]: { ...appearance, ...patch } });
@@ -179,6 +219,7 @@ export function Studio({
           }
           if (isCharacter(model)) w.setPalette(next.id, model, appearance);
           persistModel(model, appearance);
+          persistFaces(next.id);
           setInitialModel(model);
           setSaved(true);
           done?.();
@@ -192,6 +233,9 @@ export function Studio({
         appearance={appearance}
         mood={mood}
         paused={paused}
+        face={!local && isCompanionModel(model) ? face : undefined}
+        speech={speech}
+        onStatus={setStageStatus}
       />
       {creating ? (
         <input
@@ -338,6 +382,44 @@ export function Studio({
               <button type="button" className="pill" onClick={() => paint(restoreTarget)}>
                 Restore preset
               </button>
+              {isCompanionModel(model) && (
+                <fieldset className="face-tuning">
+                  <legend>Face</legend>
+                  {faceControls.map(([key, label]) => {
+                    const [min, max, step] = FACE_TUNING_LIMITS[key];
+                    return (
+                      <label key={key}>
+                        {label}
+                        <input
+                          type="range"
+                          min={min}
+                          max={max}
+                          step={step}
+                          value={face[key]}
+                          onChange={(e) => tuneFace({ [key]: Number(e.target.value) })}
+                        />
+                      </label>
+                    );
+                  })}
+                  <div className="row">
+                    <button type="button" className="pill" onClick={() => tuneFace(DEFAULT_FACE_TUNING)}>
+                      Reset face
+                    </button>
+                    <button
+                      type="button"
+                      className="pill"
+                      disabled={stageStatus !== "ready"}
+                      title={stageStatus === "ready" ? undefined : "Available once the 3D companion is shown"}
+                      onClick={() =>
+                        setSpeech({ id: (speech?.id ?? 0) + 1, text: `Hola, soy ${name.trim() || models[model]}. ¿En qué te ayudo hoy?` })
+                      }
+                    >
+                      Preview lip sync
+                    </button>
+                  </div>
+                  <small>The 3D model keeps its own textures. Colors style the 2D avatar and the aura.</small>
+                </fieldset>
+              )}
             </>
           )}
           <details>
@@ -400,6 +482,7 @@ export function Studio({
               onClick={() => {
                 edit(original);
                 setDrafts({});
+                setFaceDrafts({});
                 setVariant(initialStyle);
                 if (!creating) w.chooseAvatar(original, initialStyle);
                 selectModel(initialModel, true);

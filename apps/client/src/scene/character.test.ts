@@ -1,13 +1,13 @@
 import { Box3, Mesh, Vector3 } from "three";
 import { describe, expect, it } from "vitest";
 import { BotVisualMoodSchema, RalseiAppearanceSchema } from "@requena-bots/shared";
-import { presets, controls, readPalette, savePalette, type Character } from "../preferences.js";
+import { presets, controls, readPalette, savePalette, type ProceduralCharacter } from "../preferences.js";
 import { colors } from "../preview.js";
 import { createCharacter } from "./character.js";
 import { disposeTree } from "./glbModel.js";
 import { motion } from "./motion.js";
 
-const characters: Character[] = ["megumin", "azusa", "mio", "mihari"];
+const characters: ProceduralCharacter[] = ["megumin", "mio"];
 describe("procedural companions", () => {
   it("isolates each bot and character and rejects incomplete or malformed palettes", () => {
     const store = new Map<string, string>();
