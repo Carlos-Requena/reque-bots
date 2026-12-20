@@ -1303,3 +1303,195 @@ describe("UI actions in a chat", () => {
     expect(prompt).not.toContain('"kind":"sandbox_exec"');
   });
 });
+
+describe("resuming a turn that waits for approval", () => {
+  async function collect(
+    events: AsyncIterable<ChatStreamEvent>
+  ): Promise<readonly ChatStreamEvent[]> {
+    const out: ChatStreamEvent[] = [];
+    for await (const event of events) {
+      out.push(ChatStreamEventSchema.parse(event));
+    }
+    return out;
+  }
+
+  async function pause(
+    controlPlane: DurableControlPlane,
+    sessionId: string,
+    action: object = WRITE,
+    request: Partial<SendMessageRequest> = {}
+  ): Promise<PendingApprovalRecord> {
+    replies = [ask(action)];
+    const events = await send(controlPlane, sessionId, request);
+    expect(types(events).at(-1)).toBe("turn_completed");
+    return pending(events).approval;
+  }
+
+  it("keeps the paused turn across a restart and runs its exact action once", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const approval = await pause(controlPlane, id);
+    expect(controlPlane.listCheckpoints(approval.turnId)).toMatchObject([
+      { status: "waiting_approval", botId: "azusa" }
+    ]);
+    await controlPlane.close();
+
+    const reopened = open();
+    const [checkpoint] = reopened.listCheckpoints(approval.turnId);
+    expect(checkpoint?.status).toBe("waiting_approval");
+    expect(JSON.parse(checkpoint?.stateJson ?? "{}")).toMatchObject({
+      approvalId: approval.id,
+      action: WRITE,
+      round: 0,
+      user: "owner",
+      allowVaultEndpoints: true
+    });
+    await expect(collect(reopened.resumeApproval(id, approval.id))).rejects.toMatchObject({
+      code: "conflict"
+    });
+
+    replies = ["Created ENG-2."];
+    const resumed = await collect(reopened.resumeApproval(id, approval.id, { action: "allow_once" }));
+    expect(types(resumed)).toEqual(["tool_result", "text_delta", "turn_completed"]);
+    expect(resumed[0]).toMatchObject({
+      turnId: approval.turnId,
+      toolCallId: approval.toolCallId,
+      status: "completed",
+      toolClass: "write"
+    });
+    expect(resumed.at(-1)).toMatchObject({
+      turnId: approval.turnId,
+      message: { role: "assistant", content: "Created ENG-2." }
+    });
+    expect(toolCalls).toMatchObject([{ toolName: "create_issue", arguments: { a: 1, b: 2 } }]);
+    expect(turns.at(-1)?.prompt).toContain("ENG-1 Login bug");
+    expect(roles(reopened, id)).toEqual(["user", "assistant", "tool", "assistant"]);
+    expect(reopened.listCheckpoints(approval.turnId)).toMatchObject([{ status: "completed" }]);
+
+    await expect(collect(reopened.resumeApproval(id, approval.id))).rejects.toMatchObject({
+      code: "conflict"
+    });
+    expect(toolCalls).toHaveLength(1);
+  });
+
+  it("lets only one of two concurrent resumes run the action", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const approval = await pause(controlPlane, id);
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    const first = controlPlane.resumeApproval(id, approval.id);
+    const firstEvent = first.next();
+    await expect(collect(controlPlane.resumeApproval(id, approval.id))).rejects.toMatchObject({
+      code: "conflict"
+    });
+    expect((await firstEvent).value).toMatchObject({ type: "tool_result" });
+    await collect(first);
+    expect(toolCalls).toHaveLength(1);
+  });
+
+  it("resumes under always_allow and keeps acting for the rest of the turn", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const block = { id: "users", kind: "metric", label: "Users", value: "42" } as const;
+    const page = controlPlane.createPage({ botId: "azusa", title: "Ops", blocks: [block] });
+    const change = (value: string) => ({
+      kind: "page_update",
+      pageId: page.id,
+      blockId: "users",
+      comment: "Recounted.",
+      updatedBlock: { ...block, value }
+    });
+    const approval = await pause(controlPlane, id, change("43"));
+    replies = [ask(change("44")), "Both updates are in."];
+    const resumed = await collect(
+      controlPlane.resumeApproval(id, approval.id, { action: "always_allow" })
+    );
+    expect(types(resumed)).toEqual([
+      "tool_result",
+      "text_delta",
+      "tool_result",
+      "text_delta",
+      "turn_completed"
+    ]);
+    expect(controlPlane.getApproval(approval.id).status).toBe("always_allow");
+    expect(controlPlane.getPage(page.id)).toMatchObject({ version: 3, blocks: [{ value: "44" }] });
+    expect(controlPlane.listCheckpoints(approval.turnId)).toMatchObject([{ status: "completed" }]);
+  });
+
+  it("pauses again when the resumed turn asks for another approval", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const approval = await pause(controlPlane, id);
+    replies = [ask({ ...WRITE, arguments: { a: 9 } })];
+    const resumed = await collect(controlPlane.resumeApproval(id, approval.id, { action: "allow_once" }));
+    expect(types(resumed)).toEqual([
+      "tool_result",
+      "text_delta",
+      "approval_required",
+      "tool_approval_required",
+      "turn_completed"
+    ]);
+    const next = pending(resumed).approval;
+    expect(next.turnId).toBe(approval.turnId);
+    expect(JSON.parse(controlPlane.listCheckpoints(approval.turnId)[0]?.stateJson ?? "{}")).toMatchObject({
+      approvalId: next.id,
+      round: 1
+    });
+    replies = ["Second one created."];
+    expect(
+      types(await collect(controlPlane.resumeApproval(id, next.id, { action: "allow_once" })))
+    ).toEqual(["tool_result", "text_delta", "turn_completed"]);
+    expect(toolCalls).toHaveLength(2);
+  });
+
+  it("closes the paused turn on deny and never runs a denied action", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const approval = await pause(controlPlane, id);
+    await expect(
+      collect(controlPlane.resumeApproval(id, approval.id, { action: "deny" }))
+    ).rejects.toMatchObject({ code: "invalid" });
+    controlPlane.decideApproval(approval.id, "deny", "owner");
+    const [checkpoint] = controlPlane.listCheckpoints(approval.turnId);
+    expect(checkpoint?.status).toBe("completed");
+    expect(JSON.parse(checkpoint?.stateJson ?? "{}")).toEqual({ denied: true, approvalId: approval.id });
+    await expect(
+      collect(controlPlane.resumeApproval(id, approval.id, { action: "allow_once" }))
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(toolCalls).toEqual([]);
+  });
+
+  it("refuses ungoverned callers, foreign sessions, and the wrong user of a group chat", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const group = controlPlane.createSession({ botIds: ["azusa", "mihari"] });
+    const other = controlPlane.createSession({ botIds: ["azusa"] });
+    const approval = await pause(controlPlane, group.id, WRITE, { user: "ana" });
+    expect(approval.isGroupChat).toBe(true);
+    await expect(
+      collect(controlPlane.resumeApproval(group.id, approval.id, {}, { allowActions: false }))
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      collect(controlPlane.resumeApproval(other.id, approval.id, { action: "allow_once", user: "ana" }))
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      collect(controlPlane.resumeApproval(group.id, approval.id, { action: "always_allow", user: "ana" }))
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      collect(controlPlane.resumeApproval(group.id, approval.id, { action: "allow_once", user: "ben" }))
+    ).rejects.toMatchObject({ code: "forbidden" });
+    expect(controlPlane.getApproval(approval.id).status).toBe("pending");
+    controlPlane.decideApproval(approval.id, "allow_once", "ana");
+    await expect(
+      collect(controlPlane.resumeApproval(group.id, approval.id, { user: "ben" }))
+    ).rejects.toMatchObject({ code: "forbidden" });
+    replies = ["Done for Ana."];
+    const resumed = await collect(controlPlane.resumeApproval(group.id, approval.id, { user: "ana" }));
+    expect(types(resumed)).toEqual(["tool_result", "text_delta", "turn_completed"]);
+    expect(toolCalls).toHaveLength(1);
+  });
+});

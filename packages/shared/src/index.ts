@@ -4,6 +4,7 @@ export * from "./ralsei.js";
 export * from "./bot.js";
 export * from "./governance.js";
 export * from "./contracts.js";
+export * from "./attachments.js";
 export * from "./api.js";
 export * from "./sandbox.js";
 export * from "./mcp.js";

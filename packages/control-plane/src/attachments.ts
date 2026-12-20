@@ -1,0 +1,242 @@
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_EXCERPT_CHARS,
+  type AttachmentInput,
+  type AttachmentMimeType,
+  type MessageAttachment
+} from "@requena-bots/shared";
+import { newId } from "./context.js";
+import { ControlPlaneError } from "./errors.js";
+import { redactSecrets } from "./observability.js";
+
+export const WORKSPACE_ATTACHMENTS_DIR = ".attachments";
+
+const EXTENSIONS: Readonly<Record<AttachmentMimeType, string>> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/webp": ".webp",
+  "application/pdf": ".pdf",
+  "text/plain": ".txt",
+  "text/markdown": ".md"
+};
+
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
+const PDF_SIGNATURE = [0x25, 0x50, 0x44, 0x46, 0x2d];
+const RIFF_SIGNATURE = [0x52, 0x49, 0x46, 0x46];
+const WEBP_SIGNATURE = [0x57, 0x45, 0x42, 0x50];
+
+/** A decoded upload whose bytes match its declared MIME type. */
+export interface VerifiedAttachment {
+  readonly record: MessageAttachment;
+  readonly bytes: Uint8Array;
+}
+
+/** `storagePath` is relative to the private attachments directory beside the database. */
+export interface StoredAttachment {
+  readonly record: MessageAttachment;
+  readonly sessionId: string;
+  readonly messageId: string;
+  readonly storagePath: string;
+}
+
+function startsWith(bytes: Uint8Array, signature: readonly number[], offset = 0): boolean {
+  return signature.every((value, index) => bytes[offset + index] === value);
+}
+
+function invalid(name: string, reason: string): ControlPlaneError {
+  return new ControlPlaneError("invalid", `Attachment '${name}' ${reason}`);
+}
+
+/**
+ * Decodes canonical base64 only. Line breaks are dropped first, because share sheets wrap long
+ * encodings; any other character, bad padding, or a non-canonical tail is refused.
+ */
+export function decodeBase64Strict(name: string, data: string): Buffer {
+  const compact = data.replace(/\r?\n/g, "");
+  if (compact.length % 4 !== 0 || !BASE64_RE.test(compact)) {
+    throw invalid(name, "is not valid base64.");
+  }
+  const bytes = Buffer.from(compact, "base64");
+  if (bytes.toString("base64") !== compact) {
+    throw invalid(name, "is not canonical base64.");
+  }
+  if (bytes.length < 1 || bytes.length > MAX_ATTACHMENT_BYTES) {
+    throw invalid(name, `must hold 1 to ${MAX_ATTACHMENT_BYTES} bytes.`);
+  }
+  return bytes;
+}
+
+function decodeText(name: string, bytes: Uint8Array): string {
+  if (bytes.includes(0)) {
+    throw invalid(name, "is not plain UTF-8 text.");
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw invalid(name, "is not plain UTF-8 text.");
+  }
+}
+
+function hasSignature(mimeType: AttachmentMimeType, bytes: Uint8Array): boolean {
+  switch (mimeType) {
+    case "image/png":
+      return startsWith(bytes, PNG_SIGNATURE);
+    case "image/jpeg":
+      return startsWith(bytes, JPEG_SIGNATURE);
+    case "image/webp":
+      return startsWith(bytes, RIFF_SIGNATURE) && startsWith(bytes, WEBP_SIGNATURE, 8);
+    case "application/pdf":
+      return startsWith(bytes, PDF_SIGNATURE);
+    case "text/plain":
+    case "text/markdown":
+      return true;
+  }
+}
+
+/** Decodes an upload and checks its magic bytes, or for text, strict UTF-8 without NUL bytes. */
+export function verifyAttachment(input: AttachmentInput): VerifiedAttachment {
+  const bytes = decodeBase64Strict(input.name, input.dataBase64);
+  if (!hasSignature(input.mimeType, bytes)) {
+    throw invalid(input.name, `does not contain ${input.mimeType} data.`);
+  }
+  const isText = input.mimeType === "text/plain" || input.mimeType === "text/markdown";
+  const text = isText ? decodeText(input.name, bytes) : undefined;
+  const excerpt =
+    text === undefined
+      ? undefined
+      : redactSecrets(text.slice(0, MAX_ATTACHMENT_EXCERPT_CHARS * 4)).slice(
+          0,
+          MAX_ATTACHMENT_EXCERPT_CHARS
+        );
+  return {
+    bytes,
+    record: {
+      id: newId("attachment"),
+      name: input.name,
+      mimeType: input.mimeType,
+      sizeBytes: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      ...(excerpt === undefined || excerpt.trim().length === 0 ? {} : { textExcerpt: excerpt })
+    }
+  };
+}
+
+/** The path of an attachment inside the working directory of a local CLI provider. */
+export function workspaceAttachmentPath(record: Pick<MessageAttachment, "id" | "mimeType">): string {
+  return `${WORKSPACE_ATTACHMENTS_DIR}/${record.id}${EXTENSIONS[record.mimeType]}`;
+}
+
+function isInside(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel.length > 0 && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function makePrivateDirectory(path: string): void {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (lstatSync(path).isSymbolicLink()) {
+    throw new ControlPlaneError("forbidden", "An attachment directory cannot be a symbolic link.");
+  }
+  chmodSync(path, 0o700);
+}
+
+function writePrivateFile(path: string, bytes: Uint8Array): void {
+  rmSync(path, { force: true });
+  writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
+  chmodSync(path, 0o600);
+}
+
+/**
+ * Private files under `<database dir>/attachments/<session>/<attachment id><ext>`: directories are
+ * 0700 and files 0600. A file name never comes from the upload, and every read resolves symbolic
+ * links and must stay inside the root. A `:memory:` database has no attachment storage.
+ */
+export class AttachmentStorage {
+  private readonly root: string | undefined;
+
+  constructor(databasePath: string) {
+    this.root =
+      databasePath === ":memory:" ? undefined : join(dirname(resolve(databasePath)), "attachments");
+  }
+
+  private requireRoot(): string {
+    if (this.root === undefined) {
+      throw new ControlPlaneError("invalid", "Attachments need a database file.");
+    }
+    makePrivateDirectory(this.root);
+    return realpathSync(this.root);
+  }
+
+  private resolveStored(storagePath: string): string {
+    const root = this.requireRoot();
+    const candidate = resolve(root, storagePath);
+    if (!existsSync(candidate)) {
+      throw new ControlPlaneError("not_found", "The attachment file is missing.");
+    }
+    const path = realpathSync(candidate);
+    if (isAbsolute(storagePath) || !isInside(root, path)) {
+      throw new ControlPlaneError("forbidden", "An attachment path left its storage directory.");
+    }
+    return path;
+  }
+
+  write(sessionId: string, attachment: VerifiedAttachment): string {
+    const root = this.requireRoot();
+    const segment = SAFE_SEGMENT_RE.test(sessionId)
+      ? sessionId
+      : createHash("sha256").update(sessionId).digest("hex").slice(0, 32);
+    const directory = join(root, segment);
+    makePrivateDirectory(directory);
+    if (!isInside(root, realpathSync(directory))) {
+      throw new ControlPlaneError("forbidden", "An attachment path left its storage directory.");
+    }
+    const { id, mimeType } = attachment.record;
+    const path = join(directory, `${id}${EXTENSIONS[mimeType]}`);
+    writeFileSync(path, attachment.bytes, { mode: 0o600, flag: "wx" });
+    chmodSync(path, 0o600);
+    return relative(root, path);
+  }
+
+  read(stored: Pick<StoredAttachment, "record" | "storagePath">): Uint8Array {
+    const path = this.resolveStored(stored.storagePath);
+    const stats = lstatSync(path);
+    if (!stats.isFile() || stats.size !== stored.record.sizeBytes || stats.size > MAX_ATTACHMENT_BYTES) {
+      throw new ControlPlaneError("not_found", `Attachment ${stored.record.id} is missing.`);
+    }
+    return readFileSync(path);
+  }
+
+  remove(storagePath: string): void {
+    if (this.root !== undefined && existsSync(resolve(this.root, storagePath))) {
+      rmSync(this.resolveStored(storagePath), { force: true });
+    }
+  }
+
+  copyToWorkspace(workingDirectory: string, stored: StoredAttachment): string {
+    const bytes = this.read(stored);
+    const relativePath = workspaceAttachmentPath(stored.record);
+    const workspace = realpathSync(workingDirectory);
+    const directory = join(workspace, WORKSPACE_ATTACHMENTS_DIR);
+    makePrivateDirectory(directory);
+    const target = join(workspace, relativePath);
+    if (!isInside(workspace, realpathSync(directory))) {
+      throw new ControlPlaneError("forbidden", "The workspace attachment directory left its workspace.");
+    }
+    writePrivateFile(target, bytes);
+    return relativePath;
+  }
+}

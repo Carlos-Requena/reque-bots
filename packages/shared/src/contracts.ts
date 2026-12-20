@@ -1,3 +1,4 @@
+import type { AttachmentMimeType } from "./attachments.js";
 import type { Effort, SubscriptionSnapshot } from "./subscription.js";
 import { z } from "zod";
 import type { BotProfile, SubscriptionProvider } from "./bot.js";
@@ -10,6 +11,20 @@ export interface TurnAbortSignal {
   removeEventListener(type: "abort", listener: () => void): void;
 }
 
+/**
+ * A verified attachment of the turn. HTTP endpoints receive `dataBase64`. Local CLIs receive
+ * `filePath`, a path relative to their working directory that holds a private copy of the file.
+ */
+export interface ProviderAttachment {
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: AttachmentMimeType;
+  readonly sizeBytes: number;
+  readonly filePath?: string;
+  readonly dataBase64?: string;
+  readonly textExcerpt?: string;
+}
+
 export interface ProviderTurnRequest {
   readonly bot: BotProfile;
   readonly conversationId: ConversationId;
@@ -18,6 +33,7 @@ export interface ProviderTurnRequest {
   readonly effort?: Effort | undefined;
   readonly workingDirectory?: string;
   readonly signal?: TurnAbortSignal;
+  readonly attachments?: readonly ProviderAttachment[];
 }
 
 export type ProviderStreamChunk =

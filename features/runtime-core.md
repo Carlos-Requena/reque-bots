@@ -4,6 +4,8 @@ The modules that every feature shares. A module belongs here only if no single f
 
 ## Entry Points
 - **Contracts**: `packages/shared/src/index.ts`, `packages/shared/src/api.ts`, `packages/shared/src/contracts.ts`, `packages/shared/src/ids.ts`, `packages/shared/src/time.ts`
+- **Attachments**: `packages/shared/src/attachments.ts` (upload, stored-attachment, and inbox contracts, free of Node built-ins), `packages/control-plane/src/attachments.ts` (base64 and magic-byte checks, private storage beside the database)
+- **Inbox and attachment routes**: `apps/daemon/src/inbox-routes.ts` (`POST /api/inbox`, `GET /api/inbox/shortcut-template`, `GET /api/attachments/:id`)
 - **Markdown fences**: `packages/shared/src/fences.ts` (`splitFencedBlocks`, free of Node built-ins so the client can use it), re-exported by `packages/control-plane/src/fences.ts`
 - **Control plane facade**: `packages/control-plane/src/index.ts`, `packages/control-plane/src/durable.ts`, `packages/control-plane/src/context.ts`, `packages/control-plane/src/errors.ts`
 - **Durable state**: `packages/control-plane/src/sqlite-store.ts`, `packages/control-plane/src/workflow.ts`, `packages/control-plane/src/runtime-lease.ts`
@@ -18,13 +20,17 @@ The modules that every feature shares. A module belongs here only if no single f
 - State lives in one SQLite file in WAL mode. Migrations run in order and set `user_version`.
 - Each control plane holds an OS file lock next to the database. The kernel drops it when the process dies, so another runtime can take over its unfinished steps.
 - A completed workflow step never runs again.
-- The default fleet is three character agents, Azusa (`claude`), Mihari (`codex`), and Mio (`claude`), each in its own `deny_all` zone (`zone-azusa`, `zone-mihari`, `zone-mio`). An empty database gets them on first start. A database whose only bots are the five unchanged generic bots of earlier releases, whose zones are all unchanged legacy zones, that holds no sessions, checkpoints, approvals, rules, memory, knowledge, skills, routines, pages, hooks, MCP servers, vault secrets, provider endpoints, paired devices, Google connection, or action recordings, and whose audit log holds nothing but the first-start seed entry, is migrated in one transaction: those bots and zones are replaced by the three agents and their three zones. Any other database keeps its bots and zones.
+- The default fleet is three character agents, Azusa (`claude`), Mihari (`codex`), and Mio (`claude`), each in its own `deny_all` zone (`zone-azusa`, `zone-mihari`, `zone-mio`). An empty database gets them on first start. A database whose only bots are the five unchanged generic bots of earlier releases, whose zones are all unchanged legacy zones, that holds no sessions, checkpoints, approvals, rules, memory, knowledge, skills, routines, pages, hooks, MCP servers, vault secrets, provider endpoints, paired devices, Google connection, action recordings, or attachments, and whose audit log holds nothing but the first-start seed entry, is migrated in one transaction: those bots and zones are replaced by the three agents and their three zones. Any other database keeps its bots and zones.
 - A `tool` message stores the `actionKind` of its action. Other messages have none.
+- Schema v10 adds the `attachments` table and `messages.attachments_json`. A message without files has no `attachments` field, so older records keep their exact shape.
+- Attachment files live in `<database dir>/attachments/<session>/<attachment id><ext>`: directories `0700`, files `0600`. The file name never comes from the upload, and reads resolve symbolic links and must stay inside that directory. A file is accepted only if its bytes match its MIME type (PNG, JPEG, WebP, and PDF signatures; strict UTF-8 without NUL for text) and it holds 1 B to 10 MiB, at most 4 per message.
+- `GET /api/attachments/:id` needs governed access and answers with `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Content-Disposition: attachment`, and `Cache-Control: private, no-store`.
+- JSON bodies are limited to 5 MiB, except `POST /api/sessions/:id/messages` and `POST /api/inbox`, which take 24 MiB for attachments.
 - Routine code drafts use Mihari, or the legacy `code` bot when Mihari does not exist.
 - The daemon checks the paired device again after receiving the request body and before returning a result. [Pairing](device-pairing.md) and [Google account management](sandboxes-mcp-vault-and-hooks.md) require the owner credential, except for the two public pairing exchanges.
 - `scripts/check-boundaries.mjs` is the only definition of which workspace may import which.
 
 ## Verification
 
-- Suites: `packages/control-plane/src/control-plane.test.ts`, `packages/control-plane/src/durable.test.ts`, `packages/shared/src/api.test.ts`, `apps/daemon/src/daemon.test.ts`, `apps/client/src/workspace.test.tsx`.
+- Suites: `packages/control-plane/src/attachments.test.ts`, `packages/control-plane/src/control-plane.test.ts`, `packages/control-plane/src/durable.test.ts`, `packages/shared/src/api.test.ts`, `apps/daemon/src/daemon.test.ts`, `apps/client/src/workspace.test.tsx`.
 - Rust shell: `pnpm check:tauri`.

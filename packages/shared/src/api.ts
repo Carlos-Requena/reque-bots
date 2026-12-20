@@ -9,6 +9,11 @@ import {
   SubscriptionProviderSchema,
   type BotProfile
 } from "./bot.js";
+import {
+  AttachmentInputSchema,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MessageAttachmentSchema
+} from "./attachments.js";
 import { ApprovalUserActionSchema, McpToolClassSchema } from "./governance.js";
 import {
   asConversationId,
@@ -94,7 +99,8 @@ export const MessageRecordSchema = z
     content: z.string().min(1),
     estimatedTokens: z.number().int().nonnegative(),
     createdAtIso: IsoTimestampSchema,
-    actionKind: ToolActionKindSchema.optional()
+    actionKind: ToolActionKindSchema.optional(),
+    attachments: z.array(MessageAttachmentSchema).min(1).max(MAX_ATTACHMENTS_PER_MESSAGE).optional()
   })
   .strict();
 export type MessageRecord = z.infer<typeof MessageRecordSchema>;
@@ -501,21 +507,42 @@ export type CreateSessionRequest = z.infer<typeof CreateSessionRequestSchema>;
  * `acceptToolEvents: true` tells that the client handles `tool_result` and `tool_approval_required`.
  * Only then may the bots of this message act, and only then does its stream hold those events.
  * `voice` asks for a spoken `[EMOTION]` / `[JP]` / `[ES]` reply in that character's voice.
+ * `content` may be blank only when the message carries `attachments`.
  */
 export const SendMessageRequestSchema = z
   .object({
-    content: z
-      .string()
-      .max(MAX_MESSAGE_CHARS)
-      .refine((value) => value.trim().length > 0, { message: "Message content cannot be blank." }),
+    content: z.string().max(MAX_MESSAGE_CHARS),
     botId: IdSchema.optional(),
     user: UserSchema.optional(),
     effort: EffortSchema.optional(),
     acceptToolEvents: z.boolean().optional(),
-    voice: VoiceReplyRequestSchema.optional()
+    voice: VoiceReplyRequestSchema.optional(),
+    attachments: z.array(AttachmentInputSchema).max(MAX_ATTACHMENTS_PER_MESSAGE).optional()
+  })
+  .strict()
+  .superRefine((request, context) => {
+    if (request.content.trim().length === 0 && (request.attachments?.length ?? 0) === 0) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["content"],
+        message: "Message content cannot be blank."
+      });
+    }
+  });
+export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>;
+
+/**
+ * Runs the action of a chat turn that stopped for an approval, then lets the bot finish the turn.
+ * `action` decides a pending approval first; without it the approval must already allow the action.
+ */
+export const ResumeApprovalRequestSchema = z
+  .object({
+    action: ApprovalUserActionSchema.optional(),
+    user: UserSchema.default(DEFAULT_OWNER_USER),
+    effort: EffortSchema.optional()
   })
   .strict();
-export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>;
+export type ResumeApprovalRequest = z.input<typeof ResumeApprovalRequestSchema>;
 
 export const PutAccountMemoryRequestSchema = z.object({ value: MemoryContentSchema }).strict();
 export type PutAccountMemoryRequest = z.infer<typeof PutAccountMemoryRequestSchema>;

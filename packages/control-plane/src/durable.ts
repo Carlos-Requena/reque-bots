@@ -28,18 +28,22 @@ import {
   describePerActionApproval,
   describeRefusedAllowPattern,
   evaluateApprovalRules,
+  InboxCaptureRequestSchema,
   isApprovalActionAllowed,
   isUiToolAction,
   MAX_HANDOFF_DEPTH,
   MAX_TOOL_ROUNDS,
   McpApprovalParametersSchema,
   PutAccountMemoryRequestSchema,
+  ResumeApprovalRequestSchema,
   ReviewKnowledgeRequestSchema,
   SendMessageRequestSchema,
+  SuspendedChatTurnStateSchema,
   type AccountMemoryFact,
   type ActionRecordingEvent,
   type ApprovalRule,
   type ApprovalUserAction,
+  type BotAction,
   type AuditLogRecord,
   type BotMemoryEntry,
   type BotFallbackTarget,
@@ -63,6 +67,8 @@ import {
   type CreateSkillRequest,
   type CreateVaultSecretRequest,
   type DiscoverMcpToolsRequest,
+  type InboxCaptureRequest,
+  type InboxCaptureResponse,
   type InferenceHookRecord,
   type InferenceHookWithSecret,
   type InstallIntegrationRequest,
@@ -71,6 +77,7 @@ import {
   type McpDiscoveryResult,
   type McpInvocationOutcome,
   type McpServerRecord,
+  type MessageAttachment,
   type MessageRecord,
   type PageActionResult,
   type PageRecord,
@@ -87,10 +94,12 @@ import {
   type ProactivityTickRequest,
   type ProactivityTickResult,
   type ProviderEndpointRecord,
+  type ProviderAttachment,
   type ProviderEndpointTestResult,
   type ProviderStreamChunk,
   type ProviderTurnRequest,
   type PutAccountMemoryRequest,
+  type ResumeApprovalRequest,
   type ReviewKnowledgeRequest,
   type RotateVaultSecretRequest,
   type RoutineCodeDraft,
@@ -107,12 +116,19 @@ import {
   type SkillRecord,
   type StoredRoutineRecord,
   type SubscriptionProvider,
+  type SuspendedChatTurnState,
   type TeamKnowledgeProposal,
   type ToolActionDescriptor,
   type TriggerPageActionRequest,
   type VaultSecretMetadata,
   type WebhookAccepted
 } from "@requena-bots/shared";
+import {
+  AttachmentStorage,
+  verifyAttachment,
+  type StoredAttachment,
+  type VerifiedAttachment
+} from "./attachments.js";
 import { canonicalJson } from "./canonical.js";
 import {
   ChatActionBridge,
@@ -171,7 +187,7 @@ import {
 } from "./observability.js";
 import { PageLibrary } from "./pages.js";
 import { ProactivityRunner } from "./proactivity.js";
-import { buildTurnPrompt, type TurnPrompt } from "./prompt.js";
+import { buildTurnPrompt, formatAttachments, type TurnPrompt } from "./prompt.js";
 import { ProviderEndpointManager } from "./provider-endpoints.js";
 import { describeSkill, RoutineEngine, type RoutineTurnOutcome } from "./routines.js";
 import { selectRuleEviction } from "./rules.js";
@@ -267,7 +283,17 @@ interface ActiveTurn {
 
 type TurnTrigger = Pick<MessageRecord, "content" | "authorBotId"> & {
   readonly role: "user" | "handoff";
+  readonly uploads?: readonly Upload[];
 };
+
+type Upload = Pick<StoredAttachment, "record" | "storagePath">;
+
+type TurnStep = (turn: ActiveTurn) => Promise<string | undefined>;
+
+interface TurnUsage {
+  providerInputTokens: number;
+  providerOutputTokens: number;
+}
 
 type ResponseReview =
   | { readonly ok: true; readonly text: string }
@@ -333,6 +359,44 @@ function replayedEvaluation(approval: PendingApprovalRecord): PolicyEvaluationRe
   }
 }
 
+function describeUploads(attachments: readonly VerifiedAttachment[]): string {
+  return `Shared ${attachments.length === 1 ? "an attachment" : `${attachments.length} attachments`}: ${attachments
+    .map(({ record }) => record.name)
+    .join(", ")}`;
+}
+
+function isBinaryAttachment({ mimeType }: MessageAttachment): boolean {
+  return mimeType.startsWith("image/") || mimeType === "application/pdf";
+}
+
+function toProviderAttachment(record: MessageAttachment): ProviderAttachment {
+  return {
+    id: record.id,
+    name: record.name,
+    mimeType: record.mimeType,
+    sizeBytes: record.sizeBytes,
+    ...(record.textExcerpt === undefined ? {} : { textExcerpt: record.textExcerpt })
+  };
+}
+
+function parseSuspendedState(checkpoint: CheckpointRecord | undefined): SuspendedChatTurnState | undefined {
+  if (checkpoint?.status !== "waiting_approval") {
+    return undefined;
+  }
+  try {
+    return SuspendedChatTurnStateSchema.safeParse(JSON.parse(checkpoint.stateJson)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+function estimateMessageTokens(message: Pick<MessageRecord, "content" | "attachments">): number {
+  return (
+    estimateTokens(message.content) +
+    (message.attachments === undefined ? 0 : estimateTokens(formatAttachments(message.attachments)))
+  );
+}
+
 function sumTokens(messages: readonly MessageRecord[]): number {
   return messages.reduce((total, message) => total + message.estimatedTokens, 0);
 }
@@ -382,6 +446,18 @@ function summaryTokens(summary: string | null): number {
  *   result becomes a `tool` message and the bot answers again, at most `MAX_TOOL_ROUNDS` times per
  *   turn. An action that needs the owner ends the turn. Only the last reply is in `turn_completed`.
  *   Routine turns and their summaries cannot ask for actions.
+ * - An action that needs the owner leaves its turn checkpoint `waiting_approval`, with the action and
+ *   round, across restarts. `resumeApproval` claims that checkpoint once, runs the exact action
+ *   through `ChatActionBridge` under the allowed approval, and lets the bot answer, act again,
+ *   finish the turn, and hand off in a new stream. It throws before its first event unless the
+ *   approval allows the action, the turn still waits for it, and no other call resumed it. Its
+ *   optional decision goes through `decideApproval`. Denying the approval closes the checkpoint.
+ * - A chat message may carry up to `MAX_ATTACHMENTS_PER_MESSAGE` files whose bytes match their MIME
+ *   type. They are stored privately beside the database and listed in the prompt. HTTP endpoints
+ *   receive images and PDFs inline, and local CLIs a private copy under `.attachments/` of their
+ *   working directory. `getAttachment` returns the stored bytes.
+ * - `captureInbox` stores a quick capture in the newest 1:1 chat of its bot, or in its session, and
+ *   opens a chat if there is none. With `runTurn`, the bot answers in the background, without actions.
  * - `isGovernedApproval` tells whether an approval lets a tool, a sandbox command, or a page update run.
  * - `google` holds the direct Google connection. Its tools run through the MCP gateway like any other.
  * - `compileRoutineCode` lets the `code` bot draft a script for a routine, and changes nothing. Its
@@ -409,6 +485,7 @@ export class DurableControlPlane {
   private readonly proactivity: ProactivityRunner;
   private readonly pages: PageLibrary;
   private readonly actions: ChatActionBridge;
+  private readonly attachments: AttachmentStorage;
   private readonly shutdown = new AbortController();
   private readonly busySessions = new Set<string>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
@@ -416,6 +493,7 @@ export class DurableControlPlane {
 
   constructor(options: DurableControlPlaneOptions) {
     this.store = new SqliteStore(options.databasePath);
+    this.attachments = new AttachmentStorage(options.databasePath);
     this.lease = this.store.transaction(() => new RuntimeLease(options.databasePath));
     this.providers = options.providers;
     this.now = options.now ?? (() => new Date());
@@ -779,6 +857,116 @@ export class DurableControlPlane {
 
   listSessions(): readonly SessionRecord[] {
     return this.store.listSessions();
+  }
+
+  getAttachment(id: string): { readonly record: MessageAttachment; readonly bytes: Uint8Array } {
+    const stored = this.store.getAttachment(id);
+    if (stored === undefined) {
+      throw new ControlPlaneError("not_found", `Unknown attachment: ${id}`);
+    }
+    return { record: stored.record, bytes: this.attachments.read(stored) };
+  }
+
+  async captureInbox(
+    input: InboxCaptureRequest,
+    { allowVaultEndpoints = true }: SendMessageOptions = {}
+  ): Promise<InboxCaptureResponse> {
+    const request = parseInput(InboxCaptureRequestSchema, input);
+    const bot = this.getBot(request.botId);
+    const verified = (request.attachments ?? []).map((attachment) => verifyAttachment(attachment));
+    const content = [request.text?.trim() ?? "", request.url ?? ""]
+      .filter((part) => part.length > 0)
+      .join("\n\n");
+    const session = this.store.transaction(() => {
+      const target = this.inboxSession(bot.id, request.sessionId);
+      this.audit(
+        "session_lifecycle",
+        { conversationId: target.id, turnId: newId("op") },
+        `Captured an inbox item from ${request.source} for bot '${bot.id}' with ${verified.length} attachment(s).`
+      );
+      return target;
+    });
+    if (request.runTurn) {
+      return this.startInboxTurn(session.id, bot.id, content, request, allowVaultEndpoints);
+    }
+    const uploads = this.saveUploads(session.id, verified);
+    const attachments = uploads.map(({ record }) => record);
+    const messageContent = content.length > 0 ? content : describeUploads(verified);
+    const message: MessageRecord = {
+      id: newId("message"),
+      sessionId: session.id,
+      turnId: newId("turn"),
+      role: "user",
+      content: messageContent,
+      estimatedTokens: 0,
+      createdAtIso: this.nowIso(),
+      ...(attachments.length === 0 ? {} : { attachments })
+    };
+    this.appendWithUploads({ ...message, estimatedTokens: estimateMessageTokens(message) }, uploads);
+    return {
+      sessionId: session.id,
+      messageId: message.id,
+      botId: bot.id,
+      attachments,
+      turnStarted: false
+    };
+  }
+
+  private async startInboxTurn(
+    sessionId: string,
+    botId: string,
+    content: string,
+    request: { readonly attachments?: SendMessageRequest["attachments"] },
+    allowVaultEndpoints: boolean
+  ): Promise<InboxCaptureResponse> {
+    const events = this.sendMessage(
+      sessionId,
+      {
+        content,
+        botId,
+        ...(request.attachments === undefined ? {} : { attachments: request.attachments })
+      },
+      { allowActions: false, allowVaultEndpoints }
+    );
+    const first = await events.next();
+    if (first.done === true || first.value.type !== "turn_started") {
+      await events.return();
+      throw new ControlPlaneError("conflict", "The reply to this inbox item could not start.");
+    }
+    const drain = async (): Promise<void> => {
+      while ((await events.next()).done !== true) {
+        continue;
+      }
+    };
+    void this.track(drain());
+    const { userMessage } = first.value;
+    return {
+      sessionId,
+      messageId: userMessage.id,
+      botId,
+      attachments: userMessage.attachments ?? [],
+      turnStarted: true
+    };
+  }
+
+  private inboxSession(botId: string, sessionId: string | undefined): SessionRecord {
+    if (sessionId !== undefined) {
+      const session = this.requireSession(sessionId);
+      if ((session.sessionKind ?? "chat") !== "chat" || !session.botIds.includes(botId)) {
+        throw new ControlPlaneError("invalid", `Session ${sessionId} is not a chat with '${botId}'.`);
+      }
+      return session;
+    }
+    const latest = this.store
+      .listSessions()
+      .find(
+        (session) =>
+          (session.sessionKind ?? "chat") === "chat" &&
+          !session.isGroupChat &&
+          session.botIds.length === 1 &&
+          session.botIds[0] === botId
+      );
+    return latest ?? this.openSession({ botIds: [botId] }, "chat");
   }
 
   getSession(id: string): SessionDetail {
@@ -1393,8 +1581,125 @@ export class DurableControlPlane {
         `User '${actingUser}' chose ${action} for '${approval.actionKey}'.`
       );
       this.recordGuardrail(correlation, approval.botId, approval.actionKey, action);
+      if (action === "deny") {
+        this.closeSuspendedTurn(approval, resolvedAtIso);
+      }
       return { ...approval, status: action, resolvedAtIso };
     });
+  }
+
+  private closeSuspendedTurn(approval: PendingApprovalRecord, atIso: string): void {
+    const checkpoint = this.store.getCheckpoint(approval.turnId, CHAT_TURN_STEP_INDEX);
+    if (checkpoint === undefined || parseSuspendedState(checkpoint)?.approvalId !== approval.id) {
+      return;
+    }
+    this.store.saveCheckpoint({
+      ...checkpoint,
+      status: "completed",
+      stateJson: JSON.stringify({ denied: true, approvalId: approval.id }),
+      updatedAtIso: atIso,
+      claimOwner: undefined
+    });
+  }
+
+  async *resumeApproval(
+    sessionId: string,
+    approvalId: string,
+    input: ResumeApprovalRequest = {},
+    { allowActions = true, allowVaultEndpoints = true }: SendMessageOptions = {}
+  ): AsyncGenerator<ChatStreamEvent, void, undefined> {
+    const request = parseInput(ResumeApprovalRequestSchema, input);
+    if (!allowActions) {
+      throw new ControlPlaneError("forbidden", "Resuming an action needs governed access.");
+    }
+    this.expireStaleApprovals();
+    const { turn, state } = this.store.transaction(() =>
+      this.claimSuspendedTurn(sessionId, approvalId, request, allowVaultEndpoints)
+    );
+    this.busySessions.add(sessionId);
+    const bots = turn.session.isGroupChat ? turn.session.botIds.map((id) => this.getBot(id)) : [];
+    const work = this.track(
+      this.runTurns(turn, new HandoffChain(bots, []), (active) =>
+        this.resumeTurn(active, state)
+      ).finally(() => {
+        this.busySessions.delete(sessionId);
+        turn.events.end();
+      })
+    );
+    try {
+      yield* turn.events;
+    } finally {
+      turn.controller.abort();
+      await work;
+    }
+  }
+
+  private claimSuspendedTurn(
+    sessionId: string,
+    approvalId: string,
+    request: ReturnType<typeof ResumeApprovalRequestSchema.parse>,
+    allowVaultEndpoints: boolean
+  ): { readonly turn: ActiveTurn; readonly state: SuspendedChatTurnState } {
+    const session = this.requireSession(sessionId);
+    const approval = this.getApproval(approvalId);
+    const checkpoint = this.store.getCheckpoint(approval.turnId, CHAT_TURN_STEP_INDEX);
+    const state = parseSuspendedState(checkpoint);
+    if (
+      approval.sessionId !== sessionId ||
+      checkpoint === undefined ||
+      state?.approvalId !== approvalId
+    ) {
+      throw new ControlPlaneError("conflict", "No paused turn is waiting for this approval.");
+    }
+    if (request.action === "deny") {
+      throw new ControlPlaneError("invalid", "Use the decision endpoint to deny an approval.");
+    }
+    const decided =
+      request.action !== undefined && approval.status === "pending"
+        ? this.decideApproval(approvalId, request.action, request.user)
+        : approval;
+    if (decided.status !== "allow_once" && decided.status !== "always_allow") {
+      throw new ControlPlaneError(
+        "conflict",
+        `This approval is ${decided.status}, so its action cannot run.`
+      );
+    }
+    if (decided.expiresAtIso !== undefined && decided.expiresAtIso <= this.nowIso()) {
+      throw new ControlPlaneError("conflict", "This approval has expired.");
+    }
+    if (decided.isGroupChat && decided.originatingUser !== request.user) {
+      throw new ControlPlaneError(
+        "forbidden",
+        "Only the user who started this turn can resume it in a group chat."
+      );
+    }
+    if (!session.botIds.includes(checkpoint.botId)) {
+      throw new ControlPlaneError("conflict", `Bot '${checkpoint.botId}' left this session.`);
+    }
+    if (this.busySessions.has(sessionId)) {
+      throw new ControlPlaneError("conflict", `Session ${sessionId} is busy with another operation.`);
+    }
+    this.store.saveCheckpoint({
+      ...checkpoint,
+      status: "running",
+      updatedAtIso: this.nowIso(),
+      claimOwner: this.lease.id
+    });
+    const effort = request.effort ?? state.effort;
+    return {
+      state,
+      turn: {
+        id: approval.turnId,
+        session,
+        bot: this.getBot(checkpoint.botId),
+        user: state.user,
+        effort: session.isGroupChat ? undefined : effort,
+        allowActions: true,
+        allowVaultEndpoints: allowVaultEndpoints && state.allowVaultEndpoints,
+        events: new AsyncEventQueue(),
+        controller: new AbortController()
+      }
+    };
   }
 
   private rememberAllowedAction({ actionKey, parameters }: PendingApprovalRecord): void {
@@ -1865,8 +2170,11 @@ export class DurableControlPlane {
     const request = parseInput(SendMessageRequestSchema, input);
     const session = this.requireSession(sessionId);
     const defaultBot = this.respondingBot(session, request.botId);
+    const verified = (request.attachments ?? []).map((attachment) => verifyAttachment(attachment));
+    const content =
+      request.content.trim().length > 0 ? request.content : describeUploads(verified);
     const bots = session.isGroupChat ? session.botIds.map((id) => this.getBot(id)) : [];
-    const mentions = findMentions(request.content, bots);
+    const mentions = findMentions(content, bots);
     const turn: ActiveTurn = {
       id: newId("turn"),
       session,
@@ -1879,10 +2187,19 @@ export class DurableControlPlane {
       events: new AsyncEventQueue(),
       controller: new AbortController()
     };
-    this.lockSession(sessionId);
+    const uploads = this.saveUploads(sessionId, verified);
+    try {
+      this.lockSession(sessionId);
+    } catch (error) {
+      this.discardUploads(uploads);
+      throw error;
+    }
 
+    const trigger: TurnTrigger = { role: "user", content, uploads };
     const work = this.track(
-      this.runTurns(turn, request.content, new HandoffChain(bots, mentions)).finally(() => {
+      this.runTurns(turn, new HandoffChain(bots, mentions), (active) =>
+        this.runTurn(active, trigger)
+      ).finally(() => {
         this.busySessions.delete(sessionId);
         turn.events.end();
       })
@@ -1895,12 +2212,55 @@ export class DurableControlPlane {
     }
   }
 
-  private async runTurns(first: ActiveTurn, content: string, chain: HandoffChain): Promise<void> {
+  private saveUploads(sessionId: string, verified: readonly VerifiedAttachment[]): readonly Upload[] {
+    const uploads: Upload[] = [];
+    try {
+      for (const attachment of verified) {
+        uploads.push({
+          record: attachment.record,
+          storagePath: this.attachments.write(sessionId, attachment)
+        });
+      }
+      return uploads;
+    } catch (error) {
+      this.discardUploads(uploads);
+      throw error;
+    }
+  }
+
+  private discardUploads(uploads: readonly Upload[]): void {
+    for (const upload of uploads) {
+      this.attachments.remove(upload.storagePath);
+    }
+  }
+
+  private appendWithUploads(
+    message: MessageRecord,
+    uploads: readonly Upload[],
+    alsoPersist: () => void = () => undefined
+  ): SessionRecord {
+    try {
+      return this.appendMessage(message, () => {
+        for (const upload of uploads) {
+          this.store.insertAttachment(
+            { ...upload, sessionId: message.sessionId, messageId: message.id },
+            message.createdAtIso
+          );
+        }
+        alsoPersist();
+      });
+    } catch (error) {
+      this.discardUploads(uploads);
+      throw error;
+    }
+  }
+
+  private async runTurns(first: ActiveTurn, chain: HandoffChain, start: TurnStep): Promise<void> {
     let turn = first;
-    let trigger: TurnTrigger = { role: "user", content };
+    let step = start;
     for (let depth = 1; ; depth += 1) {
       chain.recordTurn(turn.bot.id);
-      const reply = await this.runActiveTurn(turn, trigger);
+      const reply = await this.runActiveTurn(turn, step);
       const next =
         reply === undefined || turn.controller.signal.aborted || this.shutdown.signal.aborted
           ? undefined
@@ -1908,22 +2268,20 @@ export class DurableControlPlane {
       if (next === undefined) {
         return;
       }
-      trigger = {
+      const trigger: TurnTrigger = {
         role: "handoff",
         content: `@${next.bot.name}, ${turn.bot.name} handed this conversation to you.`,
         authorBotId: turn.bot.id
       };
+      step = (active) => this.runTurn(active, trigger);
       turn = next;
     }
   }
 
-  private async runActiveTurn(
-    turn: ActiveTurn,
-    trigger: TurnTrigger
-  ): Promise<string | undefined> {
+  private async runActiveTurn(turn: ActiveTurn, step: TurnStep): Promise<string | undefined> {
     this.activeTurns.set(turn.id, turn);
     try {
-      return await this.runTurn(turn, trigger);
+      return await step(turn);
     } finally {
       this.activeTurns.delete(turn.id);
     }
@@ -1970,10 +2328,14 @@ export class DurableControlPlane {
   }
 
   private async runTurn(turn: ActiveTurn, trigger: TurnTrigger): Promise<string | undefined> {
+    const { uploads = [], ...base } = trigger;
     try {
       const responseHooks = this.hooks.snapshot("post_response");
-      const userMessage = this.createMessage(turn, trigger);
-      const { activeTokens } = this.appendMessage(userMessage, () => {
+      const userMessage = this.createMessage(turn, {
+        ...base,
+        ...(uploads.length === 0 ? {} : { attachments: uploads.map(({ record }) => record) })
+      });
+      const { activeTokens } = this.appendWithUploads(userMessage, uploads, () => {
         this.saveTurnCheckpoint(turn, "running", { user: turn.user });
         this.auditTurn(
           turn,
@@ -1997,14 +2359,45 @@ export class DurableControlPlane {
     }
   }
 
+  private async resumeTurn(
+    turn: ActiveTurn,
+    state: SuspendedChatTurnState
+  ): Promise<string | undefined> {
+    try {
+      const responseHooks = this.hooks.snapshot("post_response");
+      const reply = this.store.getMessage(state.replyMessageId);
+      if (reply === undefined) {
+        throw new ControlPlaneError("conflict", "The reply that asked for this action is gone.");
+      }
+      this.auditTurn(
+        turn,
+        `User '${turn.user}' resumed bot '${turn.bot.id}' after approval '${state.approvalId}'.`
+      );
+      const usage: TurnUsage = { providerInputTokens: 0, providerOutputTokens: 0 };
+      const result = await this.runAction(turn, state.action, {
+        reply,
+        round: state.round,
+        usage,
+        auditTarget: turn.bot.provider
+      });
+      return result === undefined
+        ? undefined
+        : await this.answer(turn, result.id, responseHooks, state.round + 1);
+    } catch (error) {
+      this.failTurn(turn, "internal_error", describeError(error));
+      return undefined;
+    }
+  }
+
   private async answer(
     turn: ActiveTurn,
     userMessageId: string,
-    responseHooks: InferenceHookSnapshot
+    responseHooks: InferenceHookSnapshot,
+    startRound = 0
   ): Promise<string | undefined> {
-    const usage = { providerInputTokens: 0, providerOutputTokens: 0 };
+    const usage: TurnUsage = { providerInputTokens: 0, providerOutputTokens: 0 };
     let currentMessageId = userMessageId;
-    for (let round = 0; ; round += 1) {
+    for (let round = startRound; ; round += 1) {
       const canAct = turn.allowActions && round < MAX_TOOL_ROUNDS;
       const answer = await this.requestReply(turn, currentMessageId, responseHooks, canAct);
       if (answer === undefined) {
@@ -2033,21 +2426,50 @@ export class DurableControlPlane {
       this.appendMessage(stored, () =>
         this.auditTurn(turn, `Bot '${turn.bot.id}' asked for an action (${parsed.action.kind}).`)
       );
-      if (turn.controller.signal.aborted) {
-        this.failTurn(turn, "aborted", "The turn was cancelled before its action ran.");
-        return undefined;
-      }
-      const outcome = await this.actions.run(
-        { bot: turn.bot, sessionId: turn.session.id, turnId: turn.id, user: turn.user },
-        parsed.action
-      );
-      const result = this.reportAction(turn, outcome);
+      const result = await this.runAction(turn, parsed.action, {
+        reply: stored,
+        round,
+        usage,
+        auditTarget: answer.auditTarget
+      });
       if (result === undefined) {
-        await this.completeTurn(turn, stored, usage, false, answer.auditTarget);
         return undefined;
       }
       currentMessageId = result.id;
     }
+  }
+
+  private async runAction(
+    turn: ActiveTurn,
+    action: BotAction,
+    asked: {
+      readonly reply: MessageRecord;
+      readonly round: number;
+      readonly usage: TurnUsage;
+      readonly auditTarget: string;
+    }
+  ): Promise<MessageRecord | undefined> {
+    if (turn.controller.signal.aborted) {
+      this.failTurn(turn, "aborted", "The turn was cancelled before its action ran.");
+      return undefined;
+    }
+    const outcome = await this.actions.run(
+      { bot: turn.bot, sessionId: turn.session.id, turnId: turn.id, user: turn.user },
+      action
+    );
+    const result = this.reportAction(turn, outcome);
+    if (outcome.status === "approval_required") {
+      await this.completeTurn(turn, asked.reply, asked.usage, false, asked.auditTarget, {
+        approvalId: outcome.approval.id,
+        action,
+        round: asked.round,
+        user: turn.user,
+        ...(turn.effort === undefined ? {} : { effort: turn.effort }),
+        replyMessageId: asked.reply.id,
+        allowVaultEndpoints: turn.allowVaultEndpoints
+      });
+    }
+    return result;
   }
 
   private async requestReply(
@@ -2098,14 +2520,25 @@ export class DurableControlPlane {
     reply: MessageRecord,
     usage: { readonly providerInputTokens: number; readonly providerOutputTokens: number },
     isUnsaved: boolean,
-    auditTarget: string
+    auditTarget: string,
+    suspended?: SuspendedChatTurnState
   ): Promise<void> {
     this.store.transaction(() => {
       if (isUnsaved) {
         this.store.appendMessage(reply);
       }
-      this.saveTurnCheckpoint(turn, "completed", { messageId: reply.id });
+      if (suspended === undefined) {
+        this.saveTurnCheckpoint(turn, "completed", { messageId: reply.id });
+      } else {
+        this.saveTurnCheckpoint(turn, "waiting_approval", suspended);
+      }
       this.auditTurn(turn, `Bot '${turn.bot.id}' replied through ${auditTarget}.`);
+      if (suspended !== undefined) {
+        this.auditTurn(
+          turn,
+          `Turn by bot '${turn.bot.id}' waits for approval '${suspended.approvalId}'.`
+        );
+      }
     });
     const session = await this.compactIfNeeded(turn);
     turn.events.push({
@@ -2230,14 +2663,14 @@ export class DurableControlPlane {
 
   private createMessage(
     turn: ActiveTurn,
-    message: Pick<MessageRecord, "role" | "content" | "authorBotId" | "actionKind">
+    message: Pick<MessageRecord, "role" | "content" | "authorBotId" | "actionKind" | "attachments">
   ): MessageRecord {
     return {
       ...message,
       id: newId("message"),
       sessionId: turn.session.id,
       turnId: turn.id,
-      estimatedTokens: estimateTokens(message.content),
+      estimatedTokens: estimateMessageTokens(message),
       createdAtIso: this.nowIso()
     };
   }
@@ -2385,14 +2818,16 @@ export class DurableControlPlane {
             : { type: "status", turnId: turn.id, message: redactSecrets(chunk.message) }
         );
       },
-      turn.allowVaultEndpoints
+      turn.allowVaultEndpoints,
+      this.store.listTurnAttachments(turn.id)
     );
   }
 
   private async consumeProvider(
-    request: Omit<ProviderTurnRequest, "workingDirectory">,
+    request: Omit<ProviderTurnRequest, "workingDirectory" | "attachments">,
     onProgress: (chunk: ProviderProgress) => void = () => undefined,
-    allowVaultEndpoints = true
+    allowVaultEndpoints = true,
+    uploads: readonly StoredAttachment[] = []
   ): Promise<ProviderOutcome> {
     const plan = buildProviderExecutionPlan(request.bot);
     const correlation: CorrelationInput = {
@@ -2425,7 +2860,8 @@ export class DurableControlPlane {
         index === 0 ? request : { ...request, effort: undefined },
         correlation,
         onProgress,
-        allowVaultEndpoints
+        allowVaultEndpoints,
+        uploads
       );
       lastOutcome = attempt.outcome;
       if (attempt.outcome.ok) {
@@ -2461,10 +2897,11 @@ export class DurableControlPlane {
 
   private async consumeSingleTarget(
     target: ResolvedProviderTarget,
-    request: Omit<ProviderTurnRequest, "workingDirectory">,
+    request: Omit<ProviderTurnRequest, "workingDirectory" | "attachments">,
     correlation: CorrelationInput,
     onProgress: (chunk: ProviderProgress) => void,
-    allowVaultEndpoints: boolean
+    allowVaultEndpoints: boolean,
+    uploads: readonly StoredAttachment[]
   ): Promise<{ readonly outcome: ProviderOutcome; readonly emittedText: boolean }> {
     const { modelHint: _ignoredModel, ...botBase } = request.bot;
     let providerName: string =
@@ -2482,10 +2919,18 @@ export class DurableControlPlane {
           ...(target.modelHint === undefined ? {} : { modelHint: target.modelHint })
         };
         const workingDirectory = this.resolveWorkingDirectory?.(targetBot);
+        const attachments =
+          workingDirectory === undefined
+            ? []
+            : uploads.map((upload) => ({
+                ...toProviderAttachment(upload.record),
+                filePath: this.attachments.copyToWorkspace(workingDirectory, upload)
+              }));
         chunks = this.providers.get(target.provider).runTurn({
           ...request,
           bot: targetBot,
-          ...(workingDirectory === undefined ? {} : { workingDirectory })
+          ...(workingDirectory === undefined ? {} : { workingDirectory }),
+          ...(attachments.length === 0 ? {} : { attachments })
         });
       } else {
         const { endpoint, adapter } = this.providerEndpoints.createAdapter(
@@ -2500,7 +2945,17 @@ export class DurableControlPlane {
           ...botBase,
           ...(target.modelHint === undefined ? {} : { modelHint: target.modelHint })
         };
-        chunks = adapter.runTurn({ ...request, bot: targetBot });
+        const attachments = uploads.map((upload) => ({
+          ...toProviderAttachment(upload.record),
+          ...(isBinaryAttachment(upload.record)
+            ? { dataBase64: Buffer.from(this.attachments.read(upload)).toString("base64") }
+            : {})
+        }));
+        chunks = adapter.runTurn({
+          ...request,
+          bot: targetBot,
+          ...(attachments.length === 0 ? {} : { attachments })
+        });
       }
       for await (const chunk of chunks) {
         switch (chunk.type) {
@@ -2605,7 +3060,7 @@ export class DurableControlPlane {
   private saveTurnCheckpoint(
     turn: ActiveTurn,
     status: CheckpointRecord["status"],
-    state: Readonly<Record<string, string>>
+    state: object
   ): void {
     this.store.saveCheckpoint({
       turnId: turn.id,

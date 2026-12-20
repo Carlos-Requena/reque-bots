@@ -18,6 +18,29 @@ import {
   type HttpProviderHealthResult
 } from "./http-provider.js";
 
+type OpenAiContent =
+  | string
+  | readonly (
+      | { readonly type: "text"; readonly text: string }
+      | { readonly type: "image_url"; readonly image_url: { readonly url: string } }
+    )[];
+
+function buildUserContent(request: ProviderTurnRequest): OpenAiContent {
+  const images = (request.attachments ?? []).filter(
+    (attachment) => attachment.mimeType.startsWith("image/") && attachment.dataBase64 !== undefined
+  );
+  if (images.length === 0) {
+    return request.prompt;
+  }
+  return [
+    { type: "text", text: request.prompt },
+    ...images.map((image) => ({
+      type: "image_url" as const,
+      image_url: { url: `data:${image.mimeType};base64,${image.dataBase64 ?? ""}` }
+    }))
+  ];
+}
+
 interface ParsedUsage {
   readonly inputTokens?: number;
   readonly outputTokens?: number;
@@ -160,7 +183,7 @@ export class OpenAiCompatibleAdapter implements HttpProviderAdapter {
         },
         body: JSON.stringify({
           model,
-          messages: [{ role: "user", content: request.prompt }],
+          messages: [{ role: "user", content: buildUserContent(request) }],
           stream: true,
           stream_options: { include_usage: true }
         }),

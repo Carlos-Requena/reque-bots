@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { ProviderRegistry } from "@requena-bots/providers";
 import {
   ChatStreamEventSchema,
   DEFAULT_SPECIALIST_FLEET,
+  InboxCaptureResponseSchema,
   SessionDetailSchema,
   SessionRecordSchema,
   type ChatStreamEvent,
@@ -812,5 +813,176 @@ describe("request handling", () => {
     expect(response.status).toBe(500);
     expect(await response.text()).not.toContain("secret");
     expect(logged).toHaveLength(1);
+  });
+});
+
+describe("approve and resume over HTTP", () => {
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  const block = { id: "users", kind: "metric", label: "Users", value: "42" } as const;
+
+  function replyWith(texts: string[]): TurnScript {
+    return async function* () {
+      yield { type: "text_delta", text: texts.shift() ?? "Done." };
+      yield { type: "completed", estimatedInputTokens: 1, estimatedOutputTokens: 1 };
+    };
+  }
+
+  async function pause(url: string, botIds: readonly string[], user?: string) {
+    const daemon = daemons.at(-1);
+    if (daemon === undefined) {
+      throw new Error("The daemon did not start.");
+    }
+    const sessionId = await createSession(url, botIds, auth);
+    const page = daemon.controlPlane.createPage({ botId: "azusa", title: "Ops", blocks: [block] });
+    const action = {
+      kind: "page_update",
+      pageId: page.id,
+      blockId: "users",
+      comment: "Recounted.",
+      updatedBlock: { ...block, value: "43" }
+    };
+    script = replyWith([`On it.\n\n\`\`\`requena-action\n${JSON.stringify(action)}\n\`\`\``]);
+    const response = await send(
+      `${url}/api/sessions/${sessionId}/messages`,
+      "POST",
+      { content: "Update it", botId: "azusa", acceptToolEvents: true, ...(user === undefined ? {} : { user }) },
+      auth
+    );
+    const events = parseSse(await response.text());
+    const paused = events.find((event) => event.type === "tool_approval_required");
+    if (paused?.type !== "tool_approval_required") {
+      throw new Error(`No approval in ${events.map(({ type }) => type).join(", ")}`);
+    }
+    expect(events.at(-1)?.type).toBe("turn_completed");
+    return { sessionId, pageId: page.id, approval: paused.approval };
+  }
+
+  const resume = (
+    url: string,
+    sessionId: string,
+    approvalId: string,
+    body?: unknown,
+    headers: Record<string, string> = auth
+  ) =>
+    send(`${url}/api/sessions/${sessionId}/approvals/${approvalId}/resume`, "POST", body, headers);
+
+  it("resumes a paused turn after a restart, streams the rest, and refuses a second resume", async () => {
+    const first = await start({ bearerToken: TOKEN });
+    const { sessionId, pageId, approval } = await pause(first, ["azusa"]);
+    await daemons.pop()?.close();
+
+    const url = await start({ bearerToken: TOKEN });
+    expect((await resume(url, sessionId, approval.id, { action: "allow_once" }, {})).status).toBe(401);
+    const tokenless = await start();
+    expect((await resume(tokenless, sessionId, approval.id, { action: "allow_once" }, {})).status).toBe(
+      401
+    );
+    expect((await resume(url, sessionId, approval.id)).status).toBe(409);
+
+    script = replyWith(["The count is 43 now."]);
+    const response = await resume(url, sessionId, approval.id, { action: "allow_once" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    const events = parseSse(await response.text());
+    expect(events.map(({ type }) => type)).toEqual(["tool_result", "text_delta", "turn_completed"]);
+    expect(events.at(-1)).toMatchObject({
+      turnId: approval.turnId,
+      message: { content: "The count is 43 now." }
+    });
+    expect(daemons[0]?.controlPlane.getPage(pageId)).toMatchObject({ version: 2, blocks: [{ value: "43" }] });
+    expect((await resume(url, sessionId, approval.id)).status).toBe(409);
+    expect(daemons[0]?.controlPlane.getPage(pageId).version).toBe(2);
+  });
+
+  it("refuses always_allow in a group chat and a resume after deny", async () => {
+    const url = await start({ bearerToken: TOKEN });
+    const group = await pause(url, ["azusa", "mihari"], "ana");
+    const refused = await resume(url, group.sessionId, group.approval.id, {
+      action: "always_allow",
+      user: "ana"
+    });
+    expect(refused.status).toBe(403);
+    expect(await readJson(refused)).toMatchObject({ error: { code: "forbidden" } });
+
+    const solo = await pause(url, ["azusa"]);
+    expect((await resume(url, solo.sessionId, solo.approval.id, { action: "deny" })).status).toBe(400);
+    const decided = await send(`${url}/api/approvals/${solo.approval.id}/decide`, "POST", { action: "deny" }, auth);
+    expect(decided.status).toBe(200);
+    expect((await resume(url, solo.sessionId, solo.approval.id, { action: "allow_once" })).status).toBe(409);
+  });
+});
+
+describe("inbox capture and attachments over HTTP", () => {
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+  it("captures text, a URL, and files into the newest chat of Azusa", async () => {
+    const url = await start({ bearerToken: TOKEN });
+    const capture = {
+      text: "Ideas for the trip",
+      url: "https://example.com/trip",
+      attachments: [
+        { name: "map.png", mimeType: "image/png", dataBase64: png.toString("base64") },
+        {
+          name: "plan.pdf",
+          mimeType: "application/pdf",
+          dataBase64: Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(6 * 1024 * 1024, 0x20)]).toString("base64")
+        }
+      ]
+    };
+    expect((await send(`${url}/api/inbox`, "POST", capture)).status).toBe(401);
+    const sessionId = await createSession(url, ["azusa"], auth);
+    const created = await send(`${url}/api/inbox`, "POST", capture, auth);
+    expect(created.status).toBe(201);
+    const body = InboxCaptureResponseSchema.parse(await readJson(created));
+    expect(body).toMatchObject({ sessionId, botId: "azusa", turnStarted: false });
+    expect(turns).toEqual([]);
+    const detail = SessionDetailSchema.parse(
+      await readJson(await send(`${url}/api/sessions/${sessionId}`, "GET", undefined, auth))
+    );
+    expect(detail.messages).toMatchObject([
+      { role: "user", content: "Ideas for the trip\n\nhttps://example.com/trip", attachments: body.attachments }
+    ]);
+    const stored = join(directory, "attachments", sessionId, `${body.attachments[0]?.id}.png`);
+    expect(statSync(stored).mode & 0o777).toBe(0o600);
+    expect(statSync(join(directory, "attachments", sessionId)).mode & 0o777).toBe(0o700);
+
+    const attachmentUrl = `${url}/api/attachments/${body.attachments[0]?.id}`;
+    expect((await fetch(attachmentUrl)).status).toBe(401);
+    const download = await fetch(attachmentUrl, { headers: auth });
+    expect(download.status).toBe(200);
+    expect(Buffer.from(await download.arrayBuffer())).toEqual(png);
+    expect(Object.fromEntries(download.headers)).toMatchObject({
+      "content-type": "image/png",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "content-disposition": 'attachment; filename="map.png"',
+      "cache-control": "private, no-store"
+    });
+    expect((await fetch(`${url}/api/attachments/attachment_nope`, { headers: auth })).status).toBe(404);
+
+    const ftp = await send(`${url}/api/inbox`, "POST", { url: "ftp://example.com/x" }, auth);
+    expect(ftp.status).toBe(400);
+    const tooBig = await send(
+      `${url}/api/memory/knowledge`,
+      "POST",
+      { botId: "azusa", proposedBy: "owner", content: "x".repeat(6 * 1024 * 1024) },
+      auth
+    );
+    expect(tooBig.status).toBe(413);
+  });
+
+  it("serves the iOS Shortcut template only with a token", async () => {
+    const url = await start({ bearerToken: TOKEN });
+    expect((await fetch(`${url}/api/inbox/shortcut-template`)).status).toBe(401);
+    const template = await fetch(`${url}/api/inbox/shortcut-template`, { headers: auth });
+    expect(template.status).toBe(200);
+    expect(await readJson(template)).toMatchObject({
+      endpoint: "/api/inbox",
+      method: "POST",
+      headers: { Authorization: "Bearer <token>", "Content-Type": "application/json" },
+      body: { botId: "azusa", source: "ios_shortcut" },
+      steps: expect.arrayContaining([expect.stringContaining("Share Sheet")])
+    });
   });
 });

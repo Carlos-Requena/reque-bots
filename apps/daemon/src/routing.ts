@@ -25,6 +25,12 @@ export interface RequestContext {
 export type RouteResult =
   | { readonly kind: "json"; readonly status: number; readonly body: unknown }
   | { readonly kind: "csv"; readonly filename: string; readonly text: string }
+  | {
+      readonly kind: "file";
+      readonly mimeType: string;
+      readonly filename: string;
+      readonly bytes: Uint8Array;
+    }
   | { readonly kind: "sse"; readonly events: AsyncGenerator<ChatStreamEvent, void, undefined> };
 
 export interface Route {

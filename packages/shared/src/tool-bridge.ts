@@ -3,6 +3,7 @@ import { IdSchema } from "./api.js";
 import { McpServerIdSchema, McpToolNameSchema } from "./mcp.js";
 import { isInertPageText } from "./pages.js";
 import { SandboxExecCommandSchema } from "./sandbox.js";
+import { EffortSchema } from "./subscription.js";
 
 /** How many actions one bot turn may run. Each one is followed by another reply of the bot. */
 export const MAX_TOOL_ROUNDS = 3;
@@ -269,6 +270,23 @@ export const BotActionSchema = z.discriminatedUnion("kind", [
   ChoiceActionSchema
 ]);
 export type BotAction = z.output<typeof BotActionSchema>;
+
+/**
+ * The checkpoint state of a chat turn that stopped for an approval: the action to run once it is
+ * allowed, the round it was asked in, and what the turn needs to continue.
+ */
+export const SuspendedChatTurnStateSchema = z
+  .object({
+    approvalId: IdSchema,
+    action: BotActionSchema,
+    round: z.number().int().nonnegative().max(MAX_TOOL_ROUNDS),
+    user: z.string().trim().min(1).max(128),
+    effort: EffortSchema.optional(),
+    replyMessageId: IdSchema,
+    allowVaultEndpoints: z.boolean()
+  })
+  .strict();
+export type SuspendedChatTurnState = z.output<typeof SuspendedChatTurnStateSchema>;
 
 export const UI_TOOL_KINDS = ["mermaid", "plan", "choice"] as const;
 export type UiToolKind = (typeof UI_TOOL_KINDS)[number];

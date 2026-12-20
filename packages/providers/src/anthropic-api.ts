@@ -25,6 +25,40 @@ export interface AnthropicApiAdapterOptions extends HttpProviderAdapterOptions {
   readonly maxTokens?: number;
 }
 
+type AnthropicContent =
+  | string
+  | readonly (
+      | { readonly type: "text"; readonly text: string }
+      | {
+          readonly type: "image" | "document";
+          readonly source: {
+            readonly type: "base64";
+            readonly media_type: string;
+            readonly data: string;
+          };
+        }
+    )[];
+
+function buildUserContent(request: ProviderTurnRequest): AnthropicContent {
+  const blocks = (request.attachments ?? []).flatMap((attachment) => {
+    const isImage = attachment.mimeType.startsWith("image/");
+    if (attachment.dataBase64 === undefined || (!isImage && attachment.mimeType !== "application/pdf")) {
+      return [];
+    }
+    return [
+      {
+        type: isImage ? ("image" as const) : ("document" as const),
+        source: {
+          type: "base64" as const,
+          media_type: attachment.mimeType,
+          data: attachment.dataBase64
+        }
+      }
+    ];
+  });
+  return blocks.length === 0 ? request.prompt : [{ type: "text", text: request.prompt }, ...blocks];
+}
+
 function resolveAnthropicPath(baseUrl: string, resource: "messages" | "models"): string {
   const clean = trimTrailingSlashes(baseUrl);
   return clean.endsWith("/v1") ? `${clean}/${resource}` : `${clean}/v1/${resource}`;
@@ -142,7 +176,7 @@ export class AnthropicApiAdapter implements HttpProviderAdapter {
           model,
           max_tokens: this.maxTokens,
           stream: true,
-          messages: [{ role: "user", content: request.prompt }]
+          messages: [{ role: "user", content: buildUserContent(request) }]
         }),
         signal
       });

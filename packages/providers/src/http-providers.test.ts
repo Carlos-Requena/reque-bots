@@ -357,6 +357,98 @@ describe("AnthropicApiAdapter", () => {
   });
 });
 
+describe("multimodal attachments", () => {
+  const image = {
+    id: "attachment_1",
+    name: "photo.png",
+    mimeType: "image/png",
+    sizeBytes: 4,
+    dataBase64: "iVBORw=="
+  } as const;
+  const pdf = {
+    id: "attachment_2",
+    name: "doc.pdf",
+    mimeType: "application/pdf",
+    sizeBytes: 5,
+    dataBase64: "JVBERi0="
+  } as const;
+  const text = {
+    id: "attachment_3",
+    name: "notes.txt",
+    mimeType: "text/plain",
+    sizeBytes: 3,
+    textExcerpt: "abc"
+  } as const;
+  const done = sseResponse(["data: [DONE]\n\n"]);
+
+  async function bodyOf(
+    adapterFor: (transport: (request: HttpProviderRequest) => Promise<Response>) => {
+      runTurn(request: ProviderTurnRequest): AsyncIterable<ProviderStreamChunk>;
+    },
+    request: ProviderTurnRequest
+  ): Promise<unknown> {
+    const seen: HttpProviderRequest[] = [];
+    await collect(
+      adapterFor(async (sent) => {
+        seen.push(sent);
+        return done.clone();
+      }).runTurn(request)
+    );
+    return JSON.parse(seen[0]?.body ?? "{}");
+  }
+
+  const openai = (transport: (request: HttpProviderRequest) => Promise<Response>) =>
+    new OpenAiCompatibleAdapter({ baseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4.1", transport });
+  const anthropic = (transport: (request: HttpProviderRequest) => Promise<Response>) =>
+    new AnthropicApiAdapter({ baseUrl: "https://api.anthropic.com", defaultModel: "claude", transport });
+
+  it("sends images to OpenAI-compatible endpoints as image_url blocks", async () => {
+    const body = await bodyOf(openai, makeRequest({ attachments: [image, pdf, text] }));
+    expect(body).toMatchObject({
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Explain Rust lifetimes briefly." },
+            { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw==" } }
+          ]
+        }
+      ]
+    });
+  });
+
+  it("sends images and PDFs to Anthropic as image and document blocks", async () => {
+    const body = await bodyOf(anthropic, makeRequest({ attachments: [image, pdf, text] }));
+    expect(body).toMatchObject({
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Explain Rust lifetimes briefly." },
+            { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw==" } },
+            {
+              type: "document",
+              source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" }
+            }
+          ]
+        }
+      ]
+    });
+  });
+
+  it("keeps the plain string payload for text turns and files without inline data", async () => {
+    const bareImage = { id: image.id, name: image.name, mimeType: image.mimeType, sizeBytes: 4 };
+    const onlyText = makeRequest({ attachments: [text, bareImage] });
+    for (const adapterFor of [openai, anthropic]) {
+      for (const request of [makeRequest(), onlyText]) {
+        expect(await bodyOf(adapterFor, request)).toMatchObject({
+          messages: [{ role: "user", content: "Explain Rust lifetimes briefly." }]
+        });
+      }
+    }
+  });
+});
+
 describe("provider fallback classification and planning", () => {
   it("classifies quota, unavailable, caller abort, and non-retryable failures accurately", () => {
     expect(classifyProviderFailure("You've hit your usage limit. Try again at 04:02 AM.")).toBe(

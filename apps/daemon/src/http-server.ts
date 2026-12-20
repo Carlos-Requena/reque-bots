@@ -43,6 +43,7 @@ import {
   DecideApprovalRequestSchema,
   PendingApprovalStatusSchema,
   PutAccountMemoryRequestSchema,
+  ResumeApprovalRequestSchema,
   ReviewKnowledgeRequestSchema,
   SendMessageRequestSchema,
   type BotProfile,
@@ -90,6 +91,7 @@ import {
   isPairingExchange,
   MAX_PAIRING_EXCHANGE_BYTES
 } from "./pairing-routes.js";
+import { createInboxRoutes, isUploadRoute, MAX_UPLOAD_BODY_BYTES } from "./inbox-routes.js";
 import { json, param, route, type Route, type RouteResult } from "./routing.js";
 import { createVoiceRoutes, MAX_VOICE_BODY_BYTES, VOICE_TRANSCRIBE_PATH } from "./voice-routes.js";
 import { SandboxEgressProxy } from "./sandbox-egress-proxy.js";
@@ -329,6 +331,18 @@ function createRoutes(
         }
       )
     })),
+    route("POST", "/api/sessions/:id/approvals/:approvalId/resume", async (context) => {
+      context.requireGovernedAccess();
+      return {
+        kind: "sse",
+        events: controlPlane.resumeApproval(
+          param(context, "id"),
+          param(context, "approvalId"),
+          parseInput(ResumeApprovalRequestSchema, await context.readOptionalBody()),
+          { allowActions: true, allowVaultEndpoints: true }
+        )
+      };
+    }),
     route("POST", "/api/sessions/:id/compact", async (context) =>
       json(await controlPlane.compactSession(param(context, "id")))
     ),
@@ -562,7 +576,8 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     ...createRoutineRoutes(controlPlane),
     ...createProactivityRoutes(controlPlane),
     ...createPageRoutes(controlPlane),
-    ...createPairingRoutes(controlPlane, disconnectRevokedDevices)
+    ...createPairingRoutes(controlPlane, disconnectRevokedDevices),
+    ...createInboxRoutes(controlPlane)
   ];
   const streams = new Set<Promise<void>>();
 
@@ -692,6 +707,18 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
       }
       return;
     }
+    if (result.kind === "file") {
+      response.writeHead(200, {
+        "Content-Type": result.mimeType,
+        "Content-Length": String(result.bytes.byteLength),
+        "Content-Disposition": `attachment; filename="${result.filename}"`,
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store"
+      });
+      response.end(result.bytes);
+      return;
+    }
     if (result.kind === "csv") {
       response.writeHead(200, {
         "Content-Type": "text/csv; charset=utf-8",
@@ -760,7 +787,9 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
           ? MAX_PAIRING_EXCHANGE_BYTES
           : method === "POST" && pathname === VOICE_TRANSCRIBE_PATH
             ? MAX_VOICE_BODY_BYTES
-            : MAX_BODY_BYTES
+            : isUploadRoute(method, segments)
+              ? MAX_UPLOAD_BODY_BYTES
+              : MAX_BODY_BYTES
       );
       checkDevice();
       return body;

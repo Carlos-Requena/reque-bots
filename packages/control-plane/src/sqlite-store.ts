@@ -11,6 +11,7 @@ import {
   BotProfileSchema,
   CheckpointRecordSchema,
   InferenceHookRecordSchema,
+  MessageAttachmentSchema,
   McpServerRecordSchema,
   MAX_RUN_HISTORY_PER_ROUTINE,
   MessageRecordSchema,
@@ -37,6 +38,7 @@ import {
   type InferenceHookRecord,
   type InferenceHookStage,
   type McpServerRecord,
+  type MessageAttachment,
   type MessageRecord,
   type PageCommentRecord,
   type PageRecord,
@@ -54,6 +56,7 @@ import {
   type TeamKnowledgeProposal,
   type VaultSecretMetadata
 } from "@requena-bots/shared";
+import type { StoredAttachment } from "./attachments.js";
 import { canonicalJson } from "./canonical.js";
 import { DEFAULT_FLEET_SEED_AUDIT } from "./legacy-fleet.js";
 
@@ -76,7 +79,8 @@ const OWNER_DATA_TABLES = [
   "provider_endpoints",
   "paired_devices",
   "google_oauth",
-  "action_recordings"
+  "action_recordings",
+  "attachments"
 ] as const;
 
 const INITIAL_SCHEMA_SQL = `
@@ -549,6 +553,27 @@ CREATE TABLE IF NOT EXISTS google_oauth (
 ) STRICT;
 `;
 
+const ATTACHMENTS_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  message_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL CHECK (size_bytes BETWEEN 1 AND 10485760),
+  sha256 TEXT NOT NULL,
+  storage_path TEXT NOT NULL,
+  text_excerpt TEXT,
+  created_at_iso TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS attachments_by_message ON attachments (message_id);
+`;
+
+function applyAttachments(database: DatabaseSync): void {
+  database.exec(ATTACHMENTS_SCHEMA_SQL);
+  addTextColumn(database, "messages", "attachments_json");
+}
+
 /** One step per schema version. Released steps never change; add a new one instead. */
 export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(INITIAL_SCHEMA_SQL),
@@ -559,7 +584,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applyAutomation,
   applyCodeMode,
   applyProviderEndpoints,
-  (database) => addTextColumn(database, "messages", "action_kind")
+  (database) => addTextColumn(database, "messages", "action_kind"),
+  applyAttachments
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -628,6 +654,8 @@ function toSession(row: Row): SessionRecord {
 
 function toMessage(row: Row): MessageRecord {
   const actionKind = optional(row["action_kind"]);
+  const attachmentsJson = optional(row["attachments_json"]);
+  const attachments = attachmentsJson === undefined ? [] : parseJson(attachmentsJson);
   return MessageRecordSchema.parse({
     id: row["id"],
     sessionId: row["session_id"],
@@ -637,8 +665,27 @@ function toMessage(row: Row): MessageRecord {
     content: row["content"],
     estimatedTokens: row["estimated_tokens"],
     createdAtIso: row["created_at"],
-    ...(actionKind === undefined ? {} : { actionKind })
+    ...(actionKind === undefined ? {} : { actionKind }),
+    ...(Array.isArray(attachments) && attachments.length > 0 ? { attachments } : {})
   });
+}
+
+function toStoredAttachment(row: Row): StoredAttachment {
+  const textExcerpt = optional(row["text_excerpt"]);
+  const record: MessageAttachment = MessageAttachmentSchema.parse({
+    id: row["id"],
+    name: row["name"],
+    mimeType: row["mime_type"],
+    sizeBytes: row["size_bytes"],
+    sha256: row["sha256"],
+    ...(textExcerpt === undefined ? {} : { textExcerpt })
+  });
+  return {
+    record,
+    sessionId: String(row["session_id"]),
+    messageId: String(row["message_id"]),
+    storagePath: String(row["storage_path"])
+  };
 }
 
 function toAccountFact(row: Row): AccountMemoryFact {
@@ -1164,8 +1211,8 @@ export class SqliteStore {
     return this.transaction(() => {
       this.run(
         `INSERT INTO messages (id, session_id, turn_id, role, author_bot_id, content,
-           estimated_tokens, created_at, action_kind)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           estimated_tokens, created_at, action_kind, attachments_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         message.id,
         message.sessionId,
         message.turnId,
@@ -1174,7 +1221,8 @@ export class SqliteStore {
         message.content,
         message.estimatedTokens,
         message.createdAtIso,
-        message.actionKind ?? null
+        message.actionKind ?? null,
+        message.attachments === undefined ? null : JSON.stringify(message.attachments)
       );
       return this.updatedSession(
         `UPDATE sessions SET active_tokens = active_tokens + ?, updated_at = ?
@@ -1192,6 +1240,45 @@ export class SqliteStore {
       throw new Error("The session to update no longer exists.");
     }
     return toSession(row);
+  }
+
+  insertAttachment(attachment: StoredAttachment, createdAtIso: string): void {
+    const { record } = attachment;
+    this.run(
+      `INSERT INTO attachments (id, session_id, message_id, name, mime_type, size_bytes, sha256,
+         storage_path, text_excerpt, created_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      record.id,
+      attachment.sessionId,
+      attachment.messageId,
+      record.name,
+      record.mimeType,
+      record.sizeBytes,
+      record.sha256,
+      attachment.storagePath,
+      record.textExcerpt ?? null,
+      createdAtIso
+    );
+  }
+
+  getAttachment(id: string): StoredAttachment | undefined {
+    const row = this.row("SELECT * FROM attachments WHERE id = ?", id);
+    return row === undefined ? undefined : toStoredAttachment(row);
+  }
+
+  listTurnAttachments(turnId: string): readonly StoredAttachment[] {
+    return this.rows(
+      `SELECT attachments.* FROM attachments
+       JOIN messages ON messages.id = attachments.message_id
+       WHERE messages.turn_id = ? AND messages.role = 'user'
+       ORDER BY messages.seq, attachments.rowid`,
+      turnId
+    ).map(toStoredAttachment);
+  }
+
+  getMessage(id: string): MessageRecord | undefined {
+    const row = this.row("SELECT * FROM messages WHERE id = ?", id);
+    return row === undefined ? undefined : toMessage(row);
   }
 
   listMessages(sessionId: string): readonly MessageRecord[] {

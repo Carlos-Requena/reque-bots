@@ -1,6 +1,7 @@
 # Governance Approvals (`ask_first`), Group-Chat Guards & Immutable Audit Log
 
 ## Entry Points
+- **Approve and resume**: `packages/shared/src/api.ts` (`ResumeApprovalRequestSchema`), `packages/shared/src/tool-bridge.ts` (`SuspendedChatTurnStateSchema`), `packages/control-plane/src/durable.ts` (`resumeApproval`), `apps/daemon/src/http-server.ts`
 - **Rules and approvals**: `packages/shared/src/governance.ts`, `packages/control-plane/src/rules.ts`, `packages/control-plane/src/canonical.ts`, `packages/control-plane/src/workflow.ts`
 - **Audit log and redaction**: `packages/control-plane/src/observability.ts`
 - **UI**: approval cards in `apps/client/src/Chat.tsx`; memory, audit log and settings panels in `apps/client/src/Inspectors.tsx`
@@ -9,6 +10,7 @@
 
 - Deterministic `evaluateApprovalRules`: `ask_first` always overrides `allow_automatically`, `MAX_RULES_PER_KIND = 20`, cryptographic `boundSkillHash` invalidation (CVE-2026-136998).
 - Group-chat protection: `always_allow` is blocked both in API (`400/403`) and visually disabled in chat; only the originating user may decide.
+- Approve and resume: a chat action that needs the owner leaves its turn checkpoint `waiting_approval` with the action, round, user, and effort, and the first stream still ends with `turn_completed`. Restarts keep it, because only `running` checkpoints fail on start. `POST /api/sessions/:id/approvals/:approvalId/resume` needs governed access and takes an optional `action` (`allow_once` or `always_allow`; `deny` is `400`, use `/decide`). The decision runs through `decideApproval`, so group-chat and per-action limits, `ask_first` precedence, and the audit still apply. Resume claims the checkpoint once in one SQLite transaction (`409` for a second call), runs the exact stored action through `ChatActionBridge`, which spends the approval and runs `pre_tool` hooks, and the bot continues the turn. Denying an approval closes its paused checkpoint.
 - Durable 30-minute expiry for background routine/proactive approvals; immutable append-only SQLite `audit_log` with 4 correlation join keys and formula-neutralized CSV export.
 
 ## How to get to it (user POV)
