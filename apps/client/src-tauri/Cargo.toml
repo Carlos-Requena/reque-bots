@@ -21,3 +21,6 @@ libc = "0.2"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework = "3"

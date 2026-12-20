@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   type ApprovalUserAction,
   type BotProfile,
+  type Effort,
   type BotPatch,
   type BotVisualMood,
   type PendingApprovalRecord,
@@ -139,6 +140,10 @@ function replaceSession(sessions: SessionRecord[], session: SessionRecord) {
   return [session, ...sessions.filter((s) => s.id !== session.id)];
 }
 
+export function effortKey(url: string, bot: BotProfile) {
+  return JSON.stringify([url, bot.id, bot.provider, bot.providerEndpointId, bot.modelHint]);
+}
+
 export function useWorkspace(connection: Connection, inspectingApprovals: boolean) {
   const [demo] = useState(previewControls);
   const [data, setData] = useState(preview);
@@ -155,6 +160,17 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   const { api, current, sessions, bots, selected, approvals } = data;
   const bot = bots.find((b) => b.id === selected) ?? research;
   const session = current?.session;
+  const [efforts, setEfforts] = useState(new Map<string, Effort>());
+  const modelKey = effortKey(connection.url, bot);
+  const effort = session?.isGroupChat || bot.providerEndpointId ? undefined : efforts.get(modelKey);
+  function setEffort(value: Effort | undefined) {
+    setEfforts((old) => {
+      const next = new Map(old);
+      if (value) next.set(modelKey, value);
+      else next.delete(modelKey);
+      return next;
+    });
+  }
   const pending = approvals.filter((item) => item.sessionId === session?.id);
   const mood: BotVisualMood = pending.some((item) => item.botId === selected)
     ? "waiting_approval"
@@ -164,6 +180,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   useEffect(() => {
     const controller = new AbortController();
     setConnecting(true);
+    setEfforts(new Map());
     setError("");
     setConnectionError("");
     void desktopConnection(connection)
@@ -438,6 +455,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
           },
           options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
           session?.botIds ?? [selected],
+          effort,
           options.voice
         );
         if (compacted) {
@@ -623,6 +641,8 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     setPalette,
     markAppearance,
     saveRoute,
+    effort,
+    setEffort,
     switchProvider,
     snippets,
     snippet

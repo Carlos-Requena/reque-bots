@@ -14,6 +14,7 @@ import { initialTokens, research } from "./preview.js";
 
 export interface Conversation {
   session: SessionRecord;
+  usage?: { input: number; output: number };
   messages: (MessageRecord & { handoff?: BotHandoffEvent | undefined; result?: ToolResultEvent })[];
   requests: Map<string, ToolApprovalRequiredEvent>;
   speaker?: string | undefined;
@@ -124,6 +125,7 @@ export function applyEvent(current: Conversation, event: ChatStreamEvent): Conve
     case "turn_completed":
       return {
         ...current,
+        usage: { input: event.providerInputTokens, output: event.providerOutputTokens },
         session: { ...session, activeTokens: event.activeTokens, updatedAtIso: event.message.createdAtIso },
         messages: [
           ...messages,

@@ -2,8 +2,10 @@ import type { ChatStreamEvent } from "@requena-bots/shared";
 
 /**
  * `isAuthenticated` is also true for every request to a daemon without a token, while
- * `hasVerifiedBearer` needs a configured token that the request presented. `presentedBearer` is the unverified bearer credential of the request, for the one route that
- * checks its own. `hasGovernedAccess` tells whether `requireGovernedAccess` would pass.
+ * `hasVerifiedBearer` needs a configured token, and a request that presented it or the token of a
+ * paired device. `presentedBearer` is the unverified bearer credential of the request, for the one
+ * route that checks its own. `remoteAddress` is the address of the socket peer.
+ * `hasGovernedAccess` tells whether `requireGovernedAccess` would pass.
  * `readOptionalBody` reads a request without a body as an empty object.
  */
 export interface RequestContext {
@@ -12,8 +14,10 @@ export interface RequestContext {
   readonly isAuthenticated: boolean;
   readonly hasVerifiedBearer: boolean;
   readonly presentedBearer: string | undefined;
+  readonly remoteAddress: string;
   readonly hasGovernedAccess: boolean;
   requireGovernedAccess(): void;
+  requireMcpDefinitionAccess(): void;
   readBody(): Promise<unknown>;
   readOptionalBody(): Promise<unknown>;
 }

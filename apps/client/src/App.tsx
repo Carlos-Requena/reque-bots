@@ -1,3 +1,4 @@
+import { Quota } from "./ChatControls.js";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   BookOpen,
@@ -286,6 +287,7 @@ function Sidebar({
         </div>
       )}
       <footer>
+        <Quota key={JSON.stringify([w.bot.id, w.bot.provider, w.bot.providerEndpointId])} w={w} />
         <button className="account" onClick={() => open("Settings")}>
           <span>O</span>Owner
         </button>
@@ -503,10 +505,11 @@ export function App() {
           )}
           {panel === "Settings" && (
             <Settings
+              key={generation}
               workspace={w}
               theme={theme}
               setTheme={changeTheme}
-              connection={w.connected ?? connection}
+              connection={connection}
               remember={remember}
               connect={connect}
             />

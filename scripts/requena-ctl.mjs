@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkPlaybooks } from "../vendor/pstack/skills/poteto-mode/scripts/check-playbooks.mjs";
-import { isOpenPhase, PROVIDERS, parseParty, readDecisions } from "./check-features.mjs";
+import { isOpenPhase, PROVIDERS, parseParty, readDecisions, readUiAuthor } from "./check-features.mjs";
 
 const DEFAULT_URL = "http://127.0.0.1:4781";
 
@@ -22,7 +22,7 @@ Commands:
   reset <sessionId>       Reset a session context window while preserving memory (supports --dry-run)
   verify                  Run Launch -> Doctor -> Drive -> Evidence -> Cleanup end-to-end self-test
   poteto                  Read-only poteto-mode status: open phases, pending audits and approvals,
-                          project playbook drift, and UI files that only Codex gpt-6.3-astra may write
+                          project playbook drift, and UI files owned by the UI role in .agents/poteto-roles.md
 
 Global options:
   --url <http://...>      Daemon base URL (default: ${DEFAULT_URL})
@@ -523,7 +523,6 @@ async function runVerify(flags) {
   }
 }
 
-const UI_AUTHOR = "codex:gpt-6.3-astra";
 const UI_PATHS = ["apps/client/src", "apps/client/index.html", "assets"];
 
 function changedUiFiles(repoRoot) {
@@ -569,7 +568,10 @@ export function potetoStatus(repoRoot) {
     openPhases: phases,
     decisionViolations: decisions.violations.map(({ line, message }) => `decisions.tsv:${line} ${message}`),
     playbookProblems: checkPlaybooks(repoRoot),
-    uiChanges: { requiredAuthor: UI_AUTHOR, files: changedUiFiles(repoRoot) }
+    uiChanges: {
+      requiredAuthor: readUiAuthor(repoRoot) ?? "Visual Design, UI & 3D Ralsei-Bot role (.agents/poteto-roles.md)",
+      files: changedUiFiles(repoRoot)
+    }
   };
 }
 

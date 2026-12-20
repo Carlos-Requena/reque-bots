@@ -1,3 +1,4 @@
+import { QuotaWindowSchema, type SubscriptionSnapshot } from "@requena-bots/shared";
 import type {
   AgentProviderAdapter,
   ProviderHealthStatus,
@@ -31,7 +32,7 @@ function readFailure(result: JsonObject): string {
     `Claude turn failed (${subtype}).`;
 }
 
-function createClaudeInterpreter(): LineInterpreter {
+function createClaudeInterpreter(report: (info: JsonObject) => void): LineInterpreter {
   let hasText = false;
 
   function interpretStreamEvent(event: JsonObject): readonly ProviderStreamChunk[] {
@@ -81,6 +82,9 @@ function createClaudeInterpreter(): LineInterpreter {
 
   return (line) => {
     switch (getString(line, "type")) {
+      case "rate_limit_event":
+        report(getObject(line, "rate_limit_info"));
+        return [];
       case "system":
         return getString(line, "subtype") === "init"
           ? [{ type: "status", message: `Claude ready (${getString(line, "model") ?? "default"})` }]
@@ -106,6 +110,39 @@ export class ClaudeCliAdapter implements AgentProviderAdapter {
   readonly provider = "claude";
   private readonly options: ResolvedCliOptions;
 
+  private readonly limits = new Map<number, { remaining: number; resetsAt: number; checkedAt: number }>();
+
+  async subscription(): Promise<SubscriptionSnapshot> {
+    const now = Date.now();
+    const windows = [];
+    let checkedAt = now;
+    for (const [minutes, value] of this.limits) {
+      if (value.resetsAt * 1000 <= now || now - value.checkedAt > 15 * 60_000) {
+        this.limits.delete(minutes);
+        continue;
+      }
+      checkedAt = Math.min(checkedAt, value.checkedAt);
+      windows.push({ minutes, remaining: value.remaining, resetsAt: value.resetsAt });
+    }
+    return { models: [], windows: windows.sort((a,b)=>a.minutes-b.minutes), checkedAt };
+  }
+
+  private observeLimit(info: JsonObject): void {
+    const bucket = info["rateLimitType"];
+    const minutes = bucket === "five_hour" ? 300 : bucket === "seven_day" ? 10080 : undefined;
+    if (!minutes) return;
+    const used = info["utilization"];
+    const window = QuotaWindowSchema.safeParse({
+      minutes, remaining: typeof used === "number" ? (1 - used) * 100 : undefined,
+      resetsAt: info["resetsAt"]
+    });
+    if (window.success) {
+      this.limits.set(minutes, { ...window.data, checkedAt: Date.now() });
+    } else {
+      this.limits.delete(minutes);
+    }
+  }
+
   constructor(options: CliAdapterOptions = {}) {
     this.options = resolveCliOptions(options, "claude", SETUP_HINT);
   }
@@ -130,11 +167,12 @@ export class ClaudeCliAdapter implements AgentProviderAdapter {
           "--strict-mcp-config",
           "--tools",
           "Read,Glob,Grep",
+          ...(request.effort ? ["--effort", request.effort] : []),
           ...modelArguments("--model", request.bot.modelHint)
         ],
         stdin: request.prompt
       }),
-      createClaudeInterpreter()
+      createClaudeInterpreter(info => this.observeLimit(info))
     );
   }
 }

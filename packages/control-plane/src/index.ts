@@ -20,6 +20,15 @@ export {
   type SendMessageOptions
 } from "./durable.js";
 export { hashCodeScript, type SandboxExecutor } from "./code-mode.js";
+export {
+  DevicePairing,
+  PAIRED_DEVICE_TTL_MS,
+  PAIRING_CHALLENGE_TTL_MS,
+  PAIRING_DELIVERY_TTL_MS,
+  PAIRING_FAILURE_LIMIT,
+  PAIRING_FAILURE_WINDOW_MS,
+  type DevicePairingDeps
+} from "./device-pairing.js";
 export type { CorrelationInput, RecordActionInput } from "./context.js";
 export { resolveHostAddresses } from "./egress.js";
 export { isPublicIpAddress } from "./public-address.js";
@@ -44,6 +53,7 @@ export {
   type HookSignatureInput,
   type HookVerificationInput
 } from "./hook-signature.js";
+export { GOOGLE_SIGN_IN_TTL_MS, GoogleConnector } from "./google-connector.js";
 export {
   IntegrationCatalogService,
   type IntegrationCatalogDeps,

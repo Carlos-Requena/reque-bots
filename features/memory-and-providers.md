@@ -3,6 +3,7 @@
 ## Entry Points
 - **Memory levels**: `packages/control-plane/src/durable.ts`, `packages/control-plane/src/sqlite-store.ts`
 - **Subscription CLIs**: `packages/providers/src/codex.ts`, `packages/providers/src/claude.ts`, `packages/providers/src/antigravity.ts`, `packages/providers/src/cli-turn.ts`, `packages/providers/src/process-runner.ts`, `packages/providers/src/event-queue.ts`
+- **Models, efforts and quota windows**: `packages/shared/src/subscription.ts`, `packages/providers/src/subscription.ts`
 - **HTTP provider endpoints**: `packages/shared/src/provider-endpoints.ts`, `packages/control-plane/src/provider-endpoints.ts`, `packages/providers/src/http-provider.ts`, `packages/providers/src/openai-compatible.ts`, `packages/providers/src/anthropic-api.ts`
 - **Fallback chain**: `packages/shared/src/bot.ts`, `packages/providers/src/fallback.ts`, `packages/control-plane/src/durable.ts`
 - **UI**: `apps/client/src/Providers.tsx`, `apps/client/src/Credentials.tsx`, `apps/client/src/Inspectors.tsx`
@@ -13,11 +14,13 @@
 - Local subscription CLI adapters (`codex exec --json --sandbox read-only --ephemeral --ignore-user-config`, `claude -p --strict-mcp-config --tools Read,Glob,Grep`) running with a strict 15-variable environment allowlist and POSIX process-group cleanup.
 - HTTP endpoints from presets (Ollama, LM Studio, OpenAI, Anthropic, Gemini, Grok, OpenRouter, DeepSeek) or a custom URL. `/api/provider-endpoints` needs a bearer token even on loopback, and `POST /api/provider-endpoints/:id/test` checks health and lists models.
 - A bot may have up to 5 fallback targets, each a subscription or an endpoint. They run in order.
+- `GET /api/subscriptions/:provider` reports models, efforts and quota windows. A verified bearer is required. Codex reads its model catalog and quota windows through the local app server and caches them for 15 seconds. Claude reports a percentage only if a recent CLI event included utilization and a future reset. Readings expire after 15 minutes or at reset, whichever comes first. Missing quota data stays unknown.
 
 ## How to get to it (user POV)
 
 1. Open `Memory` from the header/sidebar to inspect or add `About you` facts, bot-specific rules, or review `Knowledge -> To review` proposals.
-2. Open `Settings` to inspect live provider health (`Codex`, `Claude`, `Antigravity`) and configure a remote HTTPS/Tailscale Daemon URL + Bearer Token for iPhone access.
+2. Open `Settings` to inspect live provider health (`Codex`, `Claude`, `Antigravity`) and manage [paired devices](device-pairing.md).
+3. Select the usage ring at the bottom of the sidebar to see subscription windows and reset times. The chat header switches the selected bot’s model.
 
 ## Driving it with requena-ctl
 

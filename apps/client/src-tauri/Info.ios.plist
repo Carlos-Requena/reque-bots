@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Connect to your paired Mac on your private network for chat and calls.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Scan the one-time pairing code shown on your Mac to connect this iPhone.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Talk to your companion in voice calls and dictate messages. Audio is transcribed on your Mac.</string>
+</dict>
+</plist>

@@ -4,6 +4,7 @@ import {
   RalseiAppearanceSchema,
   type RalseiAppearanceConfig
 } from "@requena-bots/shared";
+import { iosKeychain, pairingOrigin } from "./access.js";
 import { daemonOrigin, localDaemon, type Connection } from "./daemonClient.js";
 import { clampTuning, DEFAULT_FACE_TUNING, type FaceTuning } from "./scene/companion/faceStyles.js";
 
@@ -22,26 +23,27 @@ export function resolveTheme(theme: Theme, dark: boolean) {
 export function readConnection(storage: Pick<Storage, "getItem">): Connection {
   try {
     const value: unknown = JSON.parse(storage.getItem("requena.daemon") ?? "null");
-    if (value && typeof value === "object" && "url" in value && typeof value.url === "string")
+    if (value && typeof value === "object" && "url" in value && typeof value.url === "string") {
+      if ("paired" in value && value.paired === true)
+        return iosKeychain() ? { url: pairingOrigin(value.url), paired: true, token: "" } : localDaemon;
       return {
         url: daemonOrigin(value.url),
         token: "token" in value && typeof value.token === "string" ? value.token : ""
       };
+    }
   } catch {
     return localDaemon;
   }
   return localDaemon;
 }
 
-export function saveConnection(
-  storage: Pick<Storage, "setItem">,
-  connection: Connection,
-  remember: boolean
-) {
-  storage.setItem(
-    "requena.daemon",
-    JSON.stringify({ url: daemonOrigin(connection.url), token: remember ? connection.token : "" })
-  );
+export function saveConnection(storage: Pick<Storage, "setItem">, connection: Connection, remember: boolean) {
+  const saved = connection.paired
+    ? connection.sessionOnly || !iosKeychain()
+      ? localDaemon
+      : { url: pairingOrigin(connection.url), paired: true }
+    : { url: daemonOrigin(connection.url), token: remember ? connection.token : "" };
+  storage.setItem("requena.daemon", JSON.stringify(saved));
 }
 
 export const avatarStyles = [

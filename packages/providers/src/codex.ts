@@ -1,3 +1,4 @@
+import { cachedSnapshot, readCodexSubscription } from "./subscription.js";
 import type {
   AgentProviderAdapter,
   ProviderHealthStatus,
@@ -89,6 +90,8 @@ export class CodexCliAdapter implements AgentProviderAdapter {
   readonly provider = "codex";
   private readonly options: ResolvedCliOptions;
 
+  readonly subscription = cachedSnapshot(() => readCodexSubscription(this.options));
+
   constructor(options: CliAdapterOptions = {}) {
     this.options = resolveCliOptions(options, "codex", SETUP_HINT);
   }
@@ -111,6 +114,7 @@ export class CodexCliAdapter implements AgentProviderAdapter {
           "--sandbox",
           "read-only",
           ...modelArguments("-m", request.bot.modelHint),
+          ...(request.effort ? ["-c", "model_reasoning_effort=" + request.effort] : []),
           ...(request.workingDirectory === undefined ? [] : ["-C", request.workingDirectory]),
           "-"
         ],

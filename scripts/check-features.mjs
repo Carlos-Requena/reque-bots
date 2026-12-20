@@ -19,6 +19,13 @@ export const RESULT_STATES = [
 const FEATURES_DIR = "features";
 const FEATURE_INDEX = "features/README.md";
 const DECISIONS_FILE = ".agents/decisions.tsv";
+const ROLE_MATRIX_FILE = ".agents/poteto-roles.md";
+const UI_ROLE_MARKER = "Visual Design, UI & 3D Ralsei-Bot";
+const GOVERNED_SCRIPTS = ["scripts/requena-ctl.mjs", "scripts/check-features.mjs"];
+const PROVIDER_ALIASES = { codex: "codex", claude: "claude", claudeAgent: "claude", antigravity: "antigravity" };
+const DECLARED_MODEL_RE = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$/i;
+const MODEL_ID_RE =
+  /\b(?:gpt-\d+(?:\.\d+)*-[a-z0-9-]+|claude-(?:opus|sonnet|haiku)-[\d.]+(?:-[a-z0-9.]+)*|gemini-(?:\d+(?:\.\d+)*-[a-z0-9-]+|neon|carbon|hydrogen|helium|pro|flash))\b/gi;
 export const DECISION_COLUMNS = "ts\tphase\tdecision\twhy\tevidence\tresult\tauthor\tauditor\tref";
 const COLUMN_COUNT = DECISION_COLUMNS.split("\t").length;
 export const PROVIDERS = ["codex", "claude", "antigravity"];
@@ -344,6 +351,89 @@ export function appendDecision(tsvFile, cells) {
   return ref;
 }
 
+function readRoleMatrix(repoRoot) {
+  const file = join(repoRoot, ROLE_MATRIX_FILE);
+  if (!existsSync(file)) {
+    return undefined;
+  }
+  const content = readFileSync(file, "utf8");
+  const models = new Set();
+  let uiAuthor;
+  for (const line of content.split("\n")) {
+    if (!line.trim().startsWith("|")) {
+      continue;
+    }
+    const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
+    if (cells.length < 4) {
+      continue;
+    }
+    const [role = "", providerCell = "", modelCell = ""] = cells;
+    const providerKey = [...providerCell.matchAll(CODE_SPAN_RE)][0]?.[1];
+    const provider = providerKey ? PROVIDER_ALIASES[providerKey] : undefined;
+    if (!provider) {
+      continue;
+    }
+    const rowModels = [...modelCell.matchAll(CODE_SPAN_RE)]
+      .map((match) => match[1] ?? "")
+      .filter((token) => DECLARED_MODEL_RE.test(token));
+    rowModels.forEach((model) => models.add(model));
+    if (role.includes(UI_ROLE_MARKER) && rowModels[0]) {
+      uiAuthor = `${provider}:${rowModels[0]}`;
+    }
+  }
+  return { models, uiAuthor };
+}
+
+export function readUiAuthor(repoRoot = process.cwd()) {
+  return readRoleMatrix(repoRoot)?.uiAuthor;
+}
+
+export function checkModelSources(repoRoot = process.cwd()) {
+  const violations = [];
+  const report = (file, line, message) => violations.push({ file, line, message });
+  const matrix = readRoleMatrix(repoRoot);
+  if (!matrix) {
+    report(
+      ROLE_MATRIX_FILE,
+      1,
+      `Missing ${ROLE_MATRIX_FILE}. Keep the Role Matrix there as the single source of model names.`
+    );
+  } else if (!matrix.uiAuthor) {
+    report(
+      ROLE_MATRIX_FILE,
+      1,
+      `Missing a parseable '${UI_ROLE_MARKER}' row with a provider and backticked model ID.`
+    );
+  }
+  const declared = new Set([...(matrix?.models ?? [])].map((model) => model.toLowerCase()));
+  const files = [
+    ...listDocuments(repoRoot).filter((file) => file !== ROLE_MATRIX_FILE),
+    ...GOVERNED_SCRIPTS.filter((file) => existsSync(join(repoRoot, file)))
+  ];
+  for (const file of files) {
+    const content = readFileSync(join(repoRoot, file), "utf8");
+    const found = new Map();
+    for (const match of content.matchAll(MODEL_ID_RE)) {
+      found.set(`${match.index}:${match[0]}`, { index: match.index, model: match[0] });
+    }
+    for (const model of declared) {
+      const escaped = model.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`(?<![\\w-])${escaped}(?![\\w-]|\\.[\\w])`, "gi");
+      for (const match of content.matchAll(re)) {
+        found.set(`${match.index}:${match[0]}`, { index: match.index, model: match[0] });
+      }
+    }
+    for (const { index, model } of [...found.values()].sort((a, b) => a.index - b.index)) {
+      report(
+        file,
+        lineAt(content, index),
+        `Hardcoded model '${model}' outside ${ROLE_MATRIX_FILE}. Reference the role instead.`
+      );
+    }
+  }
+  return violations;
+}
+
 const isEntrypoint =
   process.argv[1] !== undefined &&
   existsSync(process.argv[1]) &&
@@ -364,6 +454,7 @@ if (isEntrypoint && process.argv[2] === "--append") {
   const violations = [
     ...checkFeatureMaps(repoRoot),
     ...checkDecisions(readFileSync(join(repoRoot, DECISIONS_FILE), "utf8")),
+    ...checkModelSources(repoRoot),
     ...checkPlaybooks(repoRoot).map((message) => ({ file: ".agents/playbooks", line: 1, message }))
   ];
   if (violations.length > 0) {

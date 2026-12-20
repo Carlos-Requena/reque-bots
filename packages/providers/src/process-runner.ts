@@ -7,6 +7,7 @@ export interface ProcessRunRequest {
   readonly command: string;
   readonly args: readonly string[];
   readonly stdin: string;
+  readonly keepStdinOpen?: boolean;
   readonly timeoutMs: number;
   readonly workingDirectory?: string | undefined;
   readonly signal?: TurnAbortSignal | undefined;
@@ -154,7 +155,8 @@ export class NodeProcessRunner implements ProcessRunner {
       queue.end();
     });
     child.stdin.on("error", () => undefined);
-    child.stdin.end(request.stdin);
+    if (request.keepStdinOpen) child.stdin.write(request.stdin);
+    else child.stdin.end(request.stdin);
 
     const stop = (error: ProcessRunError): void => {
       queue.fail(error);

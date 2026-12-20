@@ -16,4 +16,7 @@ export * from "./pages.js";
 export * from "./tool-bridge.js";
 export * from "./provider-endpoints.js";
 export * from "./integrations.js";
+export * from "./pairing.js";
+export * from "./subscription.js";
+export * from "./google.js";
 export * from "./voice.js";

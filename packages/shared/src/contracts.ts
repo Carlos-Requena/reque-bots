@@ -1,3 +1,4 @@
+import type { Effort, SubscriptionSnapshot } from "./subscription.js";
 import { z } from "zod";
 import type { BotProfile, SubscriptionProvider } from "./bot.js";
 import type { ConversationId, SecurityZoneId, TurnId } from "./ids.js";
@@ -14,6 +15,7 @@ export interface ProviderTurnRequest {
   readonly conversationId: ConversationId;
   readonly turnId: TurnId;
   readonly prompt: string;
+  readonly effort?: Effort | undefined;
   readonly workingDirectory?: string;
   readonly signal?: TurnAbortSignal;
 }
@@ -42,6 +44,7 @@ export interface ProviderHealthStatus {
 
 export interface AgentProviderAdapter {
   readonly provider: SubscriptionProvider;
+  subscription?(): Promise<SubscriptionSnapshot>;
   checkHealth(): Promise<ProviderHealthStatus>;
   runTurn(request: ProviderTurnRequest): AsyncIterable<ProviderStreamChunk>;
 }

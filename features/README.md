@@ -13,6 +13,7 @@ Materialized memory linking user-visible features to code entry points, verifica
 | Zone-isolated sandboxes, MCP Gateway, Write-Only Vault & HMAC Inference Hooks | [sandboxes-mcp-vault-and-hooks.md](sandboxes-mcp-vault-and-hooks.md) |
 | Planned Discord, WhatsApp and Gmail channels (v1.2-C, paused) | [external-channels.md](external-channels.md) |
 | Multi-bot handoffs (2–6 bots), Skills, Routines (6 quotas), Proactivity & Pages | [skills-routines-proactivity-and-pages.md](skills-routines-proactivity-and-pages.md) |
+| One-use QR pairing, device credentials & revocation | [device-pairing.md](device-pairing.md) |
 | Shared contracts, SQLite state, daemon, client and Tauri shells | [runtime-core.md](runtime-core.md) |
 | Voice calls and dictation with local whisper.cpp and VOICEVOX | [voice-and-calls.md](voice-and-calls.md) |
 | poteto-mode developer workflow: vendored pstack, milestone gate and cross-provider audit | [poteto-mode.md](poteto-mode.md) |

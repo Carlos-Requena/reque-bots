@@ -1,3 +1,4 @@
+import { EffortSchema } from "./subscription.js";
 import { z } from "zod";
 import {
   BotFallbackTargetSchema,
@@ -261,7 +262,8 @@ export const AuditLogRecordSchema = z
       "provider_endpoint_change",
       "provider_fallback",
       "mcp_tools_discovered",
-      "integration_installed"
+      "integration_installed",
+      "device_pairing"
     ]),
     correlation: AuditCorrelationSchema,
     summary: z.string().min(1)
@@ -499,6 +501,7 @@ export const SendMessageRequestSchema = z
       .refine((value) => value.trim().length > 0, { message: "Message content cannot be blank." }),
     botId: IdSchema.optional(),
     user: UserSchema.optional(),
+    effort: EffortSchema.optional(),
     acceptToolEvents: z.boolean().optional(),
     voice: VoiceReplyRequestSchema.optional()
   })

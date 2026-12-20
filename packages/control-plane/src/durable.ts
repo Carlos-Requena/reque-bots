@@ -138,6 +138,7 @@ import {
   type GovernanceContext,
   type RecordActionInput
 } from "./context.js";
+import { DevicePairing } from "./device-pairing.js";
 import {
   resolveHostAddresses,
   sendPinnedRequest,
@@ -151,6 +152,8 @@ import {
   IntegrationCatalogService,
   type IntegrationCatalogSnapshot
 } from "./integrations.js";
+import { GoogleConnector } from "./google-connector.js";
+import { GoogleMcpTransport } from "./google-tools.js";
 import { McpGateway, type IssuedCapability, type McpCallIdentity } from "./mcp-gateway.js";
 import { SdkMcpTransport, type McpTransport } from "./mcp-transport.js";
 import {
@@ -243,6 +246,7 @@ interface CompactionPlan {
 }
 
 interface ActiveTurn {
+  readonly effort?: SendMessageRequest["effort"];
   readonly id: string;
   readonly session: SessionRecord;
   readonly bot: BotProfile;
@@ -366,12 +370,15 @@ function summaryTokens(summary: string | null): number {
  *   turn. An action that needs the owner ends the turn. Only the last reply is in `turn_completed`.
  *   Routine turns and their summaries cannot ask for actions.
  * - `isGovernedApproval` tells whether an approval lets a tool, a sandbox command, or a page update run.
+ * - `google` holds the direct Google connection. Its tools run through the MCP gateway like any other.
  * - `compileRoutineCode` lets the `code` bot draft a script for a routine, and changes nothing. Its
  *   hooks see only which routine, skill, and language it is about, never their text or the draft.
  */
 export class DurableControlPlane {
+  readonly google: GoogleConnector;
   private readonly store: SqliteStore;
   private readonly lease: RuntimeLease;
+  readonly pairing: DevicePairing;
   private readonly providers: ProviderRegistry;
   private readonly now: () => Date;
   private readonly compactor: ConversationCompactor | undefined;
@@ -399,6 +406,11 @@ export class DurableControlPlane {
     this.lease = this.store.transaction(() => new RuntimeLease(options.databasePath));
     this.providers = options.providers;
     this.now = options.now ?? (() => new Date());
+    this.pairing = new DevicePairing({
+      databasePath: options.databasePath,
+      now: this.now,
+      audit: (summary) => this.auditControlPlane("device_pairing", summary)
+    });
     this.compactor = options.compactor;
     this.captureShellExcerpts = options.captureShellExcerpts ?? false;
     this.resolveWorkingDirectory = options.resolveWorkingDirectory;
@@ -429,13 +441,22 @@ export class DurableControlPlane {
     this.credentialProxy = new VaultCredentialProxy(context, cipher);
     this.providerEndpoints = new ProviderEndpointManager(context, this.credentialProxy);
     this.hooks = new InferenceHookEngine(context, cipher);
+    this.google = new GoogleConnector({
+      context,
+      cipher,
+      track: (work) => this.track(work),
+      registerServer: (server) => void this.mcp.registerBuiltInServer(server),
+      deleteServer: (id) => this.mcp.deleteBuiltInServer(id)
+    });
     this.mcp = new McpGateway({
       context,
       hooks: this.hooks,
       allowStdioServers: options.allowStdioMcpServers ?? false,
-      transport:
+      transport: new GoogleMcpTransport(
+        this.google,
         options.mcpTransport ??
-        new SdkMcpTransport({ ...context, credentials: this.credentialProxy }),
+          new SdkMcpTransport({ ...context, credentials: this.credentialProxy })
+      ),
       requestApproval: (request, identity) => this.openApproval(request, identity),
       getApproval: (id) => this.getApproval(id),
       recordStandingGrant: (request, reason) => this.recordStandingGrant(request, reason),
@@ -513,6 +534,7 @@ export class DurableControlPlane {
     this.shutdown.abort(new Error("The control plane is shutting down."));
     await Promise.allSettled([...this.pendingWork, this.workflows.close()]);
     this.lease.release();
+    this.pairing.close();
     this.store.close();
   }
 
@@ -1809,6 +1831,7 @@ export class DurableControlPlane {
       session,
       bot: bots.find((bot) => bot.id === mentions[0]) ?? defaultBot,
       user: request.user ?? DEFAULT_OWNER_USER,
+      effort: session.isGroupChat ? undefined : request.effort,
       allowActions: allowActions && request.acceptToolEvents === true,
       allowVaultEndpoints,
       ...(request.voice ? { voice: request.voice } : {}),
@@ -2303,6 +2326,7 @@ export class DurableControlPlane {
         conversationId: asConversationId(turn.session.id),
         turnId: asTurnId(turn.id),
         prompt,
+        effort: turn.effort,
         signal: turn.controller.signal
       },
       (chunk) => {
@@ -2352,7 +2376,7 @@ export class DurableControlPlane {
       }
       const attempt = await this.consumeSingleTarget(
         target,
-        request,
+        index === 0 ? request : { ...request, effort: undefined },
         correlation,
         onProgress,
         allowVaultEndpoints

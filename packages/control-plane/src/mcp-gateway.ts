@@ -36,6 +36,7 @@ import {
 } from "./context.js";
 import { canonicalizeEgressHosts, parseEgressUrl } from "./egress.js";
 import { ControlPlaneError, describeError, parseInput } from "./errors.js";
+import { isGoogleServerId, readGoogleGrantRef } from "./google-services.js";
 import type { InferenceHookEngine } from "./hooks.js";
 import type { McpTransport } from "./mcp-transport.js";
 import { requireUsableSkill } from "./skills.js";
@@ -186,6 +187,8 @@ function childTraceparent(parent: string | undefined): string {
  *   allow the endpoint host, both when the server is saved and when it is called.
  * - An HTTP call covers its whole MCP session, including the DELETE that ends exactly that session
  *   on the same endpoint. The DELETE is recorded in both logs.
+ * - Only the Google connector registers or deletes the built-in Google servers, through
+ *   `registerBuiltInServer` and `deleteBuiltInServer`. The owner can only enable or disable them.
  * - `issueCapability` issues the token of an approved call ahead of time. It expires after
  *   `CAPABILITY_TOKEN_TTL_MS`, and only `invoke` with the same request can spend it.
  * - `invoke` throws `forbidden` for blocked calls, and records every outcome in both logs.
@@ -198,6 +201,13 @@ export class McpGateway {
   }
 
   registerServer(input: CreateMcpServerRequest): McpServerRecord {
+    if (isGoogleServerId(input.id)) {
+      throw new ControlPlaneError("forbidden", `'${input.id}' is reserved. Connect Google instead.`);
+    }
+    return this.registerBuiltInServer(input);
+  }
+
+  registerBuiltInServer(input: CreateMcpServerRequest): McpServerRecord {
     const { store } = this.deps.context;
     const request = parseInput(CreateMcpServerRequestSchema, input);
     const createdAtIso = this.nowIso();
@@ -225,6 +235,10 @@ export class McpGateway {
     const patch = parseInput(PatchMcpServerRequestSchema, input);
     return store.transaction(() => {
       const current = this.requireServer(id);
+      const changesOnlyEnabled = Object.keys(patch).every((field) => field === "enabled");
+      if (readGoogleGrantRef(current) !== undefined && !changesOnlyEnabled) {
+        throw new ControlPlaneError("forbidden", `Only 'enabled' can change on '${id}'.`);
+      }
       const networkPolicy = patch.networkPolicy ?? current.networkPolicy;
       const inheritedHosts = networkPolicy === "allowlist" ? current.allowedHosts : [];
       const next = this.validate({
@@ -251,6 +265,15 @@ export class McpGateway {
   }
 
   deleteServer(id: string): void {
+    this.deps.context.store.transaction(() => {
+      if (readGoogleGrantRef(this.requireServer(id)) !== undefined) {
+        throw new ControlPlaneError("forbidden", `Disconnect Google to remove '${id}'.`);
+      }
+      this.deleteBuiltInServer(id);
+    });
+  }
+
+  deleteBuiltInServer(id: string): void {
     const { store } = this.deps.context;
     store.transaction(() => {
       this.requireServer(id);
@@ -783,11 +806,12 @@ export class McpGateway {
       );
     }
     this.assertCredential(server, "forbidden");
+    const method = readGoogleGrantRef(server) === undefined ? "POST" : "GET";
     const destination =
       server.vaultSecretId === undefined
-        ? `${url}#POST`
-        : `${url}#POST#secret=${encodeURIComponent(server.vaultSecretId)}`;
-    return { host, path, method: "POST", destination };
+        ? `${url}#${method}`
+        : `${url}#${method}#secret=${encodeURIComponent(server.vaultSecretId)}`;
+    return { host, path, method, destination };
   }
 
   private assertStdioAllowed(): void {

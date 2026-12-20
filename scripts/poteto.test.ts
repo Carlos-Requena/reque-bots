@@ -59,4 +59,18 @@ describe("requena-ctl poteto", () => {
       expect.stringContaining('"a step pstack never had" is not in any playbook it extends')
     ]);
   });
+
+  it("reads the required UI author from .agents/poteto-roles.md", () => {
+    decisions();
+    put(
+      ".agents/poteto-roles.md",
+      [
+        "| Role | Provider (`T3 Code`) | Model & Settings | Scope |",
+        "| :--- | :--- | :--- | :--- |",
+        "| **Visual Design, UI & 3D Ralsei-Bot** *(mandatory for edits)* | `codex` | `gpt-9-custom` (`reasoningEffort: \"high\"`) | UI |"
+      ].join("\n")
+    );
+
+    expect(potetoStatus(root).uiChanges.requiredAuthor).toBe("codex:gpt-9-custom");
+  });
 });

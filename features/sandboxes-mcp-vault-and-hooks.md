@@ -8,8 +8,9 @@
 - **Integration catalog**: `packages/shared/src/integrations.ts`, `packages/control-plane/src/integrations.ts`
 - **Write-Only AES-256-GCM Vault**: `packages/shared/src/vault.ts`, `packages/control-plane/src/vault.ts`, `packages/control-plane/src/vault-cipher.ts`
 - **HMAC Inference Hooks**: `packages/shared/src/hooks.ts`, `packages/control-plane/src/hooks.ts`, `packages/control-plane/src/hook-signature.ts`
+- **Direct Google connection**: `packages/shared/src/google.ts`, `packages/control-plane/src/google-*.ts`, `apps/daemon/src/google-routes.ts`
 - **Governed HTTP routes**: `apps/daemon/src/governed-routes.ts`, `apps/client/src/governed.ts`
-- **UI**: `apps/client/src/Computer.tsx`, `apps/client/src/Plugins.tsx`, `apps/client/src/Catalog.tsx`
+- **UI**: `apps/client/src/Computer.tsx`, `apps/client/src/Plugins.tsx`, `apps/client/src/Catalog.tsx`, `apps/client/src/GoogleConnect.tsx`
 
 ## Security Invariants
 - All governed endpoints (`/api/sandboxes*`, `/api/mcp*`, `/api/vault*`, `/api/hooks*`, `/api/rules`, and `mcp.*` approval decisions) require a valid `Authorization: Bearer <token>` even on loopback (`127.0.0.1`).
@@ -37,7 +38,24 @@ GitHub has a preset endpoint. Direct Gmail, Calendar and Drive templates require
 
 Newly discovered tools enter as `write` or `destructive`. A server's `readOnlyHint` supplies a suggestion only. Discovery preserves stricter existing classifications. Local filesystem access requires explicit stdio opt-in.
 
+## Direct Google connection
+
+On the Mac, open Plugins & Security → Catalog → Connect Google. Import the OAuth JSON for a Desktop app once, select the services you need and sign in through the system browser. The daemon encrypts the client and account credentials. Keep the downloaded JSON private. A warning after an account switch or disconnect means the previous grant may still need removal in [Google Account connections](https://myaccount.google.com/connections). Every `/api/google` route needs the owner token of the daemon itself.
+
+| Route | Behavior |
+| --- | --- |
+| `GET /api/google` | Returns `{ configured, connected, services, email?, pending, error? }`. |
+| `POST /api/google/configure` | Stores `{ clientId, clientSecret }`. A connected account locks the client ID. |
+| `POST /api/google/start` | Takes `{ services }` and returns the `{ url }` to open in the system browser. It is valid once, for 10 minutes. |
+| `POST /api/google/cancel`, `POST /api/google/disconnect` | End the sign-in, or delete the tokens and then revoke them at Google. |
+
+- The redirect lands on a temporary listener at `http://127.0.0.1:<random port>`, with PKCE, a one-shot state, and an exact Host and path.
+- Scopes: `gmail.readonly`, `calendar.events.readonly` (primary calendar), and `drive.metadata.readonly` (names and metadata, no file contents).
+- Each granted service becomes a built-in MCP server (`google-direct-gmail`, `google-direct-calendar`, `google-direct-drive`). Its read tools run at once, like any other read tool, unless an `ask_first` rule matches. A new sign-in or a disconnection voids earlier approvals.
+- The Gmail, Calendar and Drive APIs must be enabled in the Google Cloud project. Google ends refresh tokens after 7 days while the consent screen of an external project is in "Testing".
+
 ## Verification
+- Google suites: `packages/control-plane/src/google.test.ts` and `apps/daemon/src/google-routes.test.ts`. They simulate Google; no real account has been tested.
 - Catalog and discovery suites: `packages/control-plane/src/integrations.test.ts` and `apps/daemon/src/integrations-routes.test.ts`.
 - Unit/integration suites: `packages/sandbox/src/zone-driver.test.ts`, `packages/control-plane/src/egress.test.ts`, `packages/control-plane/src/governed-egress.test.ts`, `packages/control-plane/src/chat-bridge.test.ts`, `apps/daemon/src/governed-routes.test.ts`, `apps/daemon/src/docker-transport.test.ts`, `apps/daemon/src/sandbox-egress-proxy.test.ts`, `apps/daemon/src/tls-client-hello.test.ts`.
 - End-to-end verification: `pnpm verify:e2e -- --json`.

@@ -582,3 +582,71 @@ describe("AsyncEventQueue", () => {
     expect(seen).toEqual([1]);
   });
 });
+
+describe("Subscription metadata", () => {
+  it("fetches only the catalog and limits, coalesces requests and filters private or invalid fields", async () => {
+    const resetsAt = Math.floor(Date.now()/1000) + 300;
+    const runner = new ScriptedRunner(() => splitEvery(jsonLines(
+      { id: 1, result: { codexHome: "private-path" } },
+      { id: 3, result: { data: [
+        { model: "model-one", supportedReasoningEfforts: [{reasoningEffort:"high"},{reasoningEffort:"invalid"}] },
+        { model: "hidden", hidden: true }, { model: "bad model" }
+      ] } },
+      { id: 2, result: { accountId: "private-account", rateLimits: {
+        primary: { windowDurationMins: 300, usedPercent: 27, resetsAt },
+        secondary: { windowDurationMins: 10080, usedPercent: 40, resetsAt: 1 }
+      } } }
+    ), 13));
+    const adapter = new CodexCliAdapter({runner});
+    const [one,two] = await Promise.all([adapter.subscription(),adapter.subscription()]);
+    expect(one).toEqual(two);
+    expect(one).toEqual({
+      models:[{id:"model-one",efforts:["high"]}],
+      windows:[{minutes:300,remaining:73,resetsAt}],
+      checkedAt:expect.any(Number)
+    });
+    expect(runner.requests).toHaveLength(1);
+    const first = runner.requests[0];
+    expect(first?.args).toEqual(["app-server","--stdio"]);
+    expect(first?.stdin).toContain("account/rateLimits/read");
+    expect(first?.stdin).not.toContain("turn/start");
+  });
+
+  it("never infers a full quota from an unavailable command or missing usage", async () => {
+    const runner = new ScriptedRunner(() => [new ProcessRunError("not_found","unavailable")]);
+    const adapter = new CodexCliAdapter({runner});
+    expect(await adapter.subscription()).toMatchObject({windows:[],models:[]});
+  });
+
+  it("uses only reported Claude windows and drops stale snapshots without starting another turn", async () => {
+    const resetsAt = Math.floor(Date.now()/1000) + 3600;
+    const limits = [
+      {rateLimitType:"seven_day",utilization:0.25,resetsAt},
+      {rateLimitType:"five_hour",utilization:1,resetsAt},
+      {rateLimitType:"extra",utilization:0.5,resetsAt}
+    ];
+    const runner = new ScriptedRunner(() => [stdout(jsonLines(
+      ...limits.map(rate_limit_info=>({type:"rate_limit_event",rate_limit_info})),
+      {type:"result",result:"ok",usage:{}}
+    )),EXIT_OK]);
+    const adapter = new ClaudeCliAdapter({runner});
+    expect((await adapter.subscription()).windows).toEqual([]);
+    await collect(adapter.runTurn(turnRequest("claude")));
+    expect((await adapter.subscription()).windows).toEqual([
+      {minutes:300,remaining:0,resetsAt},{minutes:10080,remaining:75,resetsAt}
+    ]);
+    vi.useFakeTimers();
+    try {
+      vi.advanceTimersByTime(16*60_000);
+      expect((await adapter.subscription()).windows).toEqual([]);
+    } finally {vi.useRealTimers();}
+    expect(runner.requests).toHaveLength(1);
+  });
+
+  it("passes the selected effort to the CLI as a separate argument", async () => {
+    const runner = new ScriptedRunner(() => [EXIT_OK]);
+    await collect(new CodexCliAdapter({runner}).runTurn(turnRequest("codex",{effort:"high"})));
+    expect(runner.requests[0]?.args).toContain("model_reasoning_effort=high");
+    expect(runner.requests[0]?.args).toContain("--ignore-user-config");
+  });
+});

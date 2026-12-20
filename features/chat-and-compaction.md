@@ -3,7 +3,7 @@
 ## Entry Points
 - **Compaction and prompt budget**: `packages/control-plane/src/compaction.ts`, `packages/control-plane/src/prompt.ts`, `packages/control-plane/src/text.ts`
 - **Turn streaming**: `packages/control-plane/src/durable.ts`, `apps/daemon/src/sse.ts`
-- **Chat UI**: `apps/client/src/Chat.tsx`, `apps/client/src/conversation.ts`, `apps/client/src/useWorkspace.ts`
+- **Chat UI**: `apps/client/src/Chat.tsx`, `apps/client/src/ChatControls.tsx`, `apps/client/src/conversation.ts`, `apps/client/src/useWorkspace.ts`
 - **Disconnected preview**: `apps/client/src/preview.ts`, `apps/client/src/previewControls.ts`
 
 ## Sub-features
@@ -16,7 +16,8 @@
 
 1. Open Requena_Bots (`pnpm dev:daemon` + `pnpm dev:client`, or native macOS Tauri app).
 2. Select any specialist bot from the Grok Bot sidebar (`Research Bot`, `Copy Bot`, `Code Bot`, `Design Bot`, `Ops Bot`).
-3. Type a message in the rounded pill composer and click Send (or open the Context window gauge in the header to trigger `Compact` or `New session`).
+3. In a direct chat, use the header model selector to change which provider and model the bot will use on its next turn. The primary route persists and the reasoning setting lasts for this app session. Group handoffs and fallback targets use their own defaults.
+4. Use the ring beside Send to see the estimated active conversation size, compact now, start a new chat or view session history. The bar counts active messages and the compacted summary against the bot’s compaction threshold. Provider-reported input and output for a completed turn appear separately.
 
 ## Driving it with requena-ctl
 

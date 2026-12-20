@@ -22,6 +22,7 @@ import {
   type VaultSecretMetadata
 } from "@requena-bots/shared";
 import { Resource, text, useReturnFocus, type Actions, type ToolProps } from "./Controls.js";
+import { GoogleConnect } from "./GoogleConnect.js";
 import { Credential, credentialPrefix, httpsHost, readCredential } from "./Credentials.js";
 import type { Daemon } from "./daemonClient.js";
 
@@ -221,6 +222,8 @@ function Browse({
   const focus = useReturnFocus();
   const [query, search] = useState("");
   const entry = entries.find((item) => item.id === selected);
+  const google =
+    props.api?.localOwner && "google workspace gmail calendar drive".includes(query.trim().toLowerCase());
   const order = Object.keys(cards);
   const items = entries
     .filter((item) => {
@@ -252,6 +255,7 @@ function Browse({
           onChange={(e) => search(e.target.value)}
         />
       </label>
+      {google && props.api && <GoogleConnect api={props.api} />}
       {(["Google Workspace", "More integrations"] as const).map((group) => {
         const groupItems = items.filter(
           (item) => (group === "Google Workspace") === (item.category === "google_workspace")
@@ -259,7 +263,7 @@ function Browse({
         return (
           groupItems.length > 0 && (
             <section key={group} className="catalog-group">
-              <h3>{group}</h3>
+              <h3>{group === "Google Workspace" ? "Google Workspace · Manual MCP" : group}</h3>
               {groupItems.map((item) => (
                 <button
                   key={item.id}
@@ -286,7 +290,7 @@ function Browse({
           )
         );
       })}
-      {!items.length && <small role="status">No matching integrations.</small>}
+      {!items.length && !google && <small role="status">No matching integrations.</small>}
     </>
   );
 }

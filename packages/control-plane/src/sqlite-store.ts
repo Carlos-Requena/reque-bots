@@ -520,6 +520,14 @@ function applyProviderEndpoints(database: DatabaseSync): void {
   addTextColumn(database, "bots", "fallback_chain_json");
 }
 
+const GOOGLE_OAUTH_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS google_oauth (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  sealed_client TEXT NOT NULL,
+  sealed_connection TEXT
+) STRICT;
+`;
+
 /** One step per schema version. Released steps never change; add a new one instead. */
 export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(INITIAL_SCHEMA_SQL),
@@ -933,6 +941,12 @@ export interface HookTrial {
   readonly leasedUntilIso: string;
 }
 
+/** The Google OAuth client and its connection, each sealed on its own by the vault cipher. */
+export interface SealedGoogleOAuth {
+  readonly sealedClient: string;
+  readonly sealedConnection?: string;
+}
+
 /** Everything a capability token authorizes. An absent skill hash is stored as an empty string. */
 export interface CapabilityBinding {
   readonly approvalId: string;
@@ -983,6 +997,7 @@ export class SqliteStore {
       for (const migration of MIGRATIONS.slice(version)) {
         migration(this.db);
       }
+      this.db.exec(GOOGLE_OAUTH_SCHEMA_SQL);
       this.db.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
     });
   }
@@ -1684,9 +1699,37 @@ export class SqliteStore {
   hasSealedValues(): boolean {
     const row = this.row(
       `SELECT EXISTS (SELECT 1 FROM vault_secrets) OR EXISTS (SELECT 1 FROM inference_hooks)
-         OR EXISTS (SELECT 1 FROM routine_triggers WHERE sealed_secret IS NOT NULL) AS found`
+         OR EXISTS (SELECT 1 FROM routine_triggers WHERE sealed_secret IS NOT NULL)
+         OR EXISTS (SELECT 1 FROM google_oauth) AS found`
     );
     return row?.["found"] === 1;
+  }
+
+  getGoogleOAuth(): SealedGoogleOAuth | undefined {
+    const row = this.row("SELECT sealed_client, sealed_connection FROM google_oauth WHERE id = 1");
+    const sealedConnection = optional(row?.["sealed_connection"]);
+    return row === undefined
+      ? undefined
+      : {
+          sealedClient: String(row["sealed_client"]),
+          ...(sealedConnection === undefined ? {} : { sealedConnection: String(sealedConnection) })
+        };
+  }
+
+  saveGoogleClient(sealedClient: string): void {
+    this.run(
+      `INSERT INTO google_oauth (id, sealed_client) VALUES (1, ?)
+       ON CONFLICT (id) DO UPDATE SET sealed_client = excluded.sealed_client`,
+      sealedClient
+    );
+  }
+
+  saveGoogleConnection(sealedConnection: string | null): void {
+    this.run("UPDATE google_oauth SET sealed_connection = ? WHERE id = 1", sealedConnection);
+  }
+
+  deleteGoogleOAuth(): void {
+    this.run("DELETE FROM google_oauth WHERE id = 1");
   }
 
   insertHook({ record, encryptedSecret }: SealedInferenceHook): void {

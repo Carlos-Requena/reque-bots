@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronLeft, Ellipsis, Gauge, Phone, Plus, Box, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronLeft, Ellipsis, Phone, Plus, Box, Square } from "lucide-react";
 import {
   ApprovalUserActionSchema,
   MAX_MESSAGE_CHARS,
@@ -9,7 +9,7 @@ import {
 } from "@requena-bots/shared";
 import { BotMark } from "./Avatar.js";
 import { canDecide } from "./daemonClient.js";
-import { tokenLabel } from "./preview.js";
+import { ModelPicker, ContextMeter, subscriptions } from "./ChatControls.js";
 import { Dictation, insertTranscript } from "./VoiceControls.js";
 import { describe, providers, type Workspace } from "./useWorkspace.js";
 
@@ -249,8 +249,6 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
   let depth = 0;
   const messages = current?.messages ?? [];
   const sample = !w.api && w.pending.some((a) => a.id === "sample");
-  const limit = bot.compaction.autoCompactAtTokens;
-  const tokens = session?.activeTokens ?? 0;
   const mark = (
     <BotMark
       appearance={w.markAppearance(bot)}
@@ -309,6 +307,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           </b>
         </button>
         <div className="utilities">
+          {!group && <ModelPicker key={bot.id} w={w} />}
           <button
             className="icon call-trigger"
             title="Call"
@@ -317,19 +316,8 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
             disabled={busy || dictating || !!disabled}
             onClick={() => open("Call")}
           >
-            <Phone /><span>Call</span>
-          </button>
-          <button
-            className="meter"
-            title="Context window"
-            aria-label={`Context window, ${tokens} of ${limit} tokens`}
-            onClick={() => open("Context window")}
-          >
-            <Gauge />
-            <span>
-              {tokenLabel(tokens)}
-              <span className="limit"> / {tokenLabel(limit)}</span>
-            </span>
+            <Phone />
+            <span>Call</span>
           </button>
           <button
             className="dock-toggle"
@@ -349,7 +337,10 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
         <div className="banner">
           {providers[bot.provider]} is unavailable.
           {w.providers
-            .filter((p) => p.available && p.provider !== bot.provider)
+            .filter(
+              (p) =>
+                p.available && p.provider !== bot.provider && subscriptions.some((id) => id === p.provider)
+            )
             .map((p) => (
               <button
                 key={p.provider}
@@ -466,7 +457,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
         className="composer"
         onSubmit={(e) => {
           e.preventDefault();
-          send();
+          if (e.target === e.currentTarget) send();
         }}
       >
         <button type="button" className="icon" title="Chat tools" onClick={() => open("Tools")}>
@@ -495,6 +486,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
             send();
           }}
         />
+        <ContextMeter w={w} more={() => open("Context window")} />
         {!covered && !busy && (
           <Dictation
             key={key}

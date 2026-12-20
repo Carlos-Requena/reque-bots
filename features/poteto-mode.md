@@ -26,7 +26,8 @@ Developer workflow, not a product feature. pstack is vendored unchanged; Requena
 - `pnpm lint` runs `check-playbooks` against `.agents/playbooks/`.
 - Project playbooks anchor on vendored step text; `check-playbooks.mjs` reports drift after a pstack update.
 - The gate is a guide for cooperating agents, not a security boundary: it does not resist a model that forges rows.
-- The UI-author rule (`codex:gpt-6.3-astra`) is reported by `requena-ctl poteto`, not enforced: git does not record which model wrote a file.
+- `.agents/poteto-roles.md` is the single source of concrete model names. `pnpm lint` fails if those IDs (or standard GPT/Claude/Gemini model IDs) are hardcoded in `AGENTS.md`, `README.md`, markdown files under `features/` or `.agents/` (excluding `.agents/poteto-roles.md`), or `scripts/requena-ctl.mjs`.
+- The UI-author rule (read from the **Visual Design, UI & 3D Ralsei-Bot** row of `.agents/poteto-roles.md`) is reported by `requena-ctl poteto`, not enforced: git does not record which model wrote a file.
 
 ## Verification
 

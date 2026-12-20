@@ -40,12 +40,13 @@ const GOVERNED_GROUPS: ReadonlySet<string> = new Set([
   "pages",
   "proactivity",
   "provider-endpoints",
-  "integrations"
+  "integrations",
+  "google"
 ]);
 
 /**
  * Tells whether a decoded path belongs to a privileged route group: sandboxes, MCP, vault, hooks,
- * approval rules, skills, routines, pages, or proactivity, which includes the proactivity routes of
+ * approval rules, skills, routines, pages, Google, or proactivity, which includes the proactivity routes of
  * a bot. These need a bearer token even on loopback, because any local process can reach them.
  */
 export function isGovernedPath(segments: readonly string[]): boolean {
@@ -162,6 +163,7 @@ export function createMcpRoutes(controlPlane: DurableControlPlane): readonly Rou
     }),
     route("POST", "/api/mcp/servers/:id/discover", async (context) => {
       const body = parseInput(DiscoverMcpToolsRequestSchema, await context.readOptionalBody());
+      if (body.apply) context.requireMcpDefinitionAccess();
       return json(await controlPlane.discoverMcpTools(param(context, "id"), body));
     })
   ];

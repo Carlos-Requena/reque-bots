@@ -21,6 +21,9 @@ import {
   SessionDetailSchema,
   SessionRecordSchema,
   SubscriptionProviderSchema,
+  SubscriptionSnapshotSchema,
+  type Effort,
+  type SubscriptionProvider,
   TeamKnowledgeProposalSchema,
   type ApprovalUserAction,
   type BotMemoryCategory,
@@ -38,6 +41,7 @@ import {
   type VoiceEmotion,
   type VoiceReplyRequest
 } from "@requena-bots/shared";
+import { access, iosKeychain, pairingOrigin, restoreDevice } from "./access.js";
 import { connections, governed } from "./governed.js";
 import { INITIAL_CLIENT_SHELL } from "./index.js";
 
@@ -47,6 +51,8 @@ export const rateLimit = "429 · Automation run rate limit exceeded. This run wi
 export interface Connection {
   url: string;
   token: string;
+  paired?: boolean;
+  sessionOnly?: boolean;
 }
 
 export const localDaemon: Connection = { url: INITIAL_CLIENT_SHELL.daemonBaseUrl, token: "" };
@@ -144,7 +150,8 @@ function isManagedLoopbackOrigin(value: unknown): value is string {
 }
 
 export async function desktopConnection(connection: Connection): Promise<Connection> {
-  if (connection.token || connection.url !== localDaemon.url) return connection;
+  if (connection.paired) return restoreDevice(connection);
+  if (connection.token || connection.url !== localDaemon.url || iosKeychain()) return connection;
   const bridge: unknown = Reflect.get(globalThis, "__TAURI_INTERNALS__");
   if (!bridge || typeof bridge !== "object" || !("invoke" in bridge) || typeof bridge.invoke !== "function")
     return connection;
@@ -188,9 +195,14 @@ function parseScheduler(value: unknown) {
 
 export type Scheduler = ReturnType<typeof parseScheduler>;
 
-function parseHealth(value: unknown) {
+function parseHealth(value: unknown, paired = false) {
   if (field(value, "status") !== "ok") throw new Error("Daemon health check failed.");
-  if (field(value, "authenticated") !== true) throw new Error("Check the bearer token in Settings.");
+  if (field(value, "authenticated") !== true)
+    throw new Error(
+      paired
+        ? "Access expired or revoked. Forget this Mac and scan a new code."
+        : "Check the bearer token in Settings."
+    );
   const providers = field(value, "providers");
   if (!Array.isArray(providers)) throw new Error("Missing provider health.");
   const statuses = providers.map((item: unknown): ProviderHealthStatus => {
@@ -281,7 +293,7 @@ export async function readEvents(
 }
 
 export function daemonClient(connection: Connection, signal?: AbortSignal, transport = fetch) {
-  const origin = daemonOrigin(connection.url);
+  const origin = connection.paired ? pairingOrigin(connection.url) : daemonOrigin(connection.url);
   const token = connection.token.trim();
   async function request<T>(
     path: string,
@@ -317,6 +329,14 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
           409: "The session is busy or this record changed. Refresh and retry.",
           413: "Message too long. Send a shorter message."
         };
+        if (connection.paired && response.status === 401)
+          throw new DaemonError("Access expired or revoked. Forget this Mac and scan a new code.");
+        if (path.startsWith("google") || path.startsWith("pairing")) {
+          if (response.status === 401 || response.status === 403)
+            throw new DaemonError("Access denied. Check the Mac connection or start a new pairing.");
+          if (response.status === 429) throw new DaemonError("Too many attempts. Please wait and try again.");
+          throw new DaemonError(message[response.status] ?? "Request failed. Check the Mac and try again.");
+        }
         const detail = await errorMessage(response, token);
         const credential =
           data && typeof data === "object"
@@ -344,9 +364,17 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
   }
   const sessionPath = (id: string) => "sessions/" + segment(id);
   return {
+    localOwner:
+      !!token &&
+      !connection.paired &&
+      !iosKeychain() &&
+      ["127.0.0.1", "localhost"].includes(new URL(origin).hostname),
+    access: access(json),
+    subscription: async (provider: SubscriptionProvider) =>
+      SubscriptionSnapshotSchema.parse(await json("subscriptions/" + segment(provider))),
     ...governed(json, segment),
     ...connections(json, segment),
-    health: async () => parseHealth(await json("health")),
+    health: async () => parseHealth(await json("health"), connection.paired),
     bots: async () => BotProfileSchema.array().parse(field(await json("bots"), "bots")),
     createBot: async (bot: BotProfile) =>
       BotProfileSchema.parse(await json("bots", "POST", BotProfileSchema.parse(bot))),
@@ -378,6 +406,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       emit: (e: ChatStreamEvent) => void,
       turnSignal?: AbortSignal,
       members?: readonly string[],
+      effort?: Effort,
       voice?: VoiceReplyRequest
     ) {
       return request(
@@ -463,7 +492,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
           if (!failed && !completed) throw new Error(interrupted);
         },
         "POST",
-        SendMessageRequestSchema.parse({ content, botId, acceptToolEvents: true, voice }),
+        SendMessageRequestSchema.parse({ content, botId, acceptToolEvents: true, effort, voice }),
         turnSignal,
         true
       );

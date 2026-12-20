@@ -45,8 +45,10 @@ Bearer tokens must never cross a network in plaintext, so the daemon refuses to 
   pnpm dev:daemon --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem
   ```
 
+Once the Mac has an HTTPS address, [pair the iPhone with a QR code](features/device-pairing.md) instead of typing the token.
+
 `--allow-insecure-lan` turns the TLS requirement off. It exists for tests on an isolated network only, because anyone on the same network can then read the token.
 
 ### Providers
 
-Codex and Claude run read-only through their local CLIs. Antigravity turns are disabled because the `agy` CLI documents no mode that blocks every write.
+Codex and Claude run read-only through their local CLIs. A bot can also use an HTTP endpoint, such as Ollama, OpenAI or OpenRouter, and fall back to other providers when one runs out of quota or is down. See [memory-and-providers.md](features/memory-and-providers.md). Antigravity turns are disabled because the `agy` CLI documents no mode that blocks every write.

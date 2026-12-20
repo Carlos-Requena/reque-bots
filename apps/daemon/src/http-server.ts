@@ -1,3 +1,4 @@
+import { SubscriptionProviderSchema, SubscriptionSnapshotSchema } from "@requena-bots/shared";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync } from "node:fs";
@@ -65,6 +66,7 @@ import {
   type TlsCredentials
 } from "./config.js";
 import { DockerCliTransport } from "./docker-transport.js";
+import { createGoogleRoutes } from "./google-routes.js";
 import {
   createHookRoutes,
   createIntegrationRoutes,
@@ -81,6 +83,13 @@ import {
   isTrustedOrigin,
   parseBearer
 } from "./network.js";
+import {
+  createPairingRoutes,
+  isMcpDefinitionChange,
+  isOwnerOnlyPath,
+  isPairingExchange,
+  MAX_PAIRING_EXCHANGE_BYTES
+} from "./pairing-routes.js";
 import { json, param, route, type Route, type RouteResult } from "./routing.js";
 import { createVoiceRoutes, MAX_VOICE_BODY_BYTES, VOICE_TRANSCRIBE_PATH } from "./voice-routes.js";
 import { SandboxEgressProxy } from "./sandbox-egress-proxy.js";
@@ -98,6 +107,10 @@ import { SseWriter } from "./sse.js";
  * instead. `dangerouslyAllowUnauthenticatedGovernedRoutesForTests` opens them on a daemon without
  * a token, for unit tests only. `allowStdioMcpServers` is an administrative switch, off by default:
  * a stdio MCP server runs a local command with the rights of the daemon.
+ *
+ * With a `bearerToken`, the token of a paired device opens the same routes, except `/api/pairing`
+ * and `/api/google`, which only the daemon token opens, and MCP server definitions while stdio
+ * servers are allowed. A phone claims a ticket and polls for its token without any credential.
  *
  * `schedulerIntervalMs` starts due routines on that interval while the daemon listens, and 0, the
  * default, leaves that to `POST /api/routines/tick`. `GET /api/health` reports the scheduler only to a
@@ -209,7 +222,7 @@ function decodePath(pathname: string): readonly string[] {
   }
 }
 
-async function readJsonBody(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
+async function readJsonBody(request: IncomingMessage, maxBytes: number): Promise<unknown> {
   const mediaType = request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
   if (mediaType !== "application/json") {
     throw new HttpError(415, "unsupported_media_type", "Send the body as application/json.");
@@ -518,22 +531,38 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     tick: () => controlPlane.tickRoutines(),
     logError
   });
+  const deviceStreams = new Map<ServerResponse, string>();
+  const disconnectRevokedDevices = (): void => {
+    for (const [response, deviceId] of deviceStreams) {
+      if (!controlPlane.pairing.isActive(deviceId)) {
+        response.destroy();
+      }
+    }
+  };
   const voice = options.voice ?? createVoiceEngines();
   const routes = [
     ...createRoutes(controlPlane, createProviderHealthCache(providers), () =>
       scheduler.getSchedulerStatus()
     ),
     ...createVoiceRoutes(voice),
+    route("GET", "/api/subscriptions/:provider", async (context) => {
+      if (!context.hasVerifiedBearer) throw new HttpError(401, "unauthorized", "Sign in first.");
+      const provider = parseInput(SubscriptionProviderSchema, param(context,"provider"));
+      const details = await providers.get(provider).subscription?.();
+      return json(SubscriptionSnapshotSchema.parse(details ?? {models: [], windows: [], checkedAt: Date.now()}));
+    }),
     ...createSandboxRoutes(controlPlane, { zones: sandboxes, transport: sandboxTransport }),
     ...createMcpRoutes(controlPlane),
     ...createIntegrationRoutes(controlPlane),
+    ...createGoogleRoutes(controlPlane, token),
     ...createVaultRoutes(controlPlane),
     ...createProviderEndpointRoutes(controlPlane),
     ...createHookRoutes(controlPlane),
     ...createSkillRoutes(controlPlane),
     ...createRoutineRoutes(controlPlane),
     ...createProactivityRoutes(controlPlane),
-    ...createPageRoutes(controlPlane)
+    ...createPageRoutes(controlPlane),
+    ...createPairingRoutes(controlPlane, disconnectRevokedDevices)
   ];
   const streams = new Set<Promise<void>>();
 
@@ -567,10 +596,29 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     response.writeHead(204).end();
   }
 
+  function isOwner(request: IncomingMessage): boolean {
+    return token.length > 0 && isAuthorized(request.headers.authorization, token);
+  }
+
+  function pairedDeviceId(request: IncomingMessage): string | undefined {
+    return token.length === 0 || isOwner(request)
+      ? undefined
+      : controlPlane.pairing.authenticate(parseBearer(request.headers.authorization));
+  }
+
   function hasGovernedAccess(request: IncomingMessage): boolean {
     return token.length === 0
       ? options.dangerouslyAllowUnauthenticatedGovernedRoutesForTests === true
-      : isAuthorized(request.headers.authorization, token);
+      : isOwner(request) || pairedDeviceId(request) !== undefined;
+  }
+
+  function assertOwner(request: IncomingMessage, deviceId: string | undefined): void {
+    if (deviceId !== undefined) {
+      throw new HttpError(403, "forbidden", "A paired device cannot use this route.");
+    }
+    if (!isOwner(request)) {
+      throw new HttpError(401, "unauthorized", "This route needs the daemon token of the owner.");
+    }
   }
 
   function assertGovernedAccess(request: IncomingMessage): void {
@@ -670,38 +718,76 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     }
 
     const [pathname = "/", search = ""] = (request.url ?? "/").split("?", 2);
-    const hasVerifiedBearer =
-      token.length > 0 && isAuthorized(request.headers.authorization, token);
+    const deviceId = pairedDeviceId(request);
+    const hasVerifiedBearer = isOwner(request) || deviceId !== undefined;
     const isAuthenticated = token.length === 0 || hasVerifiedBearer;
+    const isExchange = isPairingExchange(method, pathname);
     const isOpen =
-      (method === "GET" && pathname === HEALTH_PATH) || isWebhookDelivery(method, pathname);
+      (method === "GET" && pathname === HEALTH_PATH) ||
+      isWebhookDelivery(method, pathname) ||
+      isExchange;
     if (!isAuthenticated && !isOpen) {
       throw new HttpError(401, "unauthorized", "A valid bearer token is required.");
     }
 
     const segments = decodePath(pathname);
+    if (!isOpen && isOwnerOnlyPath(segments)) {
+      assertOwner(request, deviceId);
+    }
+    const requireMcpDefinitionAccess = () => {
+      if (deviceId !== undefined && options.allowStdioMcpServers === true) {
+        throw new HttpError(
+          403,
+          "forbidden",
+          "A paired device cannot change MCP servers while stdio servers are allowed."
+        );
+      }
+    };
+    if (isMcpDefinitionChange(method, segments)) requireMcpDefinitionAccess();
     if (isGovernedPath(segments)) {
       assertGovernedAccess(request);
     }
     const match = findRoute(method, pathname, segments);
-    await writeResult(
-      response,
-      await match.route.handle({
+    const checkDevice = () => {
+      if (deviceId !== undefined && !controlPlane.pairing.isActive(deviceId)) {
+        throw new HttpError(401, "unauthorized", "This device was revoked.");
+      }
+    };
+    const readBody = async (): Promise<unknown> => {
+      const body = await readJsonBody(
+        request,
+        isExchange
+          ? MAX_PAIRING_EXCHANGE_BYTES
+          : method === "POST" && pathname === VOICE_TRANSCRIBE_PATH
+            ? MAX_VOICE_BODY_BYTES
+            : MAX_BODY_BYTES
+      );
+      checkDevice();
+      return body;
+    };
+    let result: RouteResult;
+    try {
+      result = await match.route.handle({
         params: match.params,
         query: new URLSearchParams(search),
         isAuthenticated,
         hasVerifiedBearer,
         presentedBearer: parseBearer(request.headers.authorization),
+        remoteAddress: request.socket.remoteAddress ?? "",
         hasGovernedAccess: hasGovernedAccess(request),
         requireGovernedAccess: () => assertGovernedAccess(request),
-        readBody: () =>
-          readJsonBody(
-            request,
-            method === "POST" && pathname === VOICE_TRANSCRIBE_PATH ? MAX_VOICE_BODY_BYTES : MAX_BODY_BYTES
-          ),
-        readOptionalBody: async () => (hasBody(request) ? readJsonBody(request) : {})
-      })
-    );
+        requireMcpDefinitionAccess,
+        readBody,
+        readOptionalBody: async () => (hasBody(request) ? readBody() : {})
+      });
+    } finally {
+      checkDevice();
+    }
+    if (deviceId !== undefined && result.kind === "sse") {
+      deviceStreams.set(response, deviceId);
+      response.once("close", () => deviceStreams.delete(response));
+    }
+    await writeResult(response, result);
   }
 
   async function writeError(response: ServerResponse, error: unknown): Promise<void> {

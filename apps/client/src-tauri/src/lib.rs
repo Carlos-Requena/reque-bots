@@ -1,3 +1,4 @@
+mod access;
 #[cfg(desktop)]
 mod daemon;
 #[cfg(desktop)]
@@ -8,7 +9,14 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        daemon::get_local_daemon_connection
+        daemon::get_local_daemon_connection,
+        access::open_google
+    ]);
+    #[cfg(target_os = "ios")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        access::keychain::paired_token,
+        access::keychain::save_pairing,
+        access::keychain::forget_pairing
     ]);
     let app = builder
         .setup(|app| {

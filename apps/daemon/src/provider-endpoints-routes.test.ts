@@ -87,6 +87,18 @@ describe("Provider endpoint daemon routes", () => {
     return { url: address.url, server };
   }
 
+  it("protects subscription details even on loopback and validates the provider", async () => {
+    const local = await startDaemon();
+    expect((await fetch(local.url + "/api/subscriptions/codex")).status).toBe(401);
+    const {url} = await startDaemon({bearerToken:TOKEN});
+    const headers = { authorization: "Bearer " + TOKEN };
+    expect((await fetch(url + "/api/subscriptions/codex")).status).toBe(401);
+    expect((await fetch(url + "/api/subscriptions/invalid", {headers})).status).toBe(400);
+    const response = await fetch(url + "/api/subscriptions/codex", {headers});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({models:[],windows:[]});
+  });
+
   it("requires a bearer token on loopback for provider-endpoints and bot fallback configuration", async () => {
     const { url } = await startDaemon();
 

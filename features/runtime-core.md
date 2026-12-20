@@ -16,6 +16,7 @@ The modules that every feature shares. A module belongs here only if no single f
 - State lives in one SQLite file in WAL mode. Migrations run in order and set `user_version`.
 - Each control plane holds an OS file lock next to the database. The kernel drops it when the process dies, so another runtime can take over its unfinished steps.
 - A completed workflow step never runs again.
+- The daemon checks the paired device again after receiving the request body and before returning a result. [Pairing](device-pairing.md) and [Google account management](sandboxes-mcp-vault-and-hooks.md) require the owner credential, except for the two public pairing exchanges.
 - `scripts/check-boundaries.mjs` is the only definition of which workspace may import which.
 
 ## Verification

@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkDecisions, checkFeatureMaps, MAX_OPEN_PHASES } from "./check-features.mjs";
+import { checkDecisions, checkFeatureMaps, checkModelSources, MAX_OPEN_PHASES } from "./check-features.mjs";
 
 const HEADER = "ts\tphase\tdecision\twhy\tevidence\tresult\tauthor\tauditor\tref";
 const NOW = "2026-12-20T13:30:00+01:00";
@@ -102,6 +102,43 @@ describe("feature maps match the code", () => {
     put("features/README.md", "[chat](chat.md) [later](later.md)\n");
     put("features/later.md", "# Later\n\nStatus: paused\n");
     expect(messages()).toEqual([]);
+  });
+});
+
+describe("single source of model names", () => {
+  it("allows model IDs in .agents/poteto-roles.md and rejects duplicates elsewhere", () => {
+    put(
+      ".agents/poteto-roles.md",
+      [
+        "| Role | Provider (`T3 Code`) | Model & Settings | Scope |",
+        "| :--- | :--- | :--- | :--- |",
+        "| **Visual Design, UI & 3D Ralsei-Bot** *(mandatory for edits)* | `codex` | `custom-ui-model` (`reasoningEffort: \"high\"`) | UI |"
+      ].join("\n")
+    );
+    expect(checkModelSources(root)).toEqual([]);
+
+    put("AGENTS.md", `Use ${CODEX.slice(6)} and custom-ui-model.\n`);
+    expect(checkModelSources(root).map(({ file, message }) => `${file}: ${message}`)).toEqual([
+      expect.stringContaining("AGENTS.md: Hardcoded model 'gpt-6.2-sol'"),
+      expect.stringContaining("AGENTS.md: Hardcoded model 'custom-ui-model'")
+    ]);
+  });
+
+  it("reports a missing role matrix file or a missing parseable UI row", () => {
+    expect(checkModelSources(root)).toEqual([
+      expect.objectContaining({
+        file: ".agents/poteto-roles.md",
+        message: expect.stringContaining("Missing .agents/poteto-roles.md")
+      })
+    ]);
+
+    put(".agents/poteto-roles.md", "# Roles\n");
+    expect(checkModelSources(root)).toEqual([
+      expect.objectContaining({
+        file: ".agents/poteto-roles.md",
+        message: expect.stringContaining("Visual Design, UI & 3D Ralsei-Bot")
+      })
+    ]);
   });
 });
 
