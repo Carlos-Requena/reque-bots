@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { BotVisualMood, TranscribeLanguage, VoiceCharacterId } from "@requena-bots/shared";
+import {
+  voiceStyleForEmotion, type BotVisualMood, type TranscribeLanguage, type VoiceCharacterId
+} from "@requena-bots/shared";
+import { useSpeechPause } from "../avatar/speechPause.js";
 import { isCompanionModel, type Model } from "../preferences.js";
 import type { VideoCharacterId } from "../avatar/manifest.js";
 import type { Workspace } from "../useWorkspace.js";
@@ -21,8 +24,10 @@ export function callMood(state: CallState | null): BotVisualMood {
   if (!state) return "idle";
   if (state.phase === "failed") return "error";
   if (state.phase === "transcribing" || state.phase === "thinking") return "thinking";
-  if (state.phase === "speaking")
-    return state.emotion === "happy" ? "happy" : state.emotion === "annoyed" ? "working" : "idle";
+  if (state.phase === "speaking") {
+    const style = voiceStyleForEmotion(state.emotion);
+    return style === "happy" ? "happy" : style === "annoyed" ? "working" : "idle";
+  }
   return "idle";
 }
 
@@ -37,9 +42,12 @@ function transcriber(w: Workspace) {
  * Voice call with the selected bot: hands-free listening, local transcription, a spoken reply in
  * `character`'s voice and an AnalyserNode for lip sync. The turns also appear in the chat.
  */
-export function useVoiceCall(w: Workspace, character: VoiceCharacterId, language: TranscribeLanguage = "auto") {
+export function useVoiceCall(
+  w: Workspace, character: VoiceCharacterId, language: TranscribeLanguage = "auto", speechPauseDetection = true
+) {
   const [state, setState] = useState<CallState | null>(null);
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+  const isSpeechPaused = useSpeechPause(analyser, state?.phase === "speaking", { enabled: speechPauseDetection });
   const call = useRef<Call | null>(null);
   const latest = useRef(w);
   latest.current = w;
@@ -71,6 +79,7 @@ export function useVoiceCall(w: Workspace, character: VoiceCharacterId, language
   return {
     state,
     analyser,
+    isSpeechPaused,
     mood: callMood(state),
     active: state !== null && state.phase !== "ended" && state.phase !== "failed",
     start,

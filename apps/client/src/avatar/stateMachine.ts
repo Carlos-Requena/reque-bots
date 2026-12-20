@@ -1,6 +1,6 @@
 import {
   EMOTION_MAP, OFFERING_CLIP, THINKING_CLIP, resolveClipPool,
-  type AvatarEmotion, type AvatarEffect, type AvatarOverlay, type VideoCharacterId
+  type AvatarEmotion, type AvatarOverlay, type VideoCharacterId
 } from "./manifest.js";
 
 export type AvatarMode = "thinking" | "talking" | "offering" | "idle";
@@ -21,7 +21,6 @@ export interface AvatarTarget {
   crossfadeMs: number;
   playbackRate: number | undefined;
   overlay: AvatarOverlay | undefined;
-  effect: AvatarEffect | undefined;
   scale: number | undefined;
 }
 
@@ -47,7 +46,7 @@ export function resolveAvatarTarget(
   return {
     mode, clipKind, pool: resolveClipPool(characterId, clips, clipKind, failedClips),
     crossfadeMs: speechChange ? 135 : 180,
-    playbackRate: spec?.playbackRate, overlay: spec?.overlay, effect: spec?.effect, scale: spec?.scale
+    playbackRate: spec?.playbackRate, overlay: spec?.overlay, scale: spec?.scale
   };
 }
 

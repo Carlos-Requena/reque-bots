@@ -100,22 +100,11 @@
   filter: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .avatar-motion[data-effect="subtle-bounce"] { animation: avatar-bounce 1.2s ease-in-out infinite; }
-  .avatar-motion[data-effect="micro-shake"] { animation: avatar-shake .52s linear infinite; }
   .avatar-overlay:is([data-overlay="hearts"], [data-overlay="sparkles"]) {
     animation: avatar-glint 1.65s ease-in-out infinite alternate;
   }
   .avatar-overlay[data-overlay="tear"] { animation: avatar-tear 2.1s ease-in infinite; }
-  .video-avatar .avatar-motion[data-paused="true"],
   .video-avatar [data-paused="true"] + .avatar-overlay { animation-play-state: paused; }
-}
-@keyframes avatar-bounce {
-  20%, 60% { transform: translateY(-1.2%) scale(1.025); }
-  40% { transform: translateY(0); }
-}
-@keyframes avatar-shake {
-  10%, 30% { transform: translateX(-.5%) scale(1.01); }
-  20%, 40% { transform: translateX(.5%) scale(1.01); }
 }
 @keyframes avatar-glint {
   from { transform: rotate(-6deg) scale(.9); opacity: .8; }

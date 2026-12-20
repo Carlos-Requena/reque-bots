@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_MESSAGE_CHARS } from "@requena-bots/shared";
+import type * as Avatar from "./avatar/VideoAvatar.js";
+import { VideoAvatar } from "./avatar/VideoAvatar.js";
 import { Chat } from "./Chat.js";
 import { VoiceCall } from "./VoiceCall.js";
 import { insertTranscript, voiceHint } from "./VoiceControls.js";
@@ -10,6 +12,11 @@ import { useWorkspace } from "./useWorkspace.js";
 import type { CallState } from "./voice/call.js";
 import type * as VoiceHook from "./voice/useVoice.js";
 import { useDictation, useVoiceCall, voiceForVideoCharacter } from "./voice/useVoice.js";
+
+vi.mock("./avatar/VideoAvatar.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof Avatar>();
+  return { ...actual, VideoAvatar: vi.fn(actual.VideoAvatar) };
+});
 
 vi.mock("./voice/useVoice.js", async (importOriginal) => ({
   ...await importOriginal<typeof VoiceHook>(),
@@ -38,12 +45,12 @@ function Surface({ chat, group }: { chat: boolean; group: boolean }) {
   return <VoiceCall workspace={workspace} paused={false} close={vi.fn()} />;
 }
 
-function render(state = speaking, group = false, chat = false) {
+function render(state = speaking, group = false, chat = false, isSpeechPaused = false) {
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => key.startsWith("requena.model.") ? "mihari" : null
   });
   vi.mocked(useVoiceCall).mockReturnValue({
-    state, analyser: null, mood: "idle", active: state.phase !== "failed",
+    state, analyser: null, isSpeechPaused, mood: "idle", active: state.phase !== "failed",
     start: vi.fn(), end: vi.fn(), interrupt: vi.fn(), mute: vi.fn(), type: vi.fn()
   });
   return renderToStaticMarkup(<Surface chat={chat} group={group} />);
@@ -76,6 +83,21 @@ describe("voice call UI", () => {
     expect(voiceForVideoCharacter("mihari")).toBe("mihari");
     for (const id of ["azusa", "azusa-sleepy", "mio"] as const)
       expect(voiceForVideoCharacter(id)).toBe("azusa");
+  });
+  it("passes the 33-tag emotion, speech pauses and pending approvals to the companion", () => {
+    const html = render({ ...speaking, emotion: "furious" }, false, false, true);
+    expect(html).toContain('data-overlay="anger-vein"');
+    expect(vi.mocked(VideoAvatar).mock.lastCall?.[0]).toMatchObject({
+      emotion: "furious", isSpeaking: true, isThinking: false, isSpeechPaused: true, isAwaitingConfirmation: true
+    });
+  });
+  it("lets speech win over a pending approval and offers it as soon as the reply ends", () => {
+    expect(render()).toContain('data-mode="talking"');
+    const listening = { ...speaking, phase: "listening" as const };
+    expect(render(listening)).toContain('data-mode="offering"');
+    expect(vi.mocked(VideoAvatar).mock.lastCall?.[0]).toMatchObject({ isAwaitingConfirmation: true, isSpeaking: false });
+    expect(render(listening, true)).toContain('data-mode="idle"');
+    expect(vi.mocked(VideoAvatar).mock.lastCall?.[0]).toMatchObject({ isAwaitingConfirmation: false });
   });
   it.each(["thinking", "transcribing"] as const)("shows thinking while %s", (phase) => {
     expect(render({ ...speaking, phase })).toContain('data-mode="thinking"');

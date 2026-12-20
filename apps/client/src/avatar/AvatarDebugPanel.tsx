@@ -44,7 +44,7 @@ export function AvatarDebugPanel({ value, onChange, info, ...choice }: Character
         <b>{info ? `${info.layer} · ${info.clip}` : "Loading…"}</b>
         {info && <>
           <span>{info.mode} · Pool {info.poolCount} · {info.playbackRate.toFixed(2)}×</span>
-          <span>Overlay {info.overlay ?? "off"} · Effect {info.effect ?? "off"}</span>
+          <span>Overlay {info.overlay ?? "off"}</span>
           <span>Cooldown {info.cooldown}</span>
         </>}
       </div>

@@ -133,6 +133,44 @@ describe("voice call", () => {
     expect(call.state.phase).toBe("ended");
   });
 
+  it("keeps the 33-tag emotion for the companion, speaks its VOICEVOX style and resets it on the next turn", async () => {
+    let tag = "celebrate";
+    const { call, log, states } = setup({
+      events: async (onEvent) => {
+        onEvent({ type: "text_delta", text: `[EMOTION]: ${tag}\n[JP]: はい。\n[ES]: Sí.` } as ChatStreamEvent);
+        onEvent({ type: "turn_completed" } as ChatStreamEvent);
+      }
+    });
+    const spoken = () => log.filter((entry) => entry.startsWith("speak:")).at(-1);
+    await call.start();
+    await call.ask("¡Lo logramos!");
+    await settle();
+    expect(call.state.emotion).toBe("celebrate");
+    expect(spoken()).toBe("speak:happy:はい。");
+
+    tag = "furious";
+    const turn = call.ask("¿Otra vez?");
+    expect(call.state).toMatchObject({ phase: "thinking", emotion: "neutral" });
+    await turn;
+    await settle();
+    expect(call.state.emotion).toBe("furious");
+    expect(spoken()).toBe("speak:annoyed:はい。");
+
+    tag = "tired";
+    states.length = 0;
+    await call.ask("¿Cansada?");
+    await settle();
+    expect(states.find((s) => s.phase === "thinking")?.emotion).toBe("neutral");
+    expect(call.state.emotion).toBe("tired");
+    expect(spoken()).toBe("speak:shy:はい。");
+
+    tag = "ecstatic";
+    await call.ask("¿Y ahora?");
+    await settle();
+    expect(call.state.emotion).toBe("neutral");
+    expect(spoken()).toBe("speak:neutral:はい。");
+  });
+
   it("ignores empty transcripts and audio while muted", async () => {
     const { call, log, speakUp } = setup({ transcript: " … " });
     await call.start();
@@ -256,6 +294,10 @@ describe("dictation and mapping", () => {
     const base: CallState = { phase: "thinking", lines: [], emotion: "neutral", muted: false, level: 0, error: "" };
     expect(callMood(base)).toBe("thinking");
     expect(callMood({ ...base, phase: "speaking", emotion: "happy" })).toBe("happy");
+    expect(callMood({ ...base, phase: "speaking", emotion: "celebrate" })).toBe("happy");
+    expect(callMood({ ...base, phase: "speaking", emotion: "furious" })).toBe("working");
+    expect(callMood({ ...base, phase: "speaking", emotion: "cry" })).toBe("idle");
+    expect(callMood({ ...base, phase: "listening", emotion: "love" })).toBe("idle");
   });
 });
 

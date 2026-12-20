@@ -6,7 +6,7 @@
 - **Daemon routes**: `apps/daemon/src/voice-routes.ts`
 - **Prompt**: `packages/control-plane/src/prompt.ts`
 - **Client pipeline**: `apps/client/src/voice/audio.ts`, `apps/client/src/voice/devices.ts`, `apps/client/src/voice/call.ts`, `apps/client/src/voice/useVoice.ts`
-- **Call and dictation UI**: `apps/client/src/App.tsx`, `apps/client/src/Chat.tsx`, `apps/client/src/VoiceCall.tsx`, `apps/client/src/VoiceControls.tsx`, `apps/client/src/avatar/VideoAvatar.tsx`, `apps/client/src/style.css`
+- **Call and dictation UI**: `apps/client/src/App.tsx`, `apps/client/src/Chat.tsx`, `apps/client/src/VoiceCall.tsx`, `apps/client/src/VoiceControls.tsx`, `apps/client/src/avatar/VideoAvatar.tsx`, `apps/client/src/avatar/speechPause.ts`, `apps/client/src/style.css`
 
 ## What it does
 
@@ -14,8 +14,8 @@ Talk to a companion hands-free, or dictate a message, with speech recognised and
 
 1. **Listen.** The client opens the microphone with echo cancellation. An energy voice-activity detector with an adaptive noise floor cuts each utterance (120 ms to start, 750 ms of quiet to end, at least 350 ms, at most 30 s). The audio is resampled to 16 kHz mono PCM16 WAV.
 2. **Transcribe.** `POST /api/voice/transcribe` sends base64 WAV (up to 6 MiB, about 3 minutes) to `whisper-server` (whisper.cpp, `ggml-large-v3-turbo-q5_0`). Spanish, English and Japanese are detected automatically. Warm transcription takes about 1.2 s.
-3. **Reply.** The call sends the text as a normal chat turn with `voice: { character }`. The control plane then adds rules that make the bot answer in three lines: `[EMOTION]` (neutral, happy, shy or annoyed), `[JP]` (natural spoken Japanese, 1–3 sentences, English words in katakana) and `[ES]` (Spanish subtitles). The turn, its tool activity and approvals appear in the chat as usual.
-4. **Speak.** `createVoiceReplyParser` reads the stream. Each Japanese sentence goes to `POST /api/voice/speak` as soon as it ends, while subtitles stream. VOICEVOX synthesises the next sentence while the current one plays. Playback runs through an `AnalyserNode` that drives the companion's lip sync.
+3. **Reply.** The call sends the text as a normal chat turn with `voice: { character }`. The control plane then adds rules that make the bot answer in three lines: `[EMOTION]` (one of the 33 `AVATAR_EMOTIONS` tags, such as `neutral`, `celebrate`, `furious` or `cry`; an unknown tag becomes `neutral`), `[JP]` (natural spoken Japanese, 1–3 sentences, English words in katakana) and `[ES]` (Spanish subtitles). The turn, its tool activity and approvals appear in the chat as usual.
+4. **Speak.** `createVoiceReplyParser` reads the stream. Each Japanese sentence goes to `POST /api/voice/speak` as soon as it ends, while subtitles stream. VOICEVOX synthesises the next sentence while the current one plays. `voiceStyleForEmotion` reduces the tag to one of the four VOICEVOX styles below (for example `celebrate` → happy, `furious` → annoyed, `cry` → shy, `curious` → neutral), so `POST /api/voice/speak` still accepts only those four. Playback runs through an `AnalyserNode`. `useSpeechPause` reads its RMS level to close the companion's mouth during pauses in speech; pass `speechPauseDetection = false` to `useVoiceCall` to turn this off.
 5. **Dictate.** `useDictation` records until the user stops, then transcribes into the composer.
 
 | Companion | VOICEVOX voice | neutral / happy / shy / annoyed styles |
@@ -28,7 +28,7 @@ Other 3D models use Azusa's voice.
 
 ## In chat
 
-- Tap **Call** in the header to check the Mac's voice engines and request microphone access. The [saved companion](ralsei-3d-and-animated-bots.md) fills the screen. The current Spanish subtitle appears above the spoken Japanese line.
+- Tap **Call** in the header to check the Mac's voice engines and request microphone access. The [saved companion](ralsei-3d-and-animated-bots.md) fills the screen, shows the reply's emotion and offers with `Ofrecer.mp4` while this bot waits for an approval. The current Spanish subtitle appears above the spoken Japanese line.
 - **Mute** pauses listening. **Type** mutes the mic until you close the keyboard, restoring the previous mute setting. **Interrupt** stops the current reply. **End call** or Escape returns to chat.
 - Expand **Activity** for this conversation's pending approvals and five latest tool results or handoffs. It opens alongside the companion on wide desktops.
 - Tap the composer microphone to dictate, then tap Stop to insert the transcript at the cursor or replace the selection. Review the draft before sending. Cancel discards the recording. Dictation only requires Whisper.
@@ -52,6 +52,6 @@ The client synthesises one sentence at a time, the next while the current one pl
 
 ## Verification
 
-`apps/client/src/VoiceCall.test.tsx` checks the saved model, subtitles, microphone states, activity, setup hints and draft insertion. On iPhone, check both themes, the keyboard and safe areas. On desktop, tab through the call and press Escape to return focus to chat.
+`apps/client/src/VoiceCall.test.tsx` checks the saved model, the companion's emotion, speech-pause and approval signals, subtitles, microphone states, activity, setup hints and draft insertion. On iPhone, check both themes, the keyboard and safe areas. On desktop, tab through the call and press Escape to return focus to chat.
 
 Run `pnpm check`. `packages/shared/src/voice.test.ts` streams replies in several chunk sizes. `packages/providers/src/voice.test.ts` starts stand-in engines, transcribes and synthesises, and checks that they stop. `apps/daemon/src/voice-routes.test.ts` covers authentication, size limits and error mapping. `apps/client/src/voice/voice.test.ts` drives a whole call with fakes, including mute, empty transcripts and interruption. For a live check, start a daemon with a scratch database, call `/api/voice/speak` for each companion, convert the WAV to 16 kHz and transcribe it back. Microphone capture inside the Tauri app and on iPhone must be checked by hand.

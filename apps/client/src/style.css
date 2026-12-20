@@ -798,6 +798,7 @@ label {
   height: clamp(235px, 41dvh, 396px);
 }
 .studio:has(.avatar-debug) > .video-avatar {
+  pointer-events: auto;
   position: sticky;
   z-index: 1;
   top: 0;

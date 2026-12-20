@@ -7,7 +7,7 @@ import {
 } from "./stateMachine.js";
 import "./videoAvatar.css";
 
-export interface AvatarPlaybackInfo extends Pick<AvatarTarget, "mode" | "overlay" | "effect"> {
+export interface AvatarPlaybackInfo extends Pick<AvatarTarget, "mode" | "overlay"> {
   clip: string;
   layer: "A" | "B";
   poolCount: number;
@@ -59,14 +59,17 @@ export function VideoAvatar({
   const signal = useMemo(() => ({
     character, emotion, isThinking, isSpeaking, isSpeechPaused, isAwaitingConfirmation
   }), [character, emotion, isThinking, isSpeaking, isSpeechPaused, isAwaitingConfirmation]);
-  const [cooled, setCooled] = useState<AvatarSignal>();
+  const cooldownKey = useMemo(() => ({
+    character, emotion, isThinking, isSpeaking, isAwaitingConfirmation
+  }), [character, emotion, isThinking, isSpeaking, isAwaitingConfirmation]);
+  const [cooled, setCooled] = useState<typeof cooldownKey>();
   const cooling = !isThinking && !isSpeaking && !isAwaitingConfirmation && emotion !== "neutral";
-  const cooldown = !cooling ? "off" : cooled === signal ? "elapsed" : "running";
+  const cooldown = !cooling ? "off" : cooled === cooldownKey ? "elapsed" : "running";
   useEffect(() => {
     if (!cooling) return;
-    const timer = setTimeout(() => setCooled(signal), idleCooldownMs);
+    const timer = setTimeout(() => setCooled(cooldownKey), idleCooldownMs);
     return () => clearTimeout(timer);
-  }, [signal, cooling, idleCooldownMs]);
+  }, [cooldownKey, cooling, idleCooldownMs]);
 
   const first = useRef<HTMLVideoElement>(null);
   const second = useRef<HTMLVideoElement>(null);
@@ -77,6 +80,9 @@ export function VideoAvatar({
   useEffect(() => {
     if (info) onTelemetry?.(info);
   }, [info, onTelemetry]);
+  useLayoutEffect(() => {
+    lastSpeech.current = null;
+  }, [character]);
 
   useLayoutEffect(() => {
     if (!first.current || !second.current) return;
@@ -109,6 +115,7 @@ export function VideoAvatar({
       incoming.style.setProperty("--clip-scale", String(resolveClipScale(character, next.clip, target.scale)));
       play(incoming, stopped);
       if (switched) {
+        incoming.style.animation = "";
         incoming.style.animationDuration = active.current ? duration + "ms" : "0ms";
         incoming.dataset.layer = "front";
         outgoing.dataset.layer = "back";
@@ -121,8 +128,7 @@ export function VideoAvatar({
       if (target.clipKind === "talking") lastSpeech.current = next.clip;
       setInfo({
         clip: next.clip, layer: next.slot === 0 ? "A" : "B", poolCount: target.pool.length,
-        mode: target.mode, playbackRate: incoming.playbackRate, overlay: target.overlay,
-        effect: target.effect, cooldown
+        mode: target.mode, playbackRate: incoming.playbackRate, overlay: target.overlay, cooldown
       });
       if (!stopped && target.pool.length > 1) frame = requestAnimationFrame(watchEnd);
     }
@@ -138,9 +144,13 @@ export function VideoAvatar({
       incoming.dataset.layer = "hidden";
       incoming.autoplay = !stopped;
       incoming.muted = true;
+      const { character: owner, clip: buffered } = incoming.dataset;
       incoming.dataset.character = character;
-      incoming.dataset.clip = clip;
-      incoming.src = clipUrl(character, clip);
+      if (owner === character && buffered === clip && incoming.readyState >= 2) incoming.currentTime = 0;
+      else {
+        incoming.dataset.clip = clip;
+        incoming.src = clipUrl(character, clip);
+      }
       function ready() {
         if (request !== epoch || incoming.readyState < 2 || pending !== incoming) return;
         pending = undefined;
@@ -165,7 +175,9 @@ export function VideoAvatar({
         pending.onloadeddata = pending.oncanplay = null;
         pending.autoplay = false;
       }
-      const back = slots[active.current?.slot === 0 ? 1 : 0];
+      const shown = active.current;
+      if (shown) slots[shown.slot].style.animation = "none";
+      const back = slots[shown?.slot === 0 ? 1 : 0];
       back.pause();
       back.dataset.layer = "hidden";
     };
@@ -185,7 +197,7 @@ export function VideoAvatar({
   return (
     <div className="video-avatar" data-variant={variant} data-style={containerStyle} data-hair={hairClipSide}
       data-character={character} data-mode={displayed.mode} role="img" aria-label={label ?? VIDEO_CHARACTERS[character].name}>
-      <div className="avatar-motion" data-effect={displayed.effect} data-paused={stopped}>
+      <div className="avatar-motion" data-paused={stopped}>
         {[first, second].map((ref, index) => (
           <video key={index} ref={ref} playsInline muted autoPlay preload="auto" aria-hidden="true"
             onError={(event) => fail(event.currentTarget)} />

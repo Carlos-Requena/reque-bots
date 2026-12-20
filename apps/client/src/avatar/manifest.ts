@@ -1,3 +1,7 @@
+import { AVATAR_EMOTIONS, type AvatarEmotion } from "@requena-bots/shared";
+
+export { AVATAR_EMOTIONS, type AvatarEmotion };
+
 export const VIDEO_CHARACTER_IDS = ["azusa", "azusa-sleepy", "mihari", "mio"] as const;
 export type VideoCharacterId = (typeof VIDEO_CHARACTER_IDS)[number];
 
@@ -48,29 +52,19 @@ export const VIDEO_CHARACTERS: Readonly<Record<VideoCharacterId, VideoCharacter>
   }
 };
 
-export const AVATAR_EMOTIONS = [
-  "neutral", "goodbye", "shrug", "explain", "nod", "bored", "happy", "thanks", "hello",
-  "excited", "celebrate", "proud", "laugh", "cheer", "clap", "angry", "pout", "furious",
-  "annoyed", "no", "shy", "love", "nervous", "confused", "curious", "idea", "sad", "sorry",
-  "cry", "tired", "surprised", "shocked", "scared"
-] as const;
-export type AvatarEmotion = (typeof AVATAR_EMOTIONS)[number];
 export type AvatarOverlay = "sparkles" | "anger-vein" | "hearts" | "sweatdrop" | "lightbulb" | "tear" | "impact-shadow";
-export type AvatarEffect = "subtle-bounce" | "micro-shake";
 type Clips = string | readonly string[];
 export interface EmotionClipSpec {
   idle: Clips;
   talking: Clips;
   playbackRate?: number;
   overlay?: AvatarOverlay;
-  effect?: AvatarEffect;
   scale?: number;
 }
 
 const neutral = { idle: FALLBACK_IDLE_CLIP, talking: normal };
 const happy = { idle: "Felicidad.mp4", talking: "HablarFeliz.mp4" };
 const excited = { ...happy, overlay: "sparkles" } as const;
-const laugh = { ...happy, effect: "subtle-bounce" } as const;
 const angry = { idle: "Enfadado.mp4", talking: "HablarEnfadado.mp4" };
 const shy = { idle: "MirarLado.mp4", talking: "HablarTimido.mp4" };
 const confused = { idle: THINKING_CLIP, talking: normal };
@@ -84,9 +78,9 @@ export const EMOTION_MAP: Readonly<Record<AvatarEmotion, EmotionClipSpec>> = {
   bored: { ...neutral, playbackRate: 0.85 },
   happy, thanks: happy, hello: happy,
   excited, celebrate: excited, proud: excited,
-  laugh, cheer: laugh, clap: laugh,
+  laugh: happy, cheer: happy, clap: happy,
   angry, pout: angry, annoyed: angry, no: angry,
-  furious: { ...angry, overlay: "anger-vein", effect: "micro-shake" },
+  furious: { ...angry, overlay: "anger-vein" },
   shy,
   love: { ...shy, talking: happy.talking, overlay: "hearts" },
   nervous: { ...shy, overlay: "sweatdrop" },

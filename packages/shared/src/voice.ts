@@ -3,6 +3,30 @@ import { z } from "zod";
 export const VoiceEmotionSchema = z.enum(["neutral", "happy", "shy", "annoyed"]);
 export type VoiceEmotion = z.infer<typeof VoiceEmotionSchema>;
 
+/** Emotion tags a voice reply may open with. Each one drives a companion clip and maps to one VOICEVOX style. */
+export const AVATAR_EMOTIONS = [
+  "neutral", "goodbye", "shrug", "explain", "nod", "bored", "happy", "thanks", "hello",
+  "excited", "celebrate", "proud", "laugh", "cheer", "clap", "angry", "pout", "furious",
+  "annoyed", "no", "shy", "love", "nervous", "confused", "curious", "idea", "sad", "sorry",
+  "cry", "tired", "surprised", "shocked", "scared"
+] as const;
+export const AvatarEmotionSchema = z.enum(AVATAR_EMOTIONS);
+export type AvatarEmotion = z.infer<typeof AvatarEmotionSchema>;
+
+const VOICE_STYLE_OF: Readonly<Record<AvatarEmotion, VoiceEmotion>> = {
+  neutral: "neutral", goodbye: "neutral", shrug: "neutral", explain: "neutral", nod: "neutral",
+  bored: "neutral", confused: "neutral", curious: "neutral", surprised: "neutral",
+  happy: "happy", thanks: "happy", hello: "happy", excited: "happy", celebrate: "happy", proud: "happy",
+  laugh: "happy", cheer: "happy", clap: "happy", love: "happy", idea: "happy",
+  angry: "annoyed", pout: "annoyed", furious: "annoyed", annoyed: "annoyed", no: "annoyed",
+  shy: "shy", nervous: "shy", sad: "shy", sorry: "shy", cry: "shy", tired: "shy", shocked: "shy", scared: "shy"
+};
+
+/** The VOICEVOX style that speaks a line tagged with `emotion`. */
+export function voiceStyleForEmotion(emotion: AvatarEmotion): VoiceEmotion {
+  return VOICE_STYLE_OF[emotion];
+}
+
 export const VoiceCharacterIdSchema = z.enum(["azusa", "mihari", "mahiro"]);
 export type VoiceCharacterId = z.infer<typeof VoiceCharacterIdSchema>;
 
@@ -109,7 +133,7 @@ export function voiceReplyInstructions(character: VoiceCharacterId): string {
     "The user may write in Spanish, English or Japanese. Your spoken line is always natural, conversational Japanese.",
     "Rules for the [JP] line: spoken dialogue only, with no emoji, kaomoji, asterisks, parentheses or stage directions. Write English words, brands and acronyms in katakana. Keep it to 1–3 short sentences with natural punctuation (、。！？……).",
     "Reply in exactly this format, one field per line:",
-    "[EMOTION]: neutral | happy | shy | annoyed",
+    "[EMOTION]: exactly one of " + AVATAR_EMOTIONS.join(" | "),
     "[JP]: the Japanese line to speak",
     "[ES]: a natural Spanish translation to show on screen",
     "If you also need an action, put its fenced action block after the [ES] line. It is never spoken or shown as a subtitle."
@@ -117,7 +141,7 @@ export function voiceReplyInstructions(character: VoiceCharacterId): string {
 }
 
 export type VoiceReplyEvent =
-  | { readonly type: "emotion"; readonly emotion: VoiceEmotion }
+  | { readonly type: "emotion"; readonly emotion: AvatarEmotion }
   | { readonly type: "say"; readonly text: string }
   | { readonly type: "subtitle"; readonly text: string };
 
@@ -175,7 +199,7 @@ export function createVoiceReplyParser() {
 
   function closeEmotion(): VoiceReplyEvent[] {
     if (field !== "emotion") return [];
-    const parsed = VoiceEmotionSchema.safeParse(emotion.trim().toLowerCase().split(/[\s|,]/)[0]);
+    const parsed = AvatarEmotionSchema.safeParse(emotion.trim().toLowerCase().split(/[\s|,]/)[0]);
     emotion = "";
     return [{ type: "emotion", emotion: parsed.success ? parsed.data : "neutral" }];
   }

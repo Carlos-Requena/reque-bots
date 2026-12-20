@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  AVATAR_EMOTIONS,
+  AvatarEmotionSchema,
   createVoiceReplyParser,
   sanitizeSpoken,
   SendMessageRequestSchema,
@@ -7,7 +9,9 @@ import {
   TranscribeRequestSchema,
   VOICE_CHARACTERS,
   voiceReplyInstructions,
+  voiceStyleForEmotion,
   voiceSubtitle,
+  VoiceEmotionSchema,
   type VoiceReplyEvent
 } from "./index.js";
 
@@ -84,6 +88,10 @@ describe("voice reply parser", () => {
     expect(voiceReplyInstructions("mihari")).toContain("action block after the [ES] line");
   });
 
+  it.each(AVATAR_EMOTIONS)("emits the %s tag as its own emotion", (tag) => {
+    expect(run([`[EMOTION]: ${tag.toUpperCase()} \n[JP]: はい。`])[0]).toEqual({ type: "emotion", emotion: tag });
+  });
+
   it("strips stage directions, emoji and brackets before speech", () => {
     expect(sanitizeSpoken("*笑う* 「こんにちは」😊（小声で）ね【メモ】")).toBe("笑う こんにちはねメモ");
     expect(voiceSubtitle(reply)).toBe("¡Vamos, practica en serio! Otra vez estás solo tomando té...");
@@ -100,6 +108,29 @@ describe("voice contracts", () => {
     expect(text).toContain("[ES]:");
   });
 
+  it("lists all 33 emotion tags in the instructions", () => {
+    expect(AVATAR_EMOTIONS).toHaveLength(33);
+    expect(new Set(AVATAR_EMOTIONS).size).toBe(33);
+    const line = voiceReplyInstructions("mihari").split("\n").find((l) => l.startsWith("[EMOTION]:")) ?? "";
+    expect(line.split(" | ")).toHaveLength(33);
+    for (const tag of AVATAR_EMOTIONS) expect(line).toMatch(new RegExp(`\\b${tag}\\b`));
+    expect(AvatarEmotionSchema.safeParse("ecstatic").success).toBe(false);
+  });
+
+  it("maps every emotion tag to one of the four VOICEVOX styles", () => {
+    const groups = {
+      happy: ["happy", "thanks", "hello", "excited", "celebrate", "proud", "laugh", "cheer", "clap", "love", "idea"],
+      annoyed: ["angry", "pout", "furious", "annoyed", "no"],
+      shy: ["shy", "nervous", "sad", "sorry", "cry", "tired", "shocked", "scared"],
+      neutral: ["neutral", "goodbye", "shrug", "explain", "nod", "bored", "confused", "curious", "surprised"]
+    } as const;
+    const covered = Object.values(groups).flat();
+    expect([...covered].sort()).toEqual([...AVATAR_EMOTIONS].sort());
+    for (const [style, tags] of Object.entries(groups))
+      for (const tag of tags) expect(voiceStyleForEmotion(tag)).toBe(style);
+    for (const tag of AVATAR_EMOTIONS) expect(VoiceEmotionSchema.options).toContain(voiceStyleForEmotion(tag));
+  });
+
   it("validates requests", () => {
     expect(SendMessageRequestSchema.parse({ content: "hola", voice: { character: "mahiro" } }).voice).toEqual({
       character: "mahiro"
@@ -113,6 +144,7 @@ describe("voice contracts", () => {
       emotion: "neutral"
     });
     expect(SpeakRequestSchema.safeParse({ text: "あ".repeat(401), voice: "azusa" }).success).toBe(false);
+    expect(SpeakRequestSchema.safeParse({ text: "はい", voice: "azusa", emotion: "furious" }).success).toBe(false);
   });
 
   it("maps every emotion of every character to a VOICEVOX style", () => {

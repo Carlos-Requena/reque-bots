@@ -169,7 +169,8 @@ export function VoiceCall({ workspace: w, close, paused }: {
         <div className="call-portrait">
           <Companion character={character} variant="call" paused={paused} emotion={state?.emotion ?? "neutral"}
             isThinking={state?.phase === "thinking" || state?.phase === "transcribing"}
-            isSpeaking={state?.phase === "speaking"} />
+            isSpeaking={state?.phase === "speaking"} isSpeechPaused={call.isSpeechPaused}
+            isAwaitingConfirmation={w.pending.some((item) => item.botId === w.bot.id)} />
         </div>
         <Captions state={state} />
         {error && <div role="alert" className="call-error">{error}</div>}

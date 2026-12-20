@@ -1,5 +1,7 @@
 import {
   createVoiceReplyParser,
+  voiceStyleForEmotion,
+  type AvatarEmotion,
   type ChatStreamEvent,
   type TranscribeLanguage,
   type VoiceEmotion,
@@ -21,7 +23,7 @@ export interface CallLine {
 export interface CallState {
   readonly phase: CallPhase;
   readonly lines: readonly CallLine[];
-  readonly emotion: VoiceEmotion;
+  readonly emotion: AvatarEmotion;
   readonly muted: boolean;
   readonly level: number;
   readonly error: string;
@@ -113,8 +115,8 @@ export function createCall(deps: CallDeps) {
     else if (event.type === "subtitle") updateLine(line, (l) => ({ ...l, text: l.text + event.text }));
     else {
       updateLine(line, (l) => ({ ...l, spoken: l.spoken ? l.spoken + " " + event.text : event.text }));
-      const emotion = state.emotion;
-      const audio = synthesis.then(() => (mine === generation ? deps.speak(event.text, emotion) : null));
+      const style = voiceStyleForEmotion(state.emotion);
+      const audio = synthesis.then(() => (mine === generation ? deps.speak(event.text, style) : null));
       synthesis = audio.catch(() => undefined);
       pending++;
       speech = speech
@@ -144,6 +146,7 @@ export function createCall(deps: CallDeps) {
     const bot = nextId++;
     set({
       phase: "thinking",
+      emotion: "neutral",
       error: "",
       lines: [
         ...state.lines,

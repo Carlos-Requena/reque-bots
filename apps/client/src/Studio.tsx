@@ -137,7 +137,8 @@ export function Studio({
         {...(debug ?? {
           variant: "dock",
           emotion: mood === "happy" ? "happy" : mood === "error" ? "sad" : "neutral",
-          isThinking: mood === "thinking" || mood === "working"
+          isThinking: mood === "thinking" || mood === "working",
+          isAwaitingConfirmation: w.pending.some((item) => item.botId === w.bot.id)
         })}
         onTelemetry={debug ? setTelemetry : undefined}
       />
