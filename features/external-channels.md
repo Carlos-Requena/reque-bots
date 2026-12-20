@@ -1,5 +1,7 @@
 # External channels · v1.2-C
 
+Status: paused
+
 **Paused at the owner's request.** The third milestone covers Discord, WhatsApp and Gmail. The [v1.2-B MCP catalog](sandboxes-mcp-vault-and-hooks.md#mcp-integrations-in-v12-b) already supports a Gmail tool server. Receiving messages, routing conversations and approving replies are separate work.
 
 ## Local draft

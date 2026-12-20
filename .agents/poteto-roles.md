@@ -18,3 +18,16 @@ Adapted from `pstack` (Poteto / SpaceXSI) to leverage local subscriptions across
 2. Never delegate UI or 3D Ralsei-Bot work to any model other than `gpt-6.3-astra` (`reasoningEffort: "high"`).
 3. Use `isolation: "worktree"` whenever two workers edit files concurrently.
 4. Keep prose lean: if an agent repeats the same mistake twice, encode it into ESLint, TypeScript types, or a test instead of adding paragraphs to `AGENTS.md`.
+
+## pstack Roles
+
+`vendor/pstack/skills/poteto-mode/SKILL.md` names roles by model family. In this repository they map to the matrix above:
+
+| pstack role | Runs on |
+| :--- | :--- |
+| `feature, refactoring`, `bug-fix`, `perf-issue`, `hillclimb` | The provider that owns the touched area (`.agents/playbooks/requena-roles.md`). |
+| `judgment and prose` | The coordinator. |
+| `swarm workers`, verification runs | Fast Triage models. |
+| `interrogate reviewers`, `arena runners`, Shipping verifiers | At least one seat outside the author's provider; the verdict that counts comes from that seat. |
+
+Each milestone submission (`pending_review`, ref `rN`) names its `author`; its review is `audit_pass` or `audit_fail` naming the `auditor` and the same ref. Parties are `provider:model` (`codex`, `claude` or `antigravity`) or `owner`. `pnpm check` rejects `accepted` until the current ref has an `audit_pass` from another provider, and only the owner logs `accepted`.

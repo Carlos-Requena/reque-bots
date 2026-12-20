@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc -b && tsc -p tsconfig.test.json --noEmit",
-    "lint": "eslint . && node scripts/check-boundaries.mjs && node scripts/check-comments.mjs",
+    "lint": "eslint . && node scripts/check-boundaries.mjs && node scripts/check-comments.mjs && node scripts/check-features.mjs",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "check:tauri": "cargo check --manifest-path apps/client/src-tauri/Cargo.toml",

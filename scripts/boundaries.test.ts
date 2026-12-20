@@ -264,15 +264,16 @@ describe("Decision log sanitizer (spreadsheet formula injection guard)", () => {
         readFileSync(resolve(REPO_ROOT, ".agents/scripts/log-decision.sh"), "utf8"),
         { mode: 0o755 }
       );
-      writeFileSync(targetTsv, "ts\tphase\tdecision\twhy\tevidence\tresult\n");
+      writeFileSync(targetTsv, "ts\tphase\tdecision\twhy\tevidence\tresult\tauthor\tauditor\tref\n");
 
       execFileSync(targetScript, [
         "audit",
         "  =CMD('calc')",
         "line1\r\nline2",
         "+SUM(A1:A2)",
-        "ok"
-      ]);
+        "in_progress",
+        "owner"
+      ], { env: { ...process.env, DECISION_VALIDATOR: resolve(REPO_ROOT, "scripts/check-features.mjs") } });
 
       const lines = readFileSync(targetTsv, "utf8").trim().split("\n");
       const columns = (lines[1] ?? "").split("\t");

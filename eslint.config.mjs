@@ -8,7 +8,8 @@ export default tseslint.config(
       "**/dist-types/**",
       "**/node_modules/**",
       "**/coverage/**",
-      "apps/client/src-tauri/**"
+      "apps/client/src-tauri/**",
+      "vendor/**"
     ]
   },
   js.configs.recommended,

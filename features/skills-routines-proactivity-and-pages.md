@@ -9,6 +9,7 @@
 - **Opt-In Proactivity Runner**: `packages/shared/src/proactivity.ts`, `packages/control-plane/src/proactivity.ts`
 - **Interactive Pages**: `packages/shared/src/pages.ts`, `packages/control-plane/src/pages.ts`
 - **Governed HTTP & Webhook routes**: `apps/daemon/src/automation-routes.ts`
+- **UI**: `apps/client/src/Groups.tsx`, `apps/client/src/Library.tsx`, `apps/client/src/Pages.tsx`, `apps/client/src/Computer.tsx`
 
 ## Core Invariants
 - **Group chats (2–6 bots)**: `@botId` / `@Bot Name` routing, visible `bot_handoff` SSE events, bounded chain depth (`MAX_HANDOFF_DEPTH = 4`), isolated private Level-2 `bot_memory` per bot, and `always_allow` blocked in group threads.

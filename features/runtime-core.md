@@ -1,0 +1,24 @@
+# Runtime Core
+
+The modules that every feature shares. A module belongs here only if no single feature owns it.
+
+## Entry Points
+- **Contracts**: `packages/shared/src/index.ts`, `packages/shared/src/api.ts`, `packages/shared/src/contracts.ts`, `packages/shared/src/ids.ts`, `packages/shared/src/time.ts`
+- **Control plane facade**: `packages/control-plane/src/index.ts`, `packages/control-plane/src/durable.ts`, `packages/control-plane/src/context.ts`, `packages/control-plane/src/errors.ts`
+- **Durable state**: `packages/control-plane/src/sqlite-store.ts`, `packages/control-plane/src/workflow.ts`, `packages/control-plane/src/runtime-lease.ts`
+- **Package entry points**: `packages/providers/src/index.ts`, `packages/sandbox/src/index.ts`, `apps/daemon/src/index.ts`, `apps/client/src/index.ts`
+- **Daemon**: `apps/daemon/src/server.ts`, `apps/daemon/src/config.ts`, `apps/daemon/src/http-server.ts`, `apps/daemon/src/routing.ts`, `apps/daemon/src/network.ts`
+- **Client shell**: `apps/client/src/main.tsx`, `apps/client/src/App.tsx`, `apps/client/src/Controls.tsx`, `apps/client/src/daemonClient.ts`
+- **Tauri shell**: `apps/client/src-tauri/src/main.rs`, `apps/client/src-tauri/src/lib.rs`, `apps/client/src-tauri/src/daemon.rs`
+
+## Invariants
+
+- State lives in one SQLite file in WAL mode. Migrations run in order and set `user_version`.
+- Each control plane holds an OS file lock next to the database. The kernel drops it when the process dies, so another runtime can take over its unfinished steps.
+- A completed workflow step never runs again.
+- `scripts/check-boundaries.mjs` is the only definition of which workspace may import which.
+
+## Verification
+
+- Suites: `packages/control-plane/src/control-plane.test.ts`, `packages/control-plane/src/durable.test.ts`, `packages/shared/src/api.test.ts`, `apps/daemon/src/daemon.test.ts`, `apps/client/src/workspace.test.tsx`.
+- Rust shell: `pnpm check:tauri`.

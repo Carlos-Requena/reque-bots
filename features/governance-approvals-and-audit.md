@@ -1,5 +1,10 @@
 # Governance Approvals (`ask_first`), Group-Chat Guards & Immutable Audit Log
 
+## Entry Points
+- **Rules and approvals**: `packages/shared/src/governance.ts`, `packages/control-plane/src/rules.ts`, `packages/control-plane/src/canonical.ts`, `packages/control-plane/src/workflow.ts`
+- **Audit log and redaction**: `packages/control-plane/src/observability.ts`
+- **UI**: approval cards in `apps/client/src/Chat.tsx`; memory, audit log and settings panels in `apps/client/src/Inspectors.tsx`
+
 ## Sub-features
 
 - Deterministic `evaluateApprovalRules`: `ask_first` always overrides `allow_automatically`, `MAX_RULES_PER_KIND = 20`, cryptographic `boundSkillHash` invalidation (CVE-2026-136998).

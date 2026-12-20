@@ -1,5 +1,14 @@
 # Grok Bot 1.0 avatars and 3D Studio
 
+## Entry Points
+- **2D avatars**: `apps/client/src/Avatar.tsx`, `apps/client/src/scene/portrait.ts`
+- **3D stage and Studio**: `apps/client/src/Stage.tsx`, `apps/client/src/Studio.tsx`, `apps/client/src/scene/stage.ts`, `apps/client/src/scene/motion.ts`
+- **Procedural characters**: `apps/client/src/scene/character.ts`, `apps/client/src/scene/clay.ts`, `apps/client/src/scene/hair.ts`, `apps/client/src/scene/outfit.ts`, `apps/client/src/scene/props.ts`, `apps/client/src/scene/shapes.ts`
+- **Original Ralsei and local GLB files**: `apps/client/src/scene/model.ts`, `apps/client/src/scene/glbModel.ts`
+- **GLB companions (Azusa, Mihari, Mahiro)**: `apps/client/src/scene/companion/companion.ts`, `apps/client/src/scene/companion/animator.ts`, `apps/client/src/scene/companion/retarget.ts`, `apps/client/src/scene/companion/toon.ts`
+- **2D face on 3D heads**: `apps/client/src/scene/companion/faceRig.ts`, `apps/client/src/scene/companion/faceSurface.ts`, `apps/client/src/scene/companion/faceErase.ts`, `apps/client/src/scene/companion/faceDraw.ts`, `apps/client/src/scene/companion/faceStyles.ts`, `apps/client/src/scene/companion/faceExpression.ts`, `apps/client/src/scene/companion/lipSync.ts`
+- **Appearance and saved choices**: `packages/shared/src/ralsei.ts`, `apps/client/src/preferences.ts`
+
 ## Choose a companion
 
 1. Open the desktop companion dock or tap the bot name in chat on iPhone. **New Bot** has the same selectors. Use the sidebar or Settings to switch between Light, Dark and System.

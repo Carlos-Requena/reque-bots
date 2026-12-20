@@ -26,11 +26,7 @@ Run read-only diagnostics before driving any feature:
 
 Drive features via stable API contracts and ARIA/data selectors (never raw screen coordinates):
 - Core automated flow: `node scripts/requena-ctl.mjs verify --evidence-dir .audit/verify-run --json`
-- Feature maps under `features/`:
-  - `features/chat-and-compaction.md`
-  - `features/ralsei-3d-and-animated-bots.md`
-  - `features/governance-approvals-and-audit.md`
-  - `features/memory-and-providers.md`
+- Feature maps: follow `features/README.md` to the map of each feature you drive.
 
 ## Evidence
 

@@ -1,18 +1,19 @@
 # Zone Sandboxes, MCP Gateway, Write-Only Vault & HMAC Inference Hooks
 
 ## Entry Points
-- **Sandbox zones**: `packages/sandbox/src/zone-driver.ts`, `packages/sandbox/src/zone-manager.ts`, `apps/daemon/src/docker-transport.ts`, `apps/daemon/src/sandbox-egress-proxy.ts`, `apps/daemon/src/tls-client-hello.ts`
-- **Chat action bridge**: `packages/shared/src/tool-bridge.ts`, `packages/control-plane/src/chat-bridge.ts`
+- **Sandbox zones**: `packages/sandbox/src/zone-driver.ts`, `packages/sandbox/src/zone-manager.ts`, `packages/sandbox/src/hosts.ts`, `packages/sandbox/src/errors.ts`, `packages/shared/src/sandbox.ts`, `apps/daemon/src/docker-transport.ts`, `apps/daemon/src/sandbox-egress-proxy.ts`, `apps/daemon/src/tls-client-hello.ts`
+- **Chat action bridge**: `packages/shared/src/tool-bridge.ts`, `packages/control-plane/src/chat-bridge.ts`, `packages/control-plane/src/fences.ts`
 - **DNS-pinned egress & SSRF guard**: `packages/control-plane/src/egress.ts`, `packages/control-plane/src/public-address.ts`
-- **MCP Gateway**: `packages/control-plane/src/mcp-gateway.ts`, `packages/control-plane/src/mcp-transport.ts`
+- **MCP Gateway**: `packages/shared/src/mcp.ts`, `packages/control-plane/src/mcp-gateway.ts`, `packages/control-plane/src/mcp-transport.ts`
 - **Integration catalog**: `packages/shared/src/integrations.ts`, `packages/control-plane/src/integrations.ts`
-- **Write-Only AES-256-GCM Vault**: `packages/control-plane/src/vault.ts`, `packages/control-plane/src/vault-cipher.ts`
-- **HMAC Inference Hooks**: `packages/control-plane/src/hooks.ts`, `packages/control-plane/src/hook-signature.ts`
-- **Governed HTTP routes**: `apps/daemon/src/governed-routes.ts`
+- **Write-Only AES-256-GCM Vault**: `packages/shared/src/vault.ts`, `packages/control-plane/src/vault.ts`, `packages/control-plane/src/vault-cipher.ts`
+- **HMAC Inference Hooks**: `packages/shared/src/hooks.ts`, `packages/control-plane/src/hooks.ts`, `packages/control-plane/src/hook-signature.ts`
+- **Governed HTTP routes**: `apps/daemon/src/governed-routes.ts`, `apps/client/src/governed.ts`
+- **UI**: `apps/client/src/Computer.tsx`, `apps/client/src/Plugins.tsx`, `apps/client/src/Catalog.tsx`
 
 ## Security Invariants
 - All governed endpoints (`/api/sandboxes*`, `/api/mcp*`, `/api/vault*`, `/api/hooks*`, `/api/rules`, and `mcp.*` approval decisions) require a valid `Authorization: Bearer <token>` even on loopback (`127.0.0.1`).
-- `packages/sandbox` imports only `@requena-bots/shared` and never accesses `fs`, `process`, or credentials.
+- `packages/sandbox` never receives credentials. `scripts/check-boundaries.mjs` holds its import, `fs` and `process` limits.
 - Docker/OrbStack containers run hardened (`--network=none` for `deny_all`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, zero host mounts/env) and fail closed with HTTP `503` when OrbStack/Docker is stopped and `orbctl start` cannot bring it up.
 - `allowlist_only` zones run on their own Docker `--internal` network with `gateway_mode_ipv4=isolated` (Engine 28+), checked on every wake, so the host has no address there. Such a network cannot reach `host-gateway`, so a relay container that can only dial the proxy joins both sides. The proxy needs the zone's random token (`407`), allows exact hosts on ports 80/443, resolves DNS once, and refuses any non-public address (`403`, audited). It reads the stored policy again after DNS and before every dial. A `CONNECT` tunnel forwards nothing until its TLS ClientHello names exactly the authorized host; a missing, different, or encrypted (ECH) name ends it. The `Host` header inside TLS stays invisible to the proxy.
 - In a chat, a bot asks for an action in a fenced `requena-action` block. The block is read only after `post_response` hooks, at most 3 times per turn. MCP writes, page updates, and every `sandbox.exec` wait for the owner; the bot then sends the same block again to spend the approval, within 30 minutes. Without governed access and `acceptToolEvents: true`, a message cannot trigger any action and its stream holds no tool events.

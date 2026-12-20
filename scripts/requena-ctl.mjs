@@ -1,9 +1,12 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkPlaybooks } from "../vendor/pstack/skills/poteto-mode/scripts/check-playbooks.mjs";
+import { isOpenPhase, PROVIDERS, parseParty, readDecisions } from "./check-features.mjs";
 
 const DEFAULT_URL = "http://127.0.0.1:4781";
 
@@ -18,6 +21,8 @@ Commands:
   audit                   Fetch immutable audit log (--format json|csv)
   reset <sessionId>       Reset a session context window while preserving memory (supports --dry-run)
   verify                  Run Launch -> Doctor -> Drive -> Evidence -> Cleanup end-to-end self-test
+  poteto                  Read-only poteto-mode status: open phases, pending audits and approvals,
+                          project playbook drift, and UI files that only Codex gpt-6.3-astra may write
 
 Global options:
   --url <http://...>      Daemon base URL (default: ${DEFAULT_URL})
@@ -518,6 +523,79 @@ async function runVerify(flags) {
   }
 }
 
+const UI_AUTHOR = "codex:gpt-6.3-astra";
+const UI_PATHS = ["apps/client/src", "apps/client/index.html", "assets"];
+
+function changedUiFiles(repoRoot) {
+  try {
+    return execFileSync("git", ["--no-optional-locks", "status", "--porcelain", "--", ...UI_PATHS], {
+      cwd: repoRoot,
+      encoding: "utf8"
+    })
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => line.slice(3));
+  } catch {
+    return [];
+  }
+}
+
+function nextStep(state) {
+  const submission = state.submission;
+  if (state.result === "in_progress" || !submission) return "author";
+  if (submission.verdict === "audit_fail" && !submission.audited) {
+    return `author: fix ${submission.id} after audit_fail, then a new pending_review`;
+  }
+  if (!submission.audited) {
+    const others = PROVIDERS.filter((provider) => provider !== submission.author.provider);
+    return `audit_pass of ${submission.id} (${submission.author.id}) by ${others.join(" or ")}`;
+  }
+  return `owner approval of ${submission.id}`;
+}
+
+export function potetoStatus(repoRoot) {
+  const decisions = readDecisions(readFileSync(join(repoRoot, ".agents/decisions.tsv"), "utf8"));
+  const phases = [...decisions.phases]
+    .filter(([, state]) => isOpenPhase(state))
+    .map(([phase, state]) => ({
+      phase,
+      result: state.result,
+      submission: state.submission?.id ?? null,
+      author: state.submission?.author.id ?? (parseParty(state.author)?.id || null),
+      waitingOn: state.attributed ? nextStep(state) : "legacy row: close it with a new decision",
+      line: state.line
+    }));
+  return {
+    openPhases: phases,
+    decisionViolations: decisions.violations.map(({ line, message }) => `decisions.tsv:${line} ${message}`),
+    playbookProblems: checkPlaybooks(repoRoot),
+    uiChanges: { requiredAuthor: UI_AUTHOR, files: changedUiFiles(repoRoot) }
+  };
+}
+
+function formatPotetoStatus(status) {
+  const lines = ["poteto-mode status", ""];
+  if (status.openPhases.length === 0) lines.push("No open phases.");
+  for (const phase of status.openPhases) {
+    lines.push(
+      `- ${phase.phase}: ${phase.result}${phase.submission ? ` ${phase.submission}` : ""} (author ${phase.author ?? "?"}) -> waiting on ${phase.waitingOn}`
+    );
+  }
+  lines.push("", status.playbookProblems.length === 0 ? "Project playbooks match vendor/pstack." : "Project playbook drift:");
+  lines.push(...status.playbookProblems.map((problem) => `  ${problem}`));
+  if (status.decisionViolations.length > 0) {
+    lines.push("", "Decision log violations:", ...status.decisionViolations.map((v) => `  ${v}`));
+  }
+  if (status.uiChanges.files.length > 0) {
+    lines.push(
+      "",
+      `Uncommitted UI files (author must be ${status.uiChanges.requiredAuthor}):`,
+      ...status.uiChanges.files.map((file) => `  ${file}`)
+    );
+  }
+  return lines.join("\n");
+}
+
 async function main() {
   const { command, args, flags } = parseArgs(process.argv.slice(2));
   if (flags.help || !command) {
@@ -567,6 +645,14 @@ async function main() {
       output(data, flags.json);
       return;
     }
+    case "poteto": {
+      const status = potetoStatus(process.cwd());
+      output(flags.json ? status : formatPotetoStatus(status), flags.json);
+      if (status.decisionViolations.length > 0 || status.playbookProblems.length > 0) {
+        process.exitCode = 1;
+      }
+      return;
+    }
     case "verify": {
       const report = await runVerify(flags);
       output(report, flags.json);
@@ -578,7 +664,14 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
-});
+const invokedAsCli =
+  process.argv[1] !== undefined &&
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+
+if (invokedAsCli) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}

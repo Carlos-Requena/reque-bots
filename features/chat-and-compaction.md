@@ -1,5 +1,11 @@
 # Chat Streaming, Context Compaction (55K–60K) & Session Reset
 
+## Entry Points
+- **Compaction and prompt budget**: `packages/control-plane/src/compaction.ts`, `packages/control-plane/src/prompt.ts`, `packages/control-plane/src/text.ts`
+- **Turn streaming**: `packages/control-plane/src/durable.ts`, `apps/daemon/src/sse.ts`
+- **Chat UI**: `apps/client/src/Chat.tsx`, `apps/client/src/conversation.ts`, `apps/client/src/useWorkspace.ts`
+- **Disconnected preview**: `apps/client/src/preview.ts`, `apps/client/src/previewControls.ts`
+
 ## Sub-features
 
 - Real-time SSE message streaming (`turn_started`, `status`, `text_delta`, `compaction_triggered`, `turn_completed`, `error`) with 45s client inactivity timeout and Stop button.
