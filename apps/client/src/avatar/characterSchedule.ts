@@ -37,9 +37,13 @@ export function useResolvedCharacter(selection: CharacterSelection): VideoCharac
     }
     schedule();
     document.addEventListener("visibilitychange", update);
+    window.addEventListener("focus", update);
+    window.addEventListener("pageshow", update);
     return () => {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("focus", update);
+      window.removeEventListener("pageshow", update);
     };
   }, [selection]);
   return resolveVideoCharacter(selection);

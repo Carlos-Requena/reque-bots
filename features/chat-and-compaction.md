@@ -10,8 +10,9 @@
 
 ## Sub-features
 
-- Plans show the newest snapshot per plan ID. Choices send a regular chat reply and become read-only after the next user message. Expand activity and turn rows for tool outputs and action sources.
-- Validated diagram tools and top-level Mermaid fences in assistant replies open in the same viewer. Drag to pan, zoom with Ctrl or Cmd and the wheel, expand with the toolbar and press Escape to return. The viewer displays and exports the same sanitized SVG.
+- Plans show the newest snapshot for each bot and plan ID. Choices send a regular chat reply and become read-only after the next user message. After reload, only completed tools with a matching stored action kind can display cards. Older messages without that field show plain output.
+- Expand activity and turn rows for tool outputs and action sources. Tool previews show up to 600 characters. **Show full output** reveals the rest. Each assistant reply contributes at most its first valid `requena-action` block. The footer skips tool results already displayed as cards.
+- Validated diagram tools and top-level Mermaid fences in assistant replies open in the same viewer. Swipe vertically over an inline diagram at 100% zoom or below to scroll the chat. Zoom in or expand the diagram to drag it. Ctrl or Cmd with the wheel adjusts zoom. Escape closes the expanded view. The viewer displays and exports the same sanitized SVG.
 - Real-time SSE message streaming (`turn_started`, `status`, `text_delta`, `compaction_triggered`, `turn_completed`, `error`) with 45s client inactivity timeout and Stop button.
 - Visible context window meter capped at 55,000–60,000 tokens (default 58,000) with automatic pre-invocation compaction and manual `Compact` action.
 - Explicit `New session` reset returning active tokens to `0` while keeping Level 1/2/3 memories intact.

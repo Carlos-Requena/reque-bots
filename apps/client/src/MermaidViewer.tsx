@@ -52,11 +52,13 @@ export async function renderDiagram(code: string, dark: boolean) {
 const initial = { x: 0, y: 0, zoom: 1 };
 function DiagramCanvas({ url, title, close }: { url: string; title: string; close?: () => void }) {
   const [view, setView] = useState(initial);
+  const canPan = close !== undefined || view.zoom > 1;
   const canvas = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   function zoom(factor: number, x = 0, y = 0) {
     setView((old) => {
       const scale = Math.min(8, Math.max(0.25, old.zoom * factor));
+      if (!close && scale <= 1) return { ...initial, zoom: scale };
       return { zoom: scale, x: x + (old.x - x) * scale / old.zoom, y: y + (old.y - y) * scale / old.zoom };
     });
   }
@@ -77,20 +79,20 @@ function DiagramCanvas({ url, title, close }: { url: string; title: string; clos
     <>
       <div className="diagram-zoom">
         <button title="Zoom out" aria-label="Zoom out" onClick={() => zoom(0.8)}><Minus /></button>
-        <button title="Reset zoom" onClick={() => setView({ ...view, zoom: 1 })}>{Math.round(view.zoom * 100) + "%"}</button>
+        <button title="Reset zoom" onClick={() => setView(initial)}>{Math.round(view.zoom * 100) + "%"}</button>
         <button title="Zoom in" aria-label="Zoom in" onClick={() => zoom(1.25)}><Plus /></button>
         <button onClick={() => setView(initial)}>Fit</button>
         {close && <button aria-label="Close diagram" onClick={close}><X /></button>}
       </div>
-      <div ref={canvas} className="diagram-canvas"
+      <div ref={canvas} className="diagram-canvas" data-pan={canPan}
         onPointerDown={(event) => {
-          if (event.button !== 0 || !event.isPrimary) return;
+          if (!canPan || event.button !== 0 || !event.isPrimary) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           drag.current = { id: event.pointerId, x: event.clientX - view.x, y: event.clientY - view.y };
         }}
         onPointerMove={(event) => {
           const start = drag.current;
-          if (start?.id !== event.pointerId) return;
+          if (!canPan || start?.id !== event.pointerId) return;
           const x = event.clientX - start.x;
           const y = event.clientY - start.y;
           setView((old) => ({ ...old, x, y }));

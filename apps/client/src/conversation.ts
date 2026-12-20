@@ -108,7 +108,9 @@ export function applyEvent(current: Conversation, event: ChatStreamEvent): Conve
     case "tool_result":
       return {
         ...current,
-        messages: [...messages, { ...event.message, result: event }],
+        messages: [...messages, {
+          ...event.message, authorBotId: event.message.authorBotId ?? current.speaker, result: event
+        }],
         mood: "working",
         status: "Reviewing tool output",
         delta: ""
@@ -184,6 +186,7 @@ function previewTool(sessionId: string, turnId: string, artifact: UiToolArtifact
   return {
     ...localMessage(sessionId, header + "\n\n" + JSON.stringify(artifact), primary.id),
     role: "tool",
+    actionKind: artifact.kind,
     turnId
   };
 }

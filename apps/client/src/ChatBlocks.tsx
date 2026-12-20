@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed } from "lucide-react";
 import {
-  parseUiToolArtifact, type MessageRecord, type ToolResultEvent, type UiToolArtifact
+  BOT_ACTION_FENCE, BotActionSchema, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
+  type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
 import { BotMark } from "./Avatar.js";
 import { Faces } from "./Groups.js";
@@ -35,43 +36,63 @@ export function toolInfo(message: Pick<MessageRecord, "content"> & { result?: To
   return { title, status, output };
 }
 
-export function ToolResult({ message }: { message: MessageRecord & { result?: ToolResultEvent } }) {
+const PREVIEW_LIMIT = 600;
+
+export function ToolResult({ message }: { message: Message }) {
   const { title, status, output } = toolInfo(message);
+  const [expanded, setExpanded] = useState(false);
   return (
     <article className="card tool-result">
       <div className="row wrap">
         <b>{title}</b>
         {status && <span className={"badge " + (status === "completed" ? "good" : "warn")}>{status}</span>}
       </div>
-      <pre>{output}</pre>
+      <pre>{expanded ? output : output.slice(0, PREVIEW_LIMIT)}</pre>
+      {output.length > PREVIEW_LIMIT && (
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show less" : "Show full output"}
+        </button>
+      )}
     </article>
   );
 }
 
 type Segment = { kind: "text" | "mermaid" | "action"; content: string };
 
+function validAction(part: Segment) {
+  if (part.kind !== "action") return false;
+  const [block] = splitFencedBlocks(part.content).blocks;
+  if (block?.info !== BOT_ACTION_FENCE) return false;
+  let action: unknown;
+  try {
+    action = JSON.parse(block.content);
+  } catch {
+    return false;
+  }
+  return BotActionSchema.safeParse(action).success;
+}
+
 export function splitAssistantText(text: string): Segment[] {
   const parts: Segment[] = [];
   const lines = text.split(/\r?\n/);
   let start = 0;
-  let fence: { marker: string; language: string; line: number } | undefined;
+  let fence: { marker: string; info: string; line: number } | undefined;
   for (const [index, line] of lines.entries()) {
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    const marker = match?.[1];
+    const [, marker, info = ""] = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*?)[ \t]*$/.exec(line) ?? [];
     if (!marker) continue;
-    const language = match[2]?.trim().toLowerCase() ?? "";
     if (!fence) {
-      fence = { marker, language, line: index };
+      if (marker.startsWith("`") && info.includes("`")) continue;
+      fence = { marker, info, line: index };
       continue;
     }
-    if (!marker.startsWith(fence.marker) || language) continue;
+    if (!marker.startsWith(fence.marker) || info) continue;
     const open = fence;
     fence = undefined;
-    if (open.language !== "mermaid" && open.language !== "requena-action") continue;
+    const diagram = open.info.toLowerCase() === "mermaid";
+    if (!diagram && open.info !== BOT_ACTION_FENCE) continue;
     const prose = lines.slice(start, open.line).join("\n");
     if (prose.trim()) parts.push({ kind: "text", content: prose });
-    if (open.language === "mermaid")
-      parts.push({ kind: "mermaid", content: lines.slice(open.line + 1, index).join("\n") });
+    if (diagram) parts.push({ kind: "mermaid", content: lines.slice(open.line + 1, index).join("\n") });
     else parts.push({ kind: "action", content: lines.slice(open.line, index + 1).join("\n") });
     start = index + 1;
   }
@@ -234,6 +255,7 @@ export function AgentStrip({ workspace, ids, count, date }: {
 interface Turn {
   first: Message;
   last: Message;
+  botId?: string | undefined;
   reply?: Message;
   tools: Message[];
   actions: string[];
@@ -256,6 +278,7 @@ interface Row {
   parts: Segment[];
   turn: Turn;
   artifact: UiToolArtifact | null;
+  planKey?: string;
   tools?: Message[];
   handoffs?: Handoff[];
   strip?: { ids: string[]; count: number; date: string };
@@ -263,14 +286,16 @@ interface Row {
 
 function artifactFor(message: Message) {
   if (message.role !== "tool") return null;
+  const kind = message.result?.kind ?? message.actionKind;
+  if (!UI_TOOL_KINDS.some((uiKind) => uiKind === kind)) return null;
   const { result, content } = message;
-  const artifact = parseUiToolArtifact(content);
-  if (!artifact) return null;
-  if (result && (result.kind !== artifact.kind || result.toolName !== artifact.kind || result.status !== "completed" || result.serverId !== "ui"))
-    return null;
-  if (content.trimStart().startsWith("{")) return artifact;
   const { title, status } = toolInfo({ content });
-  return title === "ui." + artifact.kind && status === "completed" ? artifact : null;
+  if (result) {
+    if (result.serverId !== "ui" || result.toolName !== kind || result.status !== "completed" || status === "blocked")
+      return null;
+  } else if (title !== "ui." + kind || status !== "completed") return null;
+  const artifact = parseUiToolArtifact(content);
+  return artifact?.kind === kind ? artifact : null;
 }
 
 export function transcriptRows(messages: Message[], bots: Workspace["bots"], group: boolean) {
@@ -301,14 +326,18 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
     const turn: Turn = turns.get(message.turnId) ?? { first: message, last: message, tools: [], actions: [] };
     turns.set(message.turnId, turn);
     turn.last = message;
+    turn.botId = message.authorBotId ?? turn.botId;
     const artifact = artifactFor(message);
     const parts = message.role === "assistant" ? splitAssistantText(message.content) : [];
     const row: Row = { message, parts, turn, artifact };
     if (message.role !== "tool" && (message.role !== "assistant" || parts.some((part) => part.kind !== "action")))
       toolRow = undefined;
     if (message.role === "tool") {
-      turn.tools.push(message);
-      if (artifact?.kind === "plan") latestPlans.set(artifact.planId, message);
+      if (!artifact) turn.tools.push(message);
+      if (artifact?.kind === "plan") {
+        row.planKey = `${turn.botId ?? ""}:${artifact.planId}`;
+        latestPlans.set(row.planKey, message);
+      }
       if (artifact) toolRow = undefined;
       else if (toolRow?.tools && toolRow.turn === turn) {
         toolRow.tools.push(message);
@@ -321,11 +350,13 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
       const from = message.handoff?.fromBotId ?? message.authorBotId ?? messages[index - 1]?.authorBotId;
       const to = message.handoff?.toBotId ??
         bots.find((b) => message.content.startsWith("@" + b.name + ","))?.id ?? messages[index + 1]?.authorBotId;
+      turn.botId = to ?? turn.botId;
       handoffs.push({ message, from, to, completed: false });
       lastHandoff = row;
     } else if (message.role === "assistant") {
       turn.reply = message;
-      for (const part of parts) if (part.kind === "action") turn.actions.push(part.content);
+      const action = parts.find(validAction);
+      if (action) turn.actions.push(action.content);
       const handoff = handoffs.at(-1);
       if (handoff && message.authorBotId === handoff.to) handoff.completed = true;
       if (message.authorBotId && bots.some((b) => b.id === message.authorBotId)) participants.add(message.authorBotId);
@@ -337,8 +368,8 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
     rows.push(row);
   }
   finishChain();
-  return rows.filter(({ message, artifact, handoffs }) =>
+  return rows.filter(({ message, planKey, handoffs }) =>
     (message.role !== "handoff" || handoffs) &&
-    (artifact?.kind !== "plan" || latestPlans.get(artifact.planId) === message)
+    (planKey === undefined || latestPlans.get(planKey) === message)
   );
 }

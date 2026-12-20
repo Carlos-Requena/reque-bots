@@ -1,5 +1,5 @@
 import { MermaidViewer } from "./MermaidViewer.js";
-import { ChoiceCard } from "./ChatBlocks.js";
+import { ChoiceCard, ToolResult } from "./ChatBlocks.js";
 import { useResolvedCharacter } from "./avatar/characterSchedule.js";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -495,6 +495,25 @@ it("changes sidebar and chat portraits immediately when Studio changes the chara
   }
 });
 
+it("mounts full tool output only on request and restores the preview on collapse", async () => {
+  const { root, get, click } = mount(new Map());
+  const preview = "a".repeat(600);
+  const message = { ...localMessage("session", preview + "end"), role: "tool" as const };
+  try {
+    await act(async () => root.render(<ToolResult message={message} />));
+    expect(get("pre").text).toBe(preview);
+    await click("Show full output");
+    expect(get("pre").text).toBe(message.content);
+    await click("Show less");
+    expect(get("pre").text).toBe(preview);
+    await act(async () => root.render(<ToolResult message={{ ...message, content: preview }} />));
+    expect(get("article").text).not.toContain("Show full output");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it("updates the diagram on theme change and keeps zoom, source and export functional", async () => {
   const { root, get, click, dispatch } = mount(new Map());
   const code = "flowchart LR\n A(Review) --> B(Publish)";
@@ -516,10 +535,17 @@ it("updates the diagram on theme change and keeps zoom, source and export functi
     });
     const plus = get("article").find((el) => el.attributes.get("aria-label") === "Zoom in");
     if (!plus) throw new Error("Missing zoom in");
+    const pan = (tag: string) => {
+      const canvas = get(tag).find((el) => el.attributes.get("class") === "diagram-canvas");
+      return String(canvas?.attributes.get("data-pan"));
+    };
+    expect(pan("article")).toBe("false");
     await dispatch(plus, "click");
     expect(get("button", "125%")).toBeDefined();
+    expect(pan("article")).toBe("true");
     await click("Fit");
     expect(get("button", "100%")).toBeDefined();
+    expect(pan("article")).toBe("false");
     await click("Source");
     expect(get("code").text).toBe(code);
     await click("Diagram");
@@ -529,6 +555,10 @@ it("updates the diagram on theme change and keeps zoom, source and export functi
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
       expect(exported()).toContain("#303540");
     });
+    const expand = get("article").find((el) => el.attributes.get("aria-label") === "Expand");
+    if (!expand) throw new Error("Missing expand");
+    await dispatch(expand, "click");
+    expect(pan("dialog")).toBe("true");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

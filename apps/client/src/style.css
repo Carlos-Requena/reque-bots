@@ -1613,6 +1613,12 @@ dialog:has(.tool-owner) {
   text-align: center;
 }
 
+.tool-result > button {
+  margin-top: 6px;
+  min-height: 32px;
+  color: var(--blue);
+  font-size: 13px;
+}
 .turn-footer pre,
 .activity-bar pre,
 .tool-result pre {
@@ -2388,11 +2394,14 @@ dialog:has(.connection-settings) {
   height: clamp(190px, 48cqi, 340px);
   background: radial-gradient(circle, var(--line) 1px, transparent 1.15px) center / 16px 16px var(--canvas);
   border-top: 1px solid var(--line);
-  touch-action: none;
+  touch-action: pan-y;
   user-select: none;
+}
+.diagram-canvas[data-pan="true"] {
+  touch-action: none;
   cursor: grab;
 }
-.diagram-canvas:active { cursor: grabbing; }
+.diagram-canvas[data-pan="true"]:active { cursor: grabbing; }
 .diagram-canvas img {
   display: block;
   width: 100%;

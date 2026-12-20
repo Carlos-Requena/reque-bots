@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vitest";
 import {
-  characterIconUrl, defaultCharacterSelection, isNightHour, resolveVideoCharacter
+  characterIconUrl, defaultCharacterSelection, isNightHour, resolveVideoCharacter, useResolvedCharacter
 } from "./characterSchedule.js";
 import { readVideoCharacter, readVideoCharacterSelection, saveVideoCharacterSelection } from "../preferences.js";
 
@@ -16,6 +18,40 @@ describe("local character schedule", () => {
     expect(characterIconUrl(expected)).toBe("/avatars/" + expected + "/icon.png");
     for (const pinned of ["azusa", "azusa-sleepy", "mihari", "mio"] as const)
       expect(resolveVideoCharacter(pinned, now)).toBe(pinned);
+  });
+  it("refreshes across sleep on focus and pageshow and stops listening after unmount", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 6, 1, 20, 59));
+    vi.stubGlobal("document", new EventTarget());
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { document, HTMLIFrameElement: EventTarget }));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = Object.assign(new EventTarget(), { nodeType: 1, tagName: "DIV", ownerDocument: document });
+    const root = createRoot(container as unknown as HTMLElement);
+    let character: ReturnType<typeof useResolvedCharacter> | undefined;
+    function Portrait() {
+      character = useResolvedCharacter("azusa-auto");
+      return null;
+    }
+    try {
+      await act(async () => root.render(createElement(Portrait)));
+      expect(character).toBe("azusa");
+      vi.setSystemTime(new Date(2026, 6, 1, 22));
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(character).toBe("azusa-sleepy");
+      vi.setSystemTime(new Date(2026, 6, 2, 8));
+      await act(async () => { window.dispatchEvent(new Event("pageshow")); });
+      expect(character).toBe("azusa");
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      await act(async () => root.unmount());
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("pageshow"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      const timers = vi.getTimerCount();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      expect(timers).toBe(0);
+    }
   });
   it("keeps manual picks and migrates legacy selections once", () => {
     const data = new Map<string, string>();
