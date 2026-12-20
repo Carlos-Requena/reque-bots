@@ -794,24 +794,25 @@ label {
 .companion h2 {
   font-size: 16px;
 }
-.companion .stage {
-  height: clamp(240px, 40dvh, 390px);
-  border: 1px solid var(--line);
-  background-color: var(--card);
+.studio > .video-avatar {
+  height: clamp(235px, 41dvh, 396px);
 }
-.companion .stage button {
-  top: 5px;
-  right: 5px;
+.studio:has(.avatar-debug) > .video-avatar {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  height: clamp(170px, 37dvh, 364px);
+  box-shadow: 0 0 0 14px var(--side);
 }
-.companion .stage small,
-.companion .mood {
-  left: 12px;
+.sheet .studio:has(.avatar-debug) > .video-avatar {
+  top: 68px;
+  box-shadow: 0 0 0 12px var(--canvas);
 }
-.companion .stage small {
-  bottom: 10px;
-}
-.companion .mood {
-  top: 12px;
+.studio > .video-avatar[data-variant="call"] {
+  aspect-ratio: 9 / 14;
+  width: auto;
+  max-width: 100%;
+  align-self: center;
 }
 .studio {
   gap: 14px;
@@ -895,30 +896,6 @@ label {
 }
 .actions .primary {
   flex: 1;
-}
-.face-tuning {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px 14px;
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-.face-tuning legend {
-  padding: 0 4px;
-  font-weight: 600;
-}
-.face-tuning label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.face-tuning .row,
-.face-tuning small {
-  grid-column: 1 / -1;
 }
 .swatches label {
   display: flex;
@@ -1628,22 +1605,6 @@ dialog:has(.tool-owner) {
 .sheet-head .icon:focus:not(:focus-visible) {
   outline: none;
 }
-.model-picker {
-  display: grid;
-  gap: 8px;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-}
-.model-picker label {
-  min-width: 0;
-}
-.model-picker .pill {
-  font-size: 13px;
-  padding-inline: 12px;
-}
-.model-picker small {
-  grid-column: 1 / -1;
-}
 .fallback span {
   padding-inline: 20px;
   text-align: center;
@@ -1670,19 +1631,12 @@ dialog:has(.tool-owner) {
   user-select: all;
   border-radius: 10px;
 }
-.model-picker input[hidden] {
-  display: none;
-}
-
 .action-source summary {
   color: var(--muted);
   font-size: 13px;
   margin-top: 6px;
 }
 @media (max-width: 360px) {
-  .model-picker {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .avatar-grid {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
@@ -2031,7 +1985,9 @@ dialog:has(.connection-settings) {
   align-items: center;
   overflow: hidden;
   text-align: center;
-  background: radial-gradient(ellipse 75% 55% at 50% 40%, color-mix(in srgb, var(--aura) 21%, transparent), transparent);
+  position: relative;
+  isolation: isolate;
+  background: var(--side);
 }
 .call-heading, .call-captions, .call-error, .call-activity, .call-controls, .call-type {
   position: relative;
@@ -2065,36 +2021,30 @@ dialog:has(.connection-settings) {
 .call-phase svg { width: 17px; }
 .call-phase.speaking svg { color: var(--blue); stroke-width: 2.4; }
 .call-portrait {
-  flex: 1;
-  min-height: 0;
-  width: 100vw;
-  container-type: size;
-}
-.call-portrait .stage {
-  width: 100%;
-  height: 100%;
-  border-radius: 0;
-  background: none;
-}
-.call-portrait .stage :is(.mood, small, button) { display: none; }
-.call-portrait .fallback { padding: 16px; }
-.call-portrait .fallback .mark { width: min(40vw, 36cqh); height: min(40vw, 36cqh); }
-.close-up .stage {
-  height: min(100%, 108vw);
-  top: 50%;
-  transform: translateY(-50%);
-  mask-image: linear-gradient(black 76%, transparent 97%);
-}
-.close-up[data-model="mihari"] .stage { max-height: 92vw; }
-.close-up canvas {
   position: absolute;
-  left: 50%;
-  top: -10%;
-  width: min(150cqh, 162vw);
-  height: 159%;
-  transform: translateX(-50%);
+  z-index: -1;
+  inset: 0;
+  margin-inline: auto;
+  width: min(100%, 90cqh);
+  overflow: hidden;
 }
-.call-portrait .stage:has(canvas:focus-visible) { outline: 2px solid var(--blue); outline-offset: -3px; }
+.call-portrait::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(var(--side), transparent 16%, transparent 52%, var(--side) 91%);
+}
+.call-heading {
+  margin-bottom: auto;
+}
+.call-captions, .call-error {
+  text-shadow: 0 0 8px var(--side);
+}
+@container (min-aspect-ratio: 9/10) {
+  .call-portrait {
+    mask-image: linear-gradient(to right, transparent, black 10%, black 90%, transparent);
+  }
+}
 .call-captions {
   display: grid;
   justify-items: center;

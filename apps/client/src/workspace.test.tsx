@@ -6,7 +6,7 @@ import { groupRequest, localSession, previewGroup, sampleConversation } from "./
 import { Settings } from "./Inspectors.js";
 import { Studio } from "./Studio.js";
 import { localDaemon } from "./daemonClient.js";
-import { avatarStyles, controls, models, type Model } from "./preferences.js";
+import { avatarStyles, controls, type Model } from "./preferences.js";
 import { latest, useWorkspace } from "./useWorkspace.js";
 
 function Surface({
@@ -92,28 +92,35 @@ describe("workspace controls", () => {
     expect(markup).toContain("@Design Bot");
     expect(render("approval")).not.toContain(">Always allow</button>");
   });
-  it.each(["create", "customize"] as const)("offers all fourteen avatars in %s", (panel) => {
+  it.each(["create", "customize"] as const)("offers all fifteen SVG avatars in %s", (panel) => {
     const markup = render(panel);
     for (const style of avatarStyles) expect(markup).toContain(`class="mark ${style}"`);
     expect(markup).toContain('aria-label="2D avatar"');
-    expect(markup).toContain('aria-label="Ralsei.');
+    expect(markup).toContain('data-character="azusa"');
+    expect(markup).toContain("Avatar Debug");
+    expect(markup).toContain('data-variant="dock"');
+    expect(markup).not.toMatch(/3D model|Load local|Preview lip sync/);
+    const picker = markup.match(/Character<select.*?<\/select>/)?.[0] ?? "";
+    expect(picker.match(/<option /g)).toHaveLength(4);
+    for (const name of ["Azusa", "Azusa Sleepy", "Mihari", "Mio"]) expect(picker).toContain(">" + name + "<");
   });
-  it.each(Object.keys(models) as Model[])("shows %s controls with all six swatches", (model) => {
+  it.each(["mihari", "mio", "mahiro"] as const)("migrates %s independently of SVG colors", (model) => {
     const html = render("customize", model);
-    expect(html).toContain(controls[model].accessory);
-    expect(html).toContain(controls[model].shadow);
+    expect(html).toContain(`data-character="${model === "mahiro" ? "azusa" : model}"`);
+    expect(html).toContain(controls["ralsei-classic"].accessory);
+    expect(html).toContain(controls["ralsei-classic"].shadow);
     expect(html).toContain("Restore preset");
     expect(html.match(/type="color"/g)).toHaveLength(6);
     expect(html).not.toContain("/models/");
     const bean = html.match(/class="mark bean-grin"[\s\S]*?<\/svg>/)?.[0] ?? "";
     expect(bean).toContain("#3b7ff4");
   });
-  it("shows Stop, tokens, the 3D control and both active marks in mobile chat", () => {
+  it("shows Stop, tokens, the Studio control and both active marks in mobile chat", () => {
     const markup = render("chat");
     expect(markup).toContain("Stop</button>");
     expect(markup).not.toContain('title="Send message"');
     expect(markup).toContain("18.4K");
-    expect(markup).toContain("3D Bot");
+    expect(markup).toContain('title="Studio"');
     expect(markup.match(/class="mark ralsei" data-mood="thinking"/g)).toHaveLength(2);
   });
   it("leaves retry available during an active turn", () => {

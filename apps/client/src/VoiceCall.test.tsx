@@ -8,10 +8,11 @@ import { localDaemon } from "./daemonClient.js";
 import { previewGroup } from "./conversation.js";
 import { useWorkspace } from "./useWorkspace.js";
 import type { CallState } from "./voice/call.js";
-import { useDictation, useVoiceCall, type voiceFor } from "./voice/useVoice.js";
+import type * as VoiceHook from "./voice/useVoice.js";
+import { useDictation, useVoiceCall, voiceForVideoCharacter } from "./voice/useVoice.js";
 
 vi.mock("./voice/useVoice.js", async (importOriginal) => ({
-  ...await importOriginal<{ voiceFor: typeof voiceFor }>(),
+  ...await importOriginal<typeof VoiceHook>(),
   useVoiceCall: vi.fn(),
   useDictation: vi.fn()
 }));
@@ -54,10 +55,13 @@ afterEach(() => {
 });
 
 describe("voice call UI", () => {
-  it("uses the saved model, announces only the current subtitles and prioritizes approval requests", () => {
+  it("uses the saved character, announces only the current subtitles and prioritizes approval requests", () => {
     const html = render();
     expect(html).toContain('aria-label="Call with Research Bot"');
-    expect(html).toContain('aria-label="Mihari.');
+    expect(html).toContain('aria-label="Mihari"');
+    expect(html).toContain('data-variant="call"');
+    expect(html).toContain('data-mode="talking"');
+    expect(html.match(/<video /g)).toHaveLength(2);
     expect(useVoiceCall).toHaveBeenCalledWith(expect.anything(), "mihari");
     expect(html).toContain("Speaking");
     expect(html).toContain("¿Listo?");
@@ -67,6 +71,14 @@ describe("voice call UI", () => {
     expect(html).toContain("Needs your OK · files.write");
     expect(html).toContain('aria-label="Interrupt"');
     expect(html).toContain('aria-label="End call"');
+  });
+  it("uses Mihari’s voice only for Mihari", () => {
+    expect(voiceForVideoCharacter("mihari")).toBe("mihari");
+    for (const id of ["azusa", "azusa-sleepy", "mio"] as const)
+      expect(voiceForVideoCharacter(id)).toBe("azusa");
+  });
+  it.each(["thinking", "transcribing"] as const)("shows thinking while %s", (phase) => {
+    expect(render({ ...speaking, phase })).toContain('data-mode="thinking"');
   });
   it("shows a live meter only when listening to an unmuted microphone and scopes activity to the chat", () => {
     const state = { ...speaking, phase: "listening" as const };

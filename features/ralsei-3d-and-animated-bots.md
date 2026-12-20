@@ -1,13 +1,22 @@
 # Grok Bot 1.0 avatars and 3D Studio
 
 ## Entry Points
+- **2D video avatars**: `apps/client/src/avatar/manifest.ts`, `apps/client/src/avatar/stateMachine.ts`, `apps/client/src/avatar/VideoAvatar.tsx`, `apps/client/src/avatar/AvatarOverlays.tsx`, `apps/client/src/avatar/AvatarDebugPanel.tsx`, `apps/client/src/avatar/videoAvatar.css`
 - **2D avatars**: `apps/client/src/Avatar.tsx`, `apps/client/src/scene/portrait.ts`
-- **3D stage and Studio**: `apps/client/src/Stage.tsx`, `apps/client/src/Studio.tsx`, `apps/client/src/scene/stage.ts`, `apps/client/src/scene/motion.ts`
+- **Companion Studio and legacy 3D stage**: `apps/client/src/Stage.tsx`, `apps/client/src/Studio.tsx`, `apps/client/src/scene/stage.ts`, `apps/client/src/scene/motion.ts`
 - **Procedural characters**: `apps/client/src/scene/character.ts`, `apps/client/src/scene/clay.ts`, `apps/client/src/scene/hair.ts`, `apps/client/src/scene/outfit.ts`, `apps/client/src/scene/props.ts`, `apps/client/src/scene/shapes.ts`
 - **Original Ralsei and local GLB files**: `apps/client/src/scene/model.ts`, `apps/client/src/scene/glbModel.ts`
 - **GLB companions (Azusa, Mihari, Mahiro)**: `apps/client/src/scene/companion/companion.ts`, `apps/client/src/scene/companion/animator.ts`, `apps/client/src/scene/companion/retarget.ts`, `apps/client/src/scene/companion/toon.ts`
 - **2D face on 3D heads**: `apps/client/src/scene/companion/faceRig.ts`, `apps/client/src/scene/companion/faceSurface.ts`, `apps/client/src/scene/companion/faceErase.ts`, `apps/client/src/scene/companion/faceDraw.ts`, `apps/client/src/scene/companion/faceStyles.ts`, `apps/client/src/scene/companion/faceExpression.ts`, `apps/client/src/scene/companion/lipSync.ts`
 - **Appearance and saved choices**: `packages/shared/src/ralsei.ts`, `apps/client/src/preferences.ts`
+
+## 2D video companions (Phase 1)
+
+The desktop companion dock (`App.tsx` / `Studio.tsx`) and the [voice call](voice-and-calls.md) render `VideoAvatar` with looping `.mp4` clips stored under `apps/client/public/avatars/{azusa,azusa-sleepy,mihari,mio}/`.
+
+1. **Characters.** Each bot stores one of four 2D video characters on this device (`Azusa`, `Azusa Sleepy`, `Mihari` or `Mio`, defaulting to `Azusa` and migrating legacy `mihari`/`mio` model selections). `Mihari` uses Mihari's VOICEVOX voice; the others use Azusa's voice.
+2. **Manifest and state machine.** `EMOTION_MAP` in `apps/client/src/avatar/manifest.ts` maps 32 emotions plus `neutral` to Spanish clip filenames, using a single anger clip (`Enfadado.mp4`, excluding Mio's `Molesto.mp4`) and `Asentir.mp4` for `nod` when available. `Ofrecer.mp4` is reserved exclusively for `offering`. `resolveClipPool` filters against per-character `availableClips` and dynamically failed clips, falling back to `FrameCentral.mp4` (idle) or `HablarNormal.mp4` (talking). `resolveAvatarTarget` in `apps/client/src/avatar/stateMachine.ts` enforces priority `talking` (with speech pause mouth-close) > `thinking` > `offering` (no cooldown) > `idle` (7 s cooldown to `FrameCentral.mp4`).
+3. **Dual-buffer player, overlays and debug.** `VideoAvatar` renders two stacked muted `playsInline` `<video>` buffers (A/B) with 135–180 ms CSS crossfades, pre-end variant rotation (`duration - currentTime <= 0.2 s`) without consecutive repeats, subtle `0.95–1.05` playback-rate jitter on rotations (preserving explicit rates such as `bored` 0.85 and `tired` 0.8), `scale(1.05)` framed/call framing (`transform-origin: center 40%`), optional floating mask mode, and seven `pointer-events: none` 2D SVG overlays plus two CSS micro-effects (`subtle-bounce`, `micro-shake`). In development (`import.meta.env.DEV` or `?avatarDebug=1`), Studio offers **Avatar Debug** (`AvatarDebugPanel`) to test all four characters, all 33 emotions and every state switch without calling the LLM or TTS.
 
 ## Choose a companion
 

@@ -5,14 +5,14 @@ import {
 } from "lucide-react";
 import { MAX_MESSAGE_CHARS } from "@requena-bots/shared";
 import { Approval, toolInfo, ToolResult } from "./Chat.js";
-import { Stage } from "./Stage.js";
+import { VideoAvatar } from "./avatar/VideoAvatar.js";
 import { VoiceMeter, voiceHint } from "./VoiceControls.js";
-import { isCompanionModel, models, readFace, readModel } from "./preferences.js";
+import { readVideoCharacter } from "./preferences.js";
 import type { Workspace } from "./useWorkspace.js";
 import type { CallPhase, CallState } from "./voice/call.js";
-import { useVoiceCall, voiceFor } from "./voice/useVoice.js";
+import { useVoiceCall, voiceForVideoCharacter } from "./voice/useVoice.js";
 
-const Companion = memo(Stage);
+const Companion = memo(VideoAvatar);
 const phases = {
   connecting: "Connecting", listening: "Listening", hearing: "Hearing you", transcribing: "Transcribing",
   thinking: "Thinking", speaking: "Speaking", ended: "Call ended", failed: "Call unavailable"
@@ -104,10 +104,8 @@ export function VoiceCall({ workspace: w, close, paused }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const [model] = useState(() => readModel(localStorage, w.bot.id));
-  const [face] = useState(() => readFace(localStorage, w.bot.id, model));
-  const appearance = model === "ralsei-classic" ? w.bot.appearance : w.markAppearance(w.bot, model);
-  const call = useVoiceCall(w, voiceFor(model));
+  const [character] = useState(() => readVideoCharacter(localStorage, w.bot.id));
+  const call = useVoiceCall(w, voiceForVideoCharacter(character));
   const { state, active } = call;
   const [problem, setProblem] = useState("");
   const [typing, setTyping] = useState(false);
@@ -163,14 +161,15 @@ export function VoiceCall({ workspace: w, close, paused }: {
   return (
     <dialog ref={dialog} className="voice-call" aria-label={"Call with " + w.bot.name}
       tabIndex={-1} onCancel={finish} onKeyDown={keepFocus}>
-      <div className="call-surface" style={{ "--aura": appearance.accentGlowColor } as React.CSSProperties}>
+      <div className="call-surface">
         <div className="call-heading">
           <h2>{w.bot.name}</h2>
           <Phase state={state} problem={problem} />
         </div>
-        <div className={"call-portrait" + (isCompanionModel(model) ? " close-up" : "")} data-model={model}>
-          <Companion model={model} label={models[model]} source={null} face={face}
-            appearance={appearance} mood={call.mood} voice={call.analyser} paused={paused} />
+        <div className="call-portrait">
+          <Companion character={character} variant="call" paused={paused} emotion={state?.emotion ?? "neutral"}
+            isThinking={state?.phase === "thinking" || state?.phase === "transcribing"}
+            isSpeaking={state?.phase === "speaking"} />
         </div>
         <Captions state={state} />
         {error && <div role="alert" className="call-error">{error}</div>}

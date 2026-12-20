@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import {
   BotProfileSchema,
@@ -12,45 +12,12 @@ import {
 } from "@requena-bots/shared";
 import { BotMark } from "./Avatar.js";
 import {
-  avatarStyles,
-  controls,
-  isCharacter,
-  isCompanionModel,
-  isModel,
-  modelForStyle,
-  models,
-  presets,
-  readFace,
-  readModel,
-  saveFace,
-  saveModel,
-  savePalette,
-  styleForModel,
-  validateGlb,
-  type AvatarStyle,
-  type Model
+  avatarStyles, controls, isCharacter, modelForStyle, presets, readVideoCharacter, saveVideoCharacter,
+  type AvatarStyle, type Model
 } from "./preferences.js";
-import { Stage } from "./Stage.js";
-import { DEFAULT_FACE_TUNING, FACE_TUNING_LIMITS, type FaceTuning } from "./scene/companion/faceStyles.js";
-import type { Speech, StageStatus } from "./scene/stage.js";
-
-const faceControls: [keyof FaceTuning, string][] = [
-  ["eyeScale", "Eye size"],
-  ["eyeSpacing", "Eye distance"],
-  ["eyeY", "Eye height"],
-  ["browScale", "Brow size"],
-  ["browY", "Brow height"],
-  ["mouthScale", "Mouth size"],
-  ["mouthY", "Mouth height"]
-];
-
-function storedFace(id: string, model: Model) {
-  try {
-    return readFace(localStorage, id, model);
-  } catch {
-    return DEFAULT_FACE_TUNING;
-  }
-}
+import { AvatarDebugPanel, CharacterPicker, DEFAULT_DEBUG } from "./avatar/AvatarDebugPanel.js";
+import { VideoAvatar, type AvatarPlaybackInfo } from "./avatar/VideoAvatar.js";
+import type { VideoCharacterId } from "./avatar/manifest.js";
 import { colors, moods } from "./preview.js";
 import { providers, type Workspace } from "./useWorkspace.js";
 
@@ -96,103 +63,43 @@ export function Studio({
   );
   const [variant, setVariant] = useState(initialStyle);
   const [saved, setSaved] = useState(false);
-  const [initialModel, setInitialModel] = useState(() => readModel(localStorage, original.id));
-  const [model, setModel] = useState(initialModel);
+  const [initialCharacter, setInitialCharacter] = useState(() => readVideoCharacter(localStorage, original.id));
+  const [character, setCharacter] = useState(initialCharacter);
+  const [storageError, setStorageError] = useState("");
+  const [debug, setDebug] = useState<typeof DEFAULT_DEBUG | null>(null);
+  const [telemetry, setTelemetry] = useState<AvatarPlaybackInfo>();
+  const canDebug = (import.meta as ImportMeta & { env: { DEV: boolean } }).env.DEV ||
+    (typeof location !== "undefined" && new URLSearchParams(location.search).get("avatarDebug") === "1");
   const [drafts, setDrafts] = useState<Partial<Record<Model, RalseiAppearanceConfig>>>({});
-  const [faceDrafts, setFaceDrafts] = useState<Partial<Record<Model, FaceTuning>>>({});
-  const [speech, setSpeech] = useState<Speech | null>(null);
-  const [stageStatus, setStageStatus] = useState<StageStatus>("loading");
-  const face = useMemo(() => faceDrafts[model] ?? storedFace(original.id, model), [faceDrafts, model, original.id]);
+  const model = modelForStyle(variant) ?? "ralsei-classic";
   const labels = controls[model];
-  const appearance = useMemo(
-    () =>
-      drafts[model] ?? (model === "ralsei-classic" ? original.appearance : w.markAppearance(original, model)),
-    [drafts, model, original, w]
-  );
+  const appearance = drafts[model] ?? (model === "ralsei-classic" ? original.appearance : w.markAppearance(original, model));
   const ralseiAppearance = drafts["ralsei-classic"] ?? original.appearance;
-  const restoreTarget =
-    model === "ralsei-classic"
-      ? (DEFAULT_SPECIALIST_FLEET.find((item) => item.id === original.id)?.appearance ?? presets[model])
-      : presets[model];
-  const [local, setLocal] = useState<{ url: string; name: string }>();
-  const [fileError, setFileError] = useState("");
-  const picker = useRef<HTMLInputElement>(null);
-  const request = useRef(0);
-  useEffect(
-    () => () => {
-      request.current++;
-    },
-    []
-  );
-  useEffect(
-    () => () => {
-      if (local) URL.revokeObjectURL(local.url);
-    },
-    [local]
-  );
-  function persistModel(value: Model, palette?: RalseiAppearanceConfig) {
+  const restoreTarget = model === "ralsei-classic"
+    ? (DEFAULT_SPECIALIST_FLEET.find((item) => item.id === original.id)?.appearance ?? presets[model])
+    : presets[model];
+
+  function persistCharacter(value: VideoCharacterId) {
     try {
-      if (palette && value !== "ralsei-classic") savePalette(localStorage, original.id, value, palette);
-      saveModel(localStorage, original.id, value);
+      saveVideoCharacter(localStorage, original.id, value);
+      setStorageError("");
     } catch {
-      setFileError("Model changed for this session. Device storage is unavailable.");
+      setStorageError("Character changed for this session. Device storage is unavailable.");
     }
   }
-  function selectModel(value: string, reset = false) {
-    if (!isModel(value)) return;
-    request.current++;
-    setFileError("");
-    setLocal(undefined);
-    setSpeech(null);
-    if (reset) setDrafts({});
-    setModel(value);
-    if (!creating) persistModel(value);
-    if (!reset && modelForStyle(variant) !== null) {
-      const matched = styleForModel(value);
-      setVariant(matched);
-      if (!creating) w.chooseAvatar(original, matched);
-    }
-  }
-  async function upload(file: File) {
-    const version = ++request.current;
-    try {
-      await validateGlb(file);
-      if (request.current !== version) return;
-      setFileError("");
-      setLocal({ url: URL.createObjectURL(file), name: file.name });
-    } catch (error) {
-      if (request.current === version)
-        setFileError(error instanceof Error ? error.message : "Cannot read this file.");
-    }
+  function selectCharacter(value: VideoCharacterId) {
+    setCharacter(value);
+    if (!creating) persistCharacter(value);
   }
   function choose(style: AvatarStyle) {
     setVariant(style);
+    setSaved(false);
     if (!creating) w.chooseAvatar(original, style);
-    const matched = modelForStyle(style);
-    if (matched && (local || matched !== model)) {
-      request.current++;
-      setFileError("");
-      setLocal(undefined);
-      setSpeech(null);
-      setModel(matched);
-      if (!creating) persistModel(matched);
-    }
   }
   const [name, rename] = useState(creating ? "" : original.name);
   const [threshold, setThreshold] = useState(String(original.compaction.autoCompactAtTokens));
   const [demo, preview] = useState<BotVisualMood>("idle");
 
-  function tuneFace(patch: Partial<FaceTuning>) {
-    setSaved(false);
-    setFaceDrafts({ ...faceDrafts, [model]: { ...face, ...patch } });
-  }
-  function persistFaces(id: string) {
-    try {
-      for (const [key, value] of Object.entries(faceDrafts)) if (isModel(key) && value) saveFace(localStorage, id, key, value);
-    } catch {
-      setFileError("Face changes last for this session. Device storage is unavailable.");
-    }
-  }
   function paint(patch: Partial<RalseiAppearanceConfig>) {
     setSaved(false);
     setDrafts({ ...drafts, [model]: { ...appearance, ...patch } });
@@ -217,25 +124,22 @@ export function Studio({
           for (const [key, value] of Object.entries(drafts)) {
             if (isCharacter(key) && value) w.setPalette(next.id, key, value);
           }
-          if (isCharacter(model)) w.setPalette(next.id, model, appearance);
-          persistModel(model, appearance);
-          persistFaces(next.id);
-          setInitialModel(model);
+          persistCharacter(character);
+          setInitialCharacter(character);
           setSaved(true);
           done?.();
         }
       }}
     >
-      <Stage
-        model={model}
-        source={local?.url ?? null}
-        label={local?.name ?? models[model]}
-        appearance={appearance}
-        mood={mood}
+      <VideoAvatar
+        character={character}
         paused={paused}
-        face={!local && isCompanionModel(model) ? face : undefined}
-        speech={speech}
-        onStatus={setStageStatus}
+        {...(debug ?? {
+          variant: "dock",
+          emotion: mood === "happy" ? "happy" : mood === "error" ? "sad" : "neutral",
+          isThinking: mood === "thinking" || mood === "working"
+        })}
+        onTelemetry={debug ? setTelemetry : undefined}
       />
       {creating ? (
         <input
@@ -250,36 +154,17 @@ export function Studio({
       ) : (
         <h2>{bot.name}</h2>
       )}
-      <div className="model-picker">
-        <label>
-          3D model
-          <select value={local ? "local" : model} onChange={(e) => selectModel(e.target.value)}>
-            {Object.entries(models).map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-            {local && <option value="local">{local.name}</option>}
-          </select>
-        </label>
-        <input
-          hidden
-          ref={picker}
-          type="file"
-          accept=".glb"
-          aria-label="Local GLB file"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            if (file) void upload(file);
-          }}
-        />
-        <button className="pill" type="button" onClick={() => picker.current?.click()}>
-          Load local .glb…
-        </button>
-        {fileError && <small role="alert">{fileError}</small>}
-        {local && <small>Local preview only. Closing Studio restores {models[model]}.</small>}
-      </div>
+      {canDebug && (
+        <button type="button" className="pill" aria-expanded={!!debug} onClick={() => {
+          setTelemetry(undefined);
+          setDebug(debug ? null : DEFAULT_DEBUG);
+        }}>Avatar Debug</button>
+      )}
+      {debug ? (
+        <AvatarDebugPanel character={character} onCharacterChange={selectCharacter}
+          value={debug} onChange={setDebug} info={telemetry} />
+      ) : <CharacterPicker character={character} onCharacterChange={selectCharacter} />}
+      {storageError && <small role="alert">{storageError}</small>}
       <div className="avatar-picker">
         <div className="row">
           <h3>2D avatar</h3>
@@ -341,87 +226,46 @@ export function Studio({
               ))}
             </div>
           )}
-          {!local && (
-            <>
-              <div className="row">
-                <div className="segment" role="group" aria-label={labels.variant}>
-                  {(["light", "shadow"] as const).map((furVariant) => (
-                    <button
-                      type="button"
-                      key={furVariant}
-                      aria-pressed={appearance.furVariant === furVariant}
-                      onClick={() => paint({ furVariant })}
-                    >
-                      {labels[furVariant]}
-                    </button>
-                  ))}
-                </div>
-                <label className="switch">
-                  {labels.accessory}
+          <h3>2D avatar colors</h3>
+          <div className="row">
+            <div className="segment" role="group" aria-label={labels.variant}>
+              {(["light", "shadow"] as const).map((furVariant) => (
+                <button
+                  type="button"
+                  key={furVariant}
+                  aria-pressed={appearance.furVariant === furVariant}
+                  onClick={() => paint({ furVariant })}
+                >
+                  {labels[furVariant]}
+                </button>
+              ))}
+            </div>
+            <label className="switch">
+              {labels.accessory}
+              <input
+                type="checkbox"
+                checked={appearance.wearingHat}
+                onChange={(e) => paint({ wearingHat: e.target.checked })}
+              />
+            </label>
+          </div>
+          <div className="swatches">
+            {(Object.keys(colors) as (keyof typeof colors)[]).map((key) => (
+              <label key={key}>
+                <span style={{ backgroundColor: appearance[key] }}>
                   <input
-                    type="checkbox"
-                    checked={appearance.wearingHat}
-                    onChange={(e) => paint({ wearingHat: e.target.checked })}
+                    type="color"
+                    value={appearance[key]}
+                    onChange={(e) => paint({ [key]: e.target.value })}
                   />
-                </label>
-              </div>
-              <div className="swatches">
-                {(Object.keys(colors) as (keyof typeof colors)[]).map((key) => (
-                  <label key={key}>
-                    <span style={{ backgroundColor: appearance[key] }}>
-                      <input
-                        type="color"
-                        value={appearance[key]}
-                        onChange={(e) => paint({ [key]: e.target.value })}
-                      />
-                    </span>
-                    {labels.colors[key]}
-                  </label>
-                ))}
-              </div>
-              <button type="button" className="pill" onClick={() => paint(restoreTarget)}>
-                Restore preset
-              </button>
-              {isCompanionModel(model) && (
-                <fieldset className="face-tuning">
-                  <legend>Face</legend>
-                  {faceControls.map(([key, label]) => {
-                    const [min, max, step] = FACE_TUNING_LIMITS[key];
-                    return (
-                      <label key={key}>
-                        {label}
-                        <input
-                          type="range"
-                          min={min}
-                          max={max}
-                          step={step}
-                          value={face[key]}
-                          onChange={(e) => tuneFace({ [key]: Number(e.target.value) })}
-                        />
-                      </label>
-                    );
-                  })}
-                  <div className="row">
-                    <button type="button" className="pill" onClick={() => tuneFace(DEFAULT_FACE_TUNING)}>
-                      Reset face
-                    </button>
-                    <button
-                      type="button"
-                      className="pill"
-                      disabled={stageStatus !== "ready"}
-                      title={stageStatus === "ready" ? undefined : "Available once the 3D companion is shown"}
-                      onClick={() =>
-                        setSpeech({ id: (speech?.id ?? 0) + 1, text: `Hola, soy ${name.trim() || models[model]}. ¿En qué te ayudo hoy?` })
-                      }
-                    >
-                      Preview lip sync
-                    </button>
-                  </div>
-                  <small>The 3D model keeps its own textures. Colors style the 2D avatar and the aura.</small>
-                </fieldset>
-              )}
-            </>
-          )}
+                </span>
+                {labels.colors[key]}
+              </label>
+            ))}
+          </div>
+          <button type="button" className="pill" onClick={() => paint(restoreTarget)}>
+            Restore preset
+          </button>
           <details>
             <summary>Model, context & activity</summary>
             <div className="stack">
@@ -482,10 +326,10 @@ export function Studio({
               onClick={() => {
                 edit(original);
                 setDrafts({});
-                setFaceDrafts({});
                 setVariant(initialStyle);
                 if (!creating) w.chooseAvatar(original, initialStyle);
-                selectModel(initialModel, true);
+                selectCharacter(initialCharacter);
+                setDebug(null);
                 setSaved(false);
                 setThreshold(String(original.compaction.autoCompactAtTokens));
                 preview("idle");
@@ -499,7 +343,7 @@ export function Studio({
           </div>
           {!w.api && (
             <small>
-              Avatar and model settings stay on this device. Other preview changes last until you connect or
+              Avatar and character settings stay on this device. Other preview changes last until you connect or
               reload.
             </small>
           )}

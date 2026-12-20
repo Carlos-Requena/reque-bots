@@ -1,3 +1,4 @@
+import { isVideoCharacterId, type VideoCharacterId } from "./avatar/manifest.js";
 import { colors } from "./preview.js";
 import {
   DEFAULT_RALSEI_APPEARANCE,
@@ -91,6 +92,28 @@ export function readAvatar(storage: Pick<Storage, "getItem">, id: string) {
 
 export function saveAvatar(storage: Pick<Storage, "setItem">, id: string, value: AvatarPreference) {
   storage.setItem("requena.avatar." + id, JSON.stringify(value));
+}
+
+export function readVideoCharacter(
+  storage: Pick<Storage, "getItem"> & Partial<Pick<Storage, "setItem">>, id: string
+): VideoCharacterId {
+  let character: VideoCharacterId = "azusa";
+  try {
+    const saved = storage.getItem("requena.videoCharacter." + id);
+    if (isVideoCharacterId(saved)) return saved;
+    const legacy = storage.getItem("requena.model." + id);
+    if (legacy === "mihari" || legacy === "mio") {
+      character = legacy;
+      storage.setItem?.("requena.videoCharacter." + id, character);
+    }
+  } catch {
+    return character;
+  }
+  return character;
+}
+
+export function saveVideoCharacter(storage: Pick<Storage, "setItem">, id: string, character: VideoCharacterId) {
+  storage.setItem("requena.videoCharacter." + id, character);
 }
 
 export const models = {

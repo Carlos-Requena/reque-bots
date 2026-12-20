@@ -6,7 +6,7 @@ import { localMessage, previewGroup, sampleConversation } from "./conversation.j
 import { fleet, research } from "./preview.js";
 import { previewControls } from "./previewControls.js";
 
-vi.mock("./Stage.js", () => ({ Stage: () => null }));
+vi.mock("./avatar/VideoAvatar.js", () => ({ VideoAvatar: () => null }));
 
 class ElementStub extends EventTarget {
   readonly nodeType = 1;
@@ -394,7 +394,8 @@ it("preserves unsaved Ralsei edits when switching to another character before sa
     await dispatch(studio, "submit");
     expect(patches).toHaveLength(1);
     expect(patches[0]).toMatchObject({ appearance: { furVariant: "shadow" } });
-    expect(storage.get("requena.model." + research.id)).toBe("mio");
+    expect(storage.get("requena.videoCharacter." + research.id)).toBe("azusa");
+    expect(storage.get("requena.avatar." + research.id)).toContain('"variant":"mio"');
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

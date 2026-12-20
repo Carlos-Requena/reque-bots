@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronLeft, Ellipsis, Phone, Plus, Box, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronLeft, Ellipsis, Phone, Plus, UserRound, Square } from "lucide-react";
 import {
   ApprovalUserActionSchema,
   MAX_MESSAGE_CHARS,
@@ -80,7 +80,7 @@ export type Panel =
   | "Audit log"
   | "Context window"
   | "Create New Bot"
-  | "3D Studio"
+  | "Studio"
   | "Tools";
 
 function MentionText({ text }: { text: string }) {
@@ -299,7 +299,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
             <ChevronLeft />
           </button>
         )}
-        <button className="identity" title="Open 3D Studio" onClick={() => open("3D Studio")}>
+        <button className="identity" title="Open Studio" onClick={() => open("Studio")}>
           {mark}
           <b>
             {title}
@@ -321,11 +321,11 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           </button>
           <button
             className="dock-toggle"
-            title="3D Studio"
+            title="Studio"
             aria-pressed={studio}
-            onClick={() => open("3D Studio")}
+            onClick={() => open("Studio")}
           >
-            <Box /> 3D Bot
+            <UserRound /> Studio
           </button>
           <button className="icon" title="More tools" onClick={() => open("Tools")}>
             <Ellipsis />

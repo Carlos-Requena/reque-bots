@@ -2,7 +2,7 @@ import { Quota } from "./ChatControls.js";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   BookOpen,
-  Box,
+  UserRound,
   ChevronRight,
   ChevronLeft,
   PanelsTopLeft,
@@ -47,7 +47,7 @@ const management = [
 
 const tools = [
   ...management,
-  ["3D Studio", Box],
+  ["Studio", UserRound],
   ["Context window", Gauge],
   ["Memory", BookOpen],
   ["Approvals", ShieldCheck],
@@ -382,7 +382,7 @@ export function App() {
   }
   function open(next: Panel) {
     w.setError("");
-    if (next === "3D Studio" && !narrow) {
+    if (next === "Studio" && !narrow) {
       showStudio(panel !== null || !studio);
       setDrawer(null);
     } else setDrawer({ panel: next, botId: w.selected });
@@ -435,10 +435,10 @@ export function App() {
           domain={new URL(connection.url).host}
         />
       )}
-      {studio && !narrow && panel !== "3D Studio" && (
+      {studio && !narrow && panel !== "Studio" && (
         <aside className="companion">
           <div className="row">
-            <h2>3D Companion</h2>
+            <h2>Companion</h2>
             <button title="Close Studio" className="icon" onClick={() => showStudio(false)}>
               <X />
             </button>
@@ -529,7 +529,7 @@ export function App() {
               )}
             </div>
           )}
-          {(panel === "3D Studio" || panel === "Create New Bot") && (
+          {(panel === "Studio" || panel === "Create New Bot") && (
             <Studio
               key={key}
               workspace={w}

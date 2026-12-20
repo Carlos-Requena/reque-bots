@@ -6,7 +6,7 @@
 - **Daemon routes**: `apps/daemon/src/voice-routes.ts`
 - **Prompt**: `packages/control-plane/src/prompt.ts`
 - **Client pipeline**: `apps/client/src/voice/audio.ts`, `apps/client/src/voice/devices.ts`, `apps/client/src/voice/call.ts`, `apps/client/src/voice/useVoice.ts`
-- **Call and dictation UI**: `apps/client/src/App.tsx`, `apps/client/src/Chat.tsx`, `apps/client/src/VoiceCall.tsx`, `apps/client/src/VoiceControls.tsx`, `apps/client/src/style.css`
+- **Call and dictation UI**: `apps/client/src/App.tsx`, `apps/client/src/Chat.tsx`, `apps/client/src/VoiceCall.tsx`, `apps/client/src/VoiceControls.tsx`, `apps/client/src/avatar/VideoAvatar.tsx`, `apps/client/src/style.css`
 
 ## What it does
 

@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { BotVisualMood, TranscribeLanguage, VoiceCharacterId } from "@requena-bots/shared";
 import { isCompanionModel, type Model } from "../preferences.js";
+import type { VideoCharacterId } from "../avatar/manifest.js";
 import type { Workspace } from "../useWorkspace.js";
 import { fromBase64, toBase64 } from "./audio.js";
 import { createCall, createDictation, type Call, type CallState } from "./call.js";
 import { createPlayer, openMicrophone } from "./devices.js";
+
+export function voiceForVideoCharacter(character: VideoCharacterId): VoiceCharacterId {
+  return character === "mihari" ? "mihari" : "azusa";
+}
 
 /** The voice of a 3D model. Characters without their own voice use Azusa's. */
 export function voiceFor(model: Model): VoiceCharacterId {
