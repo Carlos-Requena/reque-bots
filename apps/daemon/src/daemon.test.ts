@@ -10,6 +10,10 @@ import {
   ChatStreamEventSchema,
   DEFAULT_SPECIALIST_FLEET,
   InboxCaptureResponseSchema,
+  PairingClaimResponseSchema,
+  PairingPollResponseSchema,
+  PairingStartResponseSchema,
+  PairingStateSchema,
   SessionDetailSchema,
   SessionRecordSchema,
   type ChatStreamEvent,
@@ -103,6 +107,46 @@ async function openStream(url: string, sessionId: string): Promise<IncomingMessa
 
 async function readJson(response: Response): Promise<unknown> {
   return response.json();
+}
+
+async function pairDevice(url: string): Promise<{
+  readonly id: string;
+  readonly headers: Record<string, string>;
+}> {
+  const owner = { Authorization: `Bearer ${TOKEN}` };
+  const started = PairingStartResponseSchema.parse(
+    await readJson(await send(`${url}/api/pairing/start`, "POST", {}, owner))
+  );
+  const claimed = PairingClaimResponseSchema.parse(
+    await readJson(
+      await send(`${url}/api/pairing/claim`, "POST", { ticket: started.ticket, name: "Phone" })
+    )
+  );
+  const approved = PairingStateSchema.parse(
+    await readJson(
+      await send(`${url}/api/pairing/approve`, "POST", { id: started.id, code: claimed.code }, owner)
+    )
+  );
+  const delivered = PairingPollResponseSchema.parse(
+    await readJson(await send(`${url}/api/pairing/poll`, "POST", { pollToken: claimed.pollToken }))
+  );
+  if (delivered.status !== "approved") {
+    throw new Error("The pairing was not approved.");
+  }
+  return {
+    id: approved.devices.at(-1)?.id ?? "",
+    headers: { Authorization: `Bearer ${delivered.token}` }
+  };
+}
+
+function untilAborted(signal: ProviderTurnRequest["signal"]): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal === undefined || signal.aborted) {
+      resolve();
+      return;
+    }
+    signal.addEventListener("abort", () => resolve());
+  });
 }
 
 async function createSession(
@@ -896,10 +940,9 @@ describe("approve and resume over HTTP", () => {
 
   it("refuses always_allow in a group chat and a resume after deny", async () => {
     const url = await start({ bearerToken: TOKEN });
-    const group = await pause(url, ["azusa", "mihari"], "ana");
+    const group = await pause(url, ["azusa", "mihari"]);
     const refused = await resume(url, group.sessionId, group.approval.id, {
-      action: "always_allow",
-      user: "ana"
+      action: "always_allow"
     });
     expect(refused.status).toBe(403);
     expect(await readJson(refused)).toMatchObject({ error: { code: "forbidden" } });
@@ -909,6 +952,98 @@ describe("approve and resume over HTTP", () => {
     const decided = await send(`${url}/api/approvals/${solo.approval.id}/decide`, "POST", { action: "deny" }, auth);
     expect(decided.status).toBe(200);
     expect((await resume(url, solo.sessionId, solo.approval.id, { action: "allow_once" })).status).toBe(409);
+  });
+
+  it("never lets a token holder act as another participant of a group chat", async () => {
+    const url = await start({ bearerToken: TOKEN });
+    const device = await pairDevice(url);
+    const daemon = daemons.at(-1);
+    if (daemon === undefined) {
+      throw new Error("The daemon did not start.");
+    }
+    const sessionId = await createSession(url, ["azusa", "mihari"], auth);
+    const messages = `${url}/api/sessions/${sessionId}/messages`;
+    for (const headers of [auth, device.headers]) {
+      expect((await send(messages, "POST", { content: "Hi", user: "carlos" }, headers)).status).toBe(403);
+    }
+    const page = daemon.controlPlane.createPage({ botId: "azusa", title: "Ops", blocks: [block] });
+    const action = { kind: "page_update", pageId: page.id, blockId: "users", comment: "Hi." };
+    script = replyWith([`On it.\n\n\`\`\`requena-action\n${JSON.stringify(action)}\n\`\`\``]);
+    let approvalId = "";
+    for await (const event of daemon.controlPlane.sendMessage(sessionId, {
+      content: "Update it",
+      botId: "azusa",
+      acceptToolEvents: true,
+      user: "carlos"
+    })) {
+      if (event.type === "tool_approval_required") {
+        approvalId = event.approval.id;
+      }
+    }
+    const decide = `${url}/api/approvals/${approvalId}/decide`;
+    for (const headers of [auth, device.headers]) {
+      for (const body of [{ action: "allow_once" }, { action: "allow_once", user: "carlos" }]) {
+        expect((await resume(url, sessionId, approvalId, body, headers)).status).toBe(403);
+        expect((await send(decide, "POST", body, headers)).status).toBe(403);
+      }
+    }
+    expect(daemon.controlPlane.getApproval(approvalId)).toMatchObject({
+      status: "pending",
+      originatingUser: "carlos"
+    });
+    expect(daemon.controlPlane.getPage(page.id).version).toBe(1);
+  });
+
+  it("cancels a resumed turn when its client leaves or its device is revoked", async () => {
+    const url = await start({ bearerToken: TOKEN });
+    for (const leave of ["disconnect", "revoke"] as const) {
+      const device = await pairDevice(url);
+      const { sessionId, approval } = await pause(url, ["azusa"]);
+      let cancelled = 0;
+      script = async function* (request) {
+        yield { type: "text_delta", text: "Working" };
+        await untilAborted(request.signal);
+        cancelled += 1;
+        yield { type: "completed", estimatedInputTokens: 1, estimatedOutputTokens: 1 };
+      };
+      const controller = new AbortController();
+      const response = await fetch(
+        `${url}/api/sessions/${sessionId}/approvals/${approval.id}/resume`,
+        {
+          method: "POST",
+          headers: { ...device.headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "allow_once" }),
+          signal: controller.signal
+        }
+      );
+      expect(response.status).toBe(200);
+      const reader = response.body?.getReader();
+      let seen = "";
+      while (!seen.includes("Working")) {
+        const chunk = await reader?.read();
+        if (chunk === undefined || chunk.done) {
+          throw new Error(`The stream ended early: ${seen}`);
+        }
+        seen += Buffer.from(chunk.value).toString("utf8");
+      }
+      const messages = `${url}/api/sessions/${sessionId}/messages`;
+      expect((await send(messages, "POST", { content: "Busy?" }, auth)).status).toBe(409);
+      if (leave === "disconnect") {
+        controller.abort();
+      } else {
+        await send(`${url}/api/pairing/revoke`, "POST", { id: device.id }, auth);
+      }
+      await expect.poll(() => cancelled).toBe(1);
+      script = replyWith(["Free again."]);
+      await expect
+        .poll(async () => {
+          const next = await send(messages, "POST", { content: "Next" }, auth);
+          await next.text();
+          return next.status;
+        })
+        .toBe(200);
+      controller.abort();
+    }
   });
 });
 
@@ -970,6 +1105,72 @@ describe("inbox capture and attachments over HTTP", () => {
       auth
     );
     expect(tooBig.status).toBe(413);
+  });
+
+  it("hides attachments from callers without governed access", async () => {
+    const url = await start();
+    const daemon = daemons.at(-1);
+    if (daemon === undefined) {
+      throw new Error("The daemon did not start.");
+    }
+    const captured = await daemon.controlPlane.captureInbox({
+      text: "Notes",
+      attachments: [
+        { name: "secret-plan.txt", mimeType: "text/plain", dataBase64: Buffer.from("launch at dawn").toString("base64") }
+      ]
+    });
+    const response = await fetch(`${url}/api/sessions/${captured.sessionId}`);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toMatch(/secret-plan|launch at dawn|textExcerpt|attachments/);
+    expect(SessionDetailSchema.parse(JSON.parse(text)).messages).toMatchObject([{ content: "Notes" }]);
+
+    const posted = await send(`${url}/api/sessions/${captured.sessionId}/messages`, "POST", {
+      content: "More",
+      attachments: [{ name: "map.png", mimeType: "image/png", dataBase64: png.toString("base64") }]
+    });
+    expect(posted.status).toBe(401);
+    expect(turns).toEqual([]);
+    expect(daemon.controlPlane.getSession(captured.sessionId).messages).toHaveLength(1);
+  });
+
+  it("advertises limits that one request can reach together, and enforces the total", async () => {
+    const url = await start({ bearerToken: TOKEN });
+    const template = (await readJson(
+      await fetch(`${url}/api/inbox/shortcut-template`, { headers: auth })
+    )) as {
+      readonly limits: {
+        readonly maxAttachments: number;
+        readonly maxAttachmentBytes: number;
+        readonly maxTotalAttachmentBytes: number;
+        readonly maxRequestBodyBytes: number;
+      };
+    };
+    const { limits } = template;
+    expect(limits.maxAttachmentBytes).toBeLessThanOrEqual(limits.maxTotalAttachmentBytes);
+    expect(Math.ceil(limits.maxTotalAttachmentBytes / 3) * 4 + 64 * 1024).toBeLessThanOrEqual(
+      limits.maxRequestBodyBytes
+    );
+    const pdf = (bytes: number): string =>
+      Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(bytes - 9, 0x20)]).toString("base64");
+    const half = limits.maxTotalAttachmentBytes / 2;
+    const capture = (sizes: readonly number[]) =>
+      send(
+        `${url}/api/inbox`,
+        "POST",
+        {
+          attachments: sizes.map((size, index) => ({
+            name: `${index}.pdf`,
+            mimeType: "application/pdf",
+            dataBase64: pdf(size)
+          }))
+        },
+        auth
+      );
+    const tooMuch = await capture([half, half + 1]);
+    expect(tooMuch.status).toBe(400);
+    expect(await readJson(tooMuch)).toMatchObject({ error: { code: "invalid" } });
+    expect((await capture([half, half])).status).toBe(201);
   });
 
   it("serves the iOS Shortcut template only with a token", async () => {

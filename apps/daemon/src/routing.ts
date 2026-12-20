@@ -7,6 +7,9 @@ import type { ChatStreamEvent } from "@requena-bots/shared";
  * route that checks its own. `remoteAddress` is the address of the socket peer.
  * `hasGovernedAccess` tells whether `requireGovernedAccess` would pass.
  * `readOptionalBody` reads a request without a body as an empty object.
+ *
+ * An SSE result with `onDisconnect` has it called once if its client goes away, or is disconnected,
+ * before the stream ends. A stream without it keeps its turn running to the end.
  */
 export interface RequestContext {
   readonly params: Readonly<Record<string, string>>;
@@ -31,7 +34,11 @@ export type RouteResult =
       readonly filename: string;
       readonly bytes: Uint8Array;
     }
-  | { readonly kind: "sse"; readonly events: AsyncGenerator<ChatStreamEvent, void, undefined> };
+  | {
+      readonly kind: "sse";
+      readonly events: AsyncGenerator<ChatStreamEvent, void, undefined>;
+      readonly onDisconnect?: () => void;
+    };
 
 export interface Route {
   readonly method: string;

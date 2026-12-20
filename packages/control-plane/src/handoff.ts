@@ -1,4 +1,4 @@
-import type { BotProfile } from "@requena-bots/shared";
+import { MAX_HANDOFF_DEPTH, type BotProfile } from "@requena-bots/shared";
 
 type MentionableBot = Pick<BotProfile, "id" | "name">;
 
@@ -40,18 +40,41 @@ export function findMentions(text: string, bots: readonly MentionableBot[]): rea
   return mentions;
 }
 
+/** What a paused turn keeps of its chain: who spoke, in order, and whom the user mentioned. */
+export interface HandoffSnapshot {
+  readonly spokenBotIds: string[];
+  readonly mentions: string[];
+}
+
 /**
  * Who may still speak after one user message. Each bot speaks once, or as many times as the user
  * mentioned it, so a chain of handoffs always ends, even before it reaches the depth limit.
  * `resolve` splits the other bots that a reply mentions into the next speaker and the refused ones.
+ * `snapshot` and the `spokenBotIds` of the constructor carry a chain across a paused turn.
  */
 export class HandoffChain {
   private readonly spoken = new Map<string, number>();
+  private readonly order: string[] = [];
 
   constructor(
     private readonly bots: readonly MentionableBot[],
-    private readonly userMentions: readonly string[]
-  ) {}
+    private readonly userMentions: readonly string[],
+    spokenBotIds: readonly string[] = []
+  ) {
+    for (const botId of spokenBotIds) {
+      this.recordTurn(botId);
+    }
+  }
+
+  snapshot(): HandoffSnapshot {
+    const counts = new Map<string, number>();
+    const mentions = this.userMentions.filter((botId) => {
+      const count = (counts.get(botId) ?? 0) + 1;
+      counts.set(botId, count);
+      return count <= MAX_HANDOFF_DEPTH + 1;
+    });
+    return { spokenBotIds: [...this.order], mentions };
+  }
 
   private canSpeak(botId: string): boolean {
     const allowed = Math.max(1, this.userMentions.filter((id) => id === botId).length);
@@ -60,6 +83,7 @@ export class HandoffChain {
 
   recordTurn(botId: string): void {
     this.spoken.set(botId, (this.spoken.get(botId) ?? 0) + 1);
+    this.order.push(botId);
   }
 
   resolve(

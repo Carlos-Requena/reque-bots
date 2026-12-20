@@ -1,9 +1,11 @@
 import type { DurableControlPlane } from "@requena-bots/control-plane";
 import { parseInput } from "@requena-bots/control-plane";
 import {
+  ALLOWED_ATTACHMENT_MIME_TYPES,
   InboxCaptureRequestSchema,
   MAX_ATTACHMENT_BYTES,
-  MAX_ATTACHMENTS_PER_MESSAGE
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_TOTAL_ATTACHMENT_BYTES
 } from "@requena-bots/shared";
 import { json, param, route, type Route } from "./routing.js";
 
@@ -49,7 +51,9 @@ function shortcutTemplate(): unknown {
     limits: {
       maxAttachments: MAX_ATTACHMENTS_PER_MESSAGE,
       maxAttachmentBytes: MAX_ATTACHMENT_BYTES,
-      mimeTypes: ["image/png", "image/jpeg", "image/webp", "application/pdf", "text/plain", "text/markdown"]
+      maxTotalAttachmentBytes: MAX_TOTAL_ATTACHMENT_BYTES,
+      maxRequestBodyBytes: MAX_UPLOAD_BODY_BYTES,
+      mimeTypes: [...ALLOWED_ATTACHMENT_MIME_TYPES]
     },
     steps: [
       "In Shortcuts, create a shortcut and turn on 'Show in Share Sheet' for Text, URLs, Images, and PDFs.",

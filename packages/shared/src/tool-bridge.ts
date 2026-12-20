@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { IdSchema } from "./api.js";
+import { IdSchema, MAX_GROUP_CHAT_BOTS, MAX_HANDOFF_DEPTH } from "./api.js";
 import { McpServerIdSchema, McpToolNameSchema } from "./mcp.js";
 import { isInertPageText } from "./pages.js";
 import { SandboxExecCommandSchema } from "./sandbox.js";
@@ -273,7 +273,9 @@ export type BotAction = z.output<typeof BotActionSchema>;
 
 /**
  * The checkpoint state of a chat turn that stopped for an approval: the action to run once it is
- * allowed, the round it was asked in, and what the turn needs to continue.
+ * allowed, the round it was asked in, and what the turn needs to continue. In a group chat it also
+ * keeps the handoff chain: the bots that spoke since the user message, in order, the handoff depth
+ * of the paused turn, and the mentions of the user message.
  */
 export const SuspendedChatTurnStateSchema = z
   .object({
@@ -283,7 +285,13 @@ export const SuspendedChatTurnStateSchema = z
     user: z.string().trim().min(1).max(128),
     effort: EffortSchema.optional(),
     replyMessageId: IdSchema,
-    allowVaultEndpoints: z.boolean()
+    allowVaultEndpoints: z.boolean(),
+    handoffSpokenBotIds: z.array(IdSchema).max(MAX_HANDOFF_DEPTH + 1).optional(),
+    handoffDepth: z.number().int().min(1).max(MAX_HANDOFF_DEPTH + 1).optional(),
+    originalMentions: z
+      .array(IdSchema)
+      .max(MAX_GROUP_CHAT_BOTS * (MAX_HANDOFF_DEPTH + 1))
+      .optional()
   })
   .strict();
 export type SuspendedChatTurnState = z.output<typeof SuspendedChatTurnStateSchema>;

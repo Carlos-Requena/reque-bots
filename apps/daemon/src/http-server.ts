@@ -41,6 +41,7 @@ import {
   CreateKnowledgeProposalRequestSchema,
   CreateSessionRequestSchema,
   DecideApprovalRequestSchema,
+  DEFAULT_OWNER_USER,
   PendingApprovalStatusSchema,
   PutAccountMemoryRequestSchema,
   ResumeApprovalRequestSchema,
@@ -49,7 +50,8 @@ import {
   type BotProfile,
   type ChatStreamEvent,
   type ProviderHealthStatus,
-  type SchedulerStatus
+  type SchedulerStatus,
+  type SessionDetail
 } from "@requena-bots/shared";
 import {
   createPageRoutes,
@@ -92,7 +94,14 @@ import {
   MAX_PAIRING_EXCHANGE_BYTES
 } from "./pairing-routes.js";
 import { createInboxRoutes, isUploadRoute, MAX_UPLOAD_BODY_BYTES } from "./inbox-routes.js";
-import { json, param, route, type Route, type RouteResult } from "./routing.js";
+import {
+  json,
+  param,
+  route,
+  type RequestContext,
+  type Route,
+  type RouteResult
+} from "./routing.js";
 import { createVoiceRoutes, MAX_VOICE_BODY_BYTES, VOICE_TRANSCRIBE_PATH } from "./voice-routes.js";
 import { SandboxEgressProxy } from "./sandbox-egress-proxy.js";
 import { DaemonScheduler } from "./scheduler.js";
@@ -263,6 +272,26 @@ function toHttpError(error: unknown): HttpError | undefined {
     : undefined;
 }
 
+function resolveHttpUser(
+  context: Pick<RequestContext, "hasVerifiedBearer">,
+  requestedUser: string | undefined
+): string | undefined {
+  if (!context.hasVerifiedBearer) {
+    return requestedUser;
+  }
+  if (requestedUser !== undefined && requestedUser !== DEFAULT_OWNER_USER) {
+    throw new HttpError(403, "forbidden", "Cannot act as another user on an authenticated daemon.");
+  }
+  return DEFAULT_OWNER_USER;
+}
+
+function withoutAttachments(detail: SessionDetail): SessionDetail {
+  return {
+    ...detail,
+    messages: detail.messages.map(({ attachments: _attachments, ...message }) => message)
+  };
+}
+
 function createRoutes(
   controlPlane: DurableControlPlane,
   checkProviders: () => Promise<readonly ProviderHealthStatus[]>,
@@ -317,30 +346,42 @@ function createRoutes(
         201
       )
     ),
-    route("GET", "/api/sessions/:id", (context) =>
-      json(controlPlane.getSession(param(context, "id")))
-    ),
-    route("POST", "/api/sessions/:id/messages", async (context) => ({
-      kind: "sse",
-      events: controlPlane.sendMessage(
-        param(context, "id"),
-        parseInput(SendMessageRequestSchema, await context.readBody()),
-        {
-          allowActions: context.hasGovernedAccess,
-          allowVaultEndpoints: context.hasGovernedAccess
-        }
-      )
-    })),
+    route("GET", "/api/sessions/:id", (context) => {
+      const detail = controlPlane.getSession(param(context, "id"));
+      return json(context.hasGovernedAccess ? detail : withoutAttachments(detail));
+    }),
+    route("POST", "/api/sessions/:id/messages", async (context) => {
+      const request = parseInput(SendMessageRequestSchema, await context.readBody());
+      if ((request.attachments?.length ?? 0) > 0) {
+        context.requireGovernedAccess();
+      }
+      const user = resolveHttpUser(context, request.user);
+      return {
+        kind: "sse",
+        events: controlPlane.sendMessage(
+          param(context, "id"),
+          { ...request, ...(user === undefined ? {} : { user }) },
+          {
+            allowActions: context.hasGovernedAccess,
+            allowVaultEndpoints: context.hasGovernedAccess
+          }
+        )
+      };
+    }),
     route("POST", "/api/sessions/:id/approvals/:approvalId/resume", async (context) => {
       context.requireGovernedAccess();
+      const request = parseInput(ResumeApprovalRequestSchema, await context.readOptionalBody());
+      const user = resolveHttpUser(context, request.user) ?? request.user;
+      const cancel = new AbortController();
       return {
         kind: "sse",
         events: controlPlane.resumeApproval(
           param(context, "id"),
           param(context, "approvalId"),
-          parseInput(ResumeApprovalRequestSchema, await context.readOptionalBody()),
-          { allowActions: true, allowVaultEndpoints: true }
-        )
+          { ...request, user },
+          { allowActions: true, allowVaultEndpoints: true, signal: cancel.signal }
+        ),
+        onDisconnect: () => cancel.abort()
       };
     }),
     route("POST", "/api/sessions/:id/compact", async (context) =>
@@ -409,8 +450,9 @@ function createRoutes(
       if (controlPlane.isGovernedApproval(approvalId)) {
         context.requireGovernedAccess();
       }
-      const { action, user } = parseInput(DecideApprovalRequestSchema, await context.readBody());
-      return json(controlPlane.decideApproval(approvalId, action, user));
+      const request = parseInput(DecideApprovalRequestSchema, await context.readBody());
+      const user = resolveHttpUser(context, request.user) ?? request.user;
+      return json(controlPlane.decideApproval(approvalId, request.action, user));
     }),
 
     route("GET", "/api/rules", () => json({ rules: controlPlane.listApprovalRules() })),
@@ -668,6 +710,23 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
 
   async function writeEventStream(
     response: ServerResponse,
+    { events, onDisconnect }: Extract<RouteResult, { kind: "sse" }>
+  ): Promise<void> {
+    const onClose = (): void => {
+      if (!response.writableEnded) {
+        onDisconnect?.();
+      }
+    };
+    response.once("close", onClose);
+    try {
+      await streamEvents(response, events);
+    } finally {
+      response.off("close", onClose);
+    }
+  }
+
+  async function streamEvents(
+    response: ServerResponse,
     events: AsyncGenerator<ChatStreamEvent, void, undefined>
   ): Promise<void> {
     const first = await events.next();
@@ -698,7 +757,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
 
   async function writeResult(response: ServerResponse, result: RouteResult): Promise<void> {
     if (result.kind === "sse") {
-      const stream = writeEventStream(response, result.events);
+      const stream = writeEventStream(response, result);
       streams.add(stream);
       try {
         await stream;

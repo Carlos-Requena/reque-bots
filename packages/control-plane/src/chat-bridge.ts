@@ -53,7 +53,8 @@ export interface ChatActionBridgeDeps {
   readonly executor: SandboxExecutor | undefined;
   readonly invokeMcp: (
     serverId: string,
-    request: InvokeMcpToolRequest
+    request: InvokeMcpToolRequest,
+    signal?: AbortSignal
   ) => Promise<McpInvocationOutcome>;
   readonly currentDestination: (serverId: string) => string | undefined;
   readonly evaluateToolCall: (
@@ -79,7 +80,21 @@ export interface BotActionScope {
   readonly user: string;
 }
 
+/**
+ * `claimedApproval` is the approval that a resumed turn claimed: the action runs under exactly that
+ * record or not at all. `signal` cancels a command or an MCP call that is still running.
+ */
+export interface BotActionRunOptions {
+  readonly claimedApproval?: PendingApprovalRecord | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
 type ActionIdentity = Pick<PendingApprovalRecord, "turnId" | "toolCallId">;
+
+interface ApprovalMatcher {
+  readonly actionKey: string;
+  readonly covers: (approval: PendingApprovalRecord) => boolean;
+}
 
 export interface BotActionTarget {
   readonly kind: ToolActionKind;
@@ -322,7 +337,9 @@ function describeMcpResult(result: Readonly<Record<string, unknown>>): string {
  *
  * An action that repeats one whose approval is still open, for the same bot, session, and user, uses
  * that approval. This is how an approved action runs: the bot sends it again in a later turn. An
- * approval can be used for 30 minutes after the owner allowed it.
+ * approval can be used for 30 minutes after the owner allowed it. A resumed turn instead passes the
+ * approval it claimed, which must be allowed, unexpired, of the same bot, session, user, and turn,
+ * and cover the exact action; that record is replayed whatever its age, and no other one is used.
  *
  * - `mermaid`, `plan`, and `choice` only show inert content in the chat. They need no approval, but
  *   `pre_tool` hooks still see them as read tools of the server `ui`. Secrets in their text are
@@ -356,11 +373,18 @@ export class ChatActionBridge {
     ].join("\n");
   }
 
-  async run(scope: BotActionScope, action: BotAction): Promise<BotActionOutcome> {
+  async run(
+    scope: BotActionScope,
+    action: BotAction,
+    { claimedApproval, signal }: BotActionRunOptions = {}
+  ): Promise<BotActionOutcome> {
     let identity: ActionIdentity = { turnId: scope.turnId, toolCallId: newId("call") };
     try {
-      identity = this.findOpenApproval(scope, action) ?? identity;
-      const result = await this.dispatch(scope, action, identity);
+      identity =
+        claimedApproval === undefined
+          ? (this.findOpenApproval(scope, action) ?? identity)
+          : this.requireClaimedApproval(scope, action, claimedApproval);
+      const result = await this.dispatch(scope, action, identity, signal);
       const target = this.describeTarget(action, identity);
       if (result.status !== "completed") {
         return { ...target, ...result };
@@ -386,13 +410,14 @@ export class ChatActionBridge {
   private dispatch(
     scope: BotActionScope,
     action: BotAction,
-    identity: ActionIdentity
+    identity: ActionIdentity,
+    signal: AbortSignal | undefined
   ): Promise<EffectResult> {
     switch (action.kind) {
       case "mcp":
-        return this.runMcp(scope, action, identity);
+        return this.runMcp(scope, action, identity, signal);
       case "sandbox_exec":
-        return this.runCommand(scope, action, identity);
+        return this.runCommand(scope, action, identity, signal);
       case "page_update":
         return this.updatePage(scope, action, identity);
       case "mermaid":
@@ -418,51 +443,90 @@ export class ChatActionBridge {
     }
   }
 
+  private matchApprovals(bot: BotProfile, action: BotAction): ApprovalMatcher | undefined {
+    if (isUiToolAction(action)) {
+      return undefined;
+    }
+    if (action.kind === "mcp") {
+      return {
+        actionKey: `mcp.${action.serverId}.${action.toolName}`,
+        covers: (approval) => this.coversMcpCall(approval, bot, action)
+      };
+    }
+    const effect =
+      action.kind === "sandbox_exec" ? describeCommand(bot, action) : this.describePageUpdate(bot, action);
+    return { actionKey: effect.actionKey, covers: (approval) => isSameEffect(approval, effect) };
+  }
+
   private findOpenApproval(
     scope: BotActionScope,
     action: BotAction
   ): PendingApprovalRecord | undefined {
-    if (isUiToolAction(action)) {
+    const matcher = this.matchApprovals(scope.bot, action);
+    if (matcher === undefined) {
       return undefined;
     }
     const { store, now } = this.deps.context;
     const { bot, sessionId, user } = scope;
-    let actionKey: string;
-    let covers: (approval: PendingApprovalRecord) => boolean;
-    if (action.kind === "mcp") {
-      actionKey = `mcp.${action.serverId}.${action.toolName}`;
-      covers = (approval) => this.coversMcpCall(approval, bot, action);
-    } else {
-      const effect =
-        action.kind === "sandbox_exec"
-          ? describeCommand(bot, action)
-          : this.describePageUpdate(bot, action);
-      ({ actionKey } = effect);
-      covers = (approval) => isSameEffect(approval, effect);
-    }
     return store
       .listOpenApprovals(
-        { sessionId, botId: bot.id, actionKey, originatingUser: user },
+        { sessionId, botId: bot.id, actionKey: matcher.actionKey, originatingUser: user },
         new Date(now().getTime() - REUSE_APPROVAL_MS).toISOString()
       )
-      .find(covers);
+      .find(matcher.covers);
+  }
+
+  private requireClaimedApproval(
+    scope: BotActionScope,
+    action: BotAction,
+    claimed: PendingApprovalRecord
+  ): ActionIdentity {
+    const { store, now } = this.deps.context;
+    const approval = store.getApproval(claimed.id);
+    const matcher = this.matchApprovals(scope.bot, action);
+    const isScoped =
+      approval !== undefined &&
+      approval.sessionId === scope.sessionId &&
+      approval.botId === scope.bot.id &&
+      approval.originatingUser === scope.user &&
+      approval.turnId === scope.turnId;
+    const isGranted = approval?.status === "allow_once" || approval?.status === "always_allow";
+    const isLive =
+      approval?.expiresAtIso === undefined || approval.expiresAtIso > now().toISOString();
+    if (
+      approval === undefined ||
+      matcher === undefined ||
+      !isScoped ||
+      !isGranted ||
+      !isLive ||
+      approval.actionKey !== matcher.actionKey ||
+      !matcher.covers(approval)
+    ) {
+      throw new ControlPlaneError("forbidden", "The resumed approval does not cover this action.");
+    }
+    return { turnId: approval.turnId, toolCallId: approval.toolCallId };
   }
 
   private async runMcp(
     scope: BotActionScope,
     action: Effect<"mcp">,
-    identity: ActionIdentity
+    identity: ActionIdentity,
+    signal: AbortSignal | undefined
   ): Promise<EffectResult> {
-    const outcome = await this.deps.invokeMcp(action.serverId, {
-      sessionId: scope.sessionId,
-      turnId: identity.turnId,
-      toolCallId: identity.toolCallId,
-      botId: scope.bot.id,
-      toolName: action.toolName,
-      arguments: action.arguments,
-      skillId: action.skillId,
-      originatingUser: scope.user
-    });
+    const outcome = await this.deps.invokeMcp(
+      action.serverId,
+      {
+        sessionId: scope.sessionId,
+        turnId: identity.turnId,
+        toolCallId: identity.toolCallId,
+        botId: scope.bot.id,
+        toolName: action.toolName,
+        arguments: action.arguments,
+        skillId: action.skillId,
+        originatingUser: scope.user
+      },
+      signal
+    );
     return outcome.status === "completed"
       ? {
           status: "completed",
@@ -493,7 +557,8 @@ export class ChatActionBridge {
   private async runCommand(
     scope: BotActionScope,
     action: Effect<"sandbox_exec">,
-    identity: ActionIdentity
+    identity: ActionIdentity,
+    signal: AbortSignal | undefined
   ): Promise<EffectResult> {
     const { context, executor } = this.deps;
     const { bot } = scope;
@@ -509,12 +574,15 @@ export class ChatActionBridge {
     }
     const { correlation } = authorization;
     await this.checkToolHooks(scope, correlation, "sandbox", "exec", effect.toolClass, { argv });
+    if (signal?.aborted === true) {
+      throw new ControlPlaneError("conflict", "The turn was cancelled before this command ran.");
+    }
     this.spend(authorization, effect);
 
     const startedAt = performance.now();
     const result = await raceAbort(
       executor(bot.id, zoneId, { argv, timeoutSeconds }),
-      context.shutdown
+      signal === undefined ? context.shutdown : AbortSignal.any([context.shutdown, signal])
     );
     context.audit(
       "tool_call",

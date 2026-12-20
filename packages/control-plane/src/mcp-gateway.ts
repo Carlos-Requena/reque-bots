@@ -554,7 +554,8 @@ export class McpGateway {
   async invoke(
     serverId: string,
     input: InvokeMcpToolRequest,
-    capabilityToken?: string
+    capabilityToken?: string,
+    signal?: AbortSignal
   ): Promise<McpInvocationOutcome> {
     const invocation = parseInput(InvokeMcpToolRequestSchema, input);
     const correlation: CorrelationInput = {
@@ -634,7 +635,8 @@ export class McpGateway {
             : record("session_cleanup_failed", "could not close its MCP session.", "DELETE"),
         signal: AbortSignal.any([
           AbortSignal.timeout(CALL_TIMEOUT_MS),
-          this.deps.context.shutdown
+          this.deps.context.shutdown,
+          ...(signal === undefined ? [] : [signal])
         ])
       });
       record("completed", "completed.");

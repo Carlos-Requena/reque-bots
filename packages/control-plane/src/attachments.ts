@@ -1,18 +1,25 @@
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fchmodSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_EXCERPT_CHARS,
+  MAX_ATTACHMENT_NAME_LENGTH,
+  MAX_TOTAL_ATTACHMENT_BYTES,
   type AttachmentInput,
   type AttachmentMimeType,
   type MessageAttachment
@@ -39,6 +46,11 @@ const JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
 const PDF_SIGNATURE = [0x25, 0x50, 0x44, 0x46, 0x2d];
 const RIFF_SIGNATURE = [0x52, 0x49, 0x46, 0x46];
 const WEBP_SIGNATURE = [0x57, 0x45, 0x42, 0x50];
+const RIFF_HEADER_BYTES = 12;
+const DIGIT_ONE = 0x31;
+const DIGIT_NINE = 0x39;
+const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW;
+const CREATE_FLAGS = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW;
 
 /** A decoded upload whose bytes match its declared MIME type. */
 export interface VerifiedAttachment {
@@ -92,23 +104,46 @@ function decodeText(name: string, bytes: Uint8Array): string {
   }
 }
 
+function hasRiffSize(bytes: Uint8Array): boolean {
+  if (bytes.length < RIFF_HEADER_BYTES) {
+    return false;
+  }
+  const declared = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).readUInt32LE(4);
+  return declared >= 4 && declared <= bytes.length - 8;
+}
+
+function hasPdfVersion(bytes: Uint8Array): boolean {
+  const major = bytes[PDF_SIGNATURE.length] ?? 0;
+  return major >= DIGIT_ONE && major <= DIGIT_NINE;
+}
+
 function hasSignature(mimeType: AttachmentMimeType, bytes: Uint8Array): boolean {
   switch (mimeType) {
     case "image/png":
-      return startsWith(bytes, PNG_SIGNATURE);
+      return bytes.length > PNG_SIGNATURE.length && startsWith(bytes, PNG_SIGNATURE);
     case "image/jpeg":
-      return startsWith(bytes, JPEG_SIGNATURE);
+      return bytes.length > JPEG_SIGNATURE.length && startsWith(bytes, JPEG_SIGNATURE);
     case "image/webp":
-      return startsWith(bytes, RIFF_SIGNATURE) && startsWith(bytes, WEBP_SIGNATURE, 8);
+      return (
+        startsWith(bytes, RIFF_SIGNATURE) && startsWith(bytes, WEBP_SIGNATURE, 8) && hasRiffSize(bytes)
+      );
     case "application/pdf":
-      return startsWith(bytes, PDF_SIGNATURE);
+      return startsWith(bytes, PDF_SIGNATURE) && hasPdfVersion(bytes);
     case "text/plain":
     case "text/markdown":
       return true;
   }
 }
 
-/** Decodes an upload and checks its magic bytes, or for text, strict UTF-8 without NUL bytes. */
+function displayName(name: string): string {
+  const redacted = redactSecrets(name).slice(0, MAX_ATTACHMENT_NAME_LENGTH).trim();
+  return redacted.length === 0 ? "attachment" : redacted;
+}
+
+/**
+ * Decodes an upload and checks its magic bytes, or for text, strict UTF-8 without NUL bytes. A
+ * credential in its name is redacted before the name is stored or shown.
+ */
 export function verifyAttachment(input: AttachmentInput): VerifiedAttachment {
   const bytes = decodeBase64Strict(input.name, input.dataBase64);
   if (!hasSignature(input.mimeType, bytes)) {
@@ -127,13 +162,29 @@ export function verifyAttachment(input: AttachmentInput): VerifiedAttachment {
     bytes,
     record: {
       id: newId("attachment"),
-      name: input.name,
+      name: displayName(input.name),
       mimeType: input.mimeType,
       sizeBytes: bytes.length,
       sha256: createHash("sha256").update(bytes).digest("hex"),
       ...(excerpt === undefined || excerpt.trim().length === 0 ? {} : { textExcerpt: excerpt })
     }
   };
+}
+
+/** Verifies every upload of one message and refuses more than `MAX_TOTAL_ATTACHMENT_BYTES` in all. */
+export function verifyAttachments(inputs: readonly AttachmentInput[] = []): readonly VerifiedAttachment[] {
+  let totalBytes = 0;
+  return inputs.map((input) => {
+    const verified = verifyAttachment(input);
+    totalBytes += verified.bytes.length;
+    if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+      throw new ControlPlaneError(
+        "invalid",
+        `The attachments of one message can hold at most ${MAX_TOTAL_ATTACHMENT_BYTES} bytes in all.`
+      );
+    }
+    return verified;
+  });
 }
 
 /** The path of an attachment inside the working directory of a local CLI provider. */
@@ -154,16 +205,39 @@ function makePrivateDirectory(path: string): void {
   chmodSync(path, 0o700);
 }
 
-function writePrivateFile(path: string, bytes: Uint8Array): void {
-  rmSync(path, { force: true });
-  writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
-  chmodSync(path, 0o600);
+function createPrivateFile(path: string, bytes: Uint8Array): void {
+  const descriptor = openSync(path, CREATE_FLAGS, 0o600);
+  try {
+    fchmodSync(descriptor, 0o600);
+    writeFileSync(descriptor, bytes);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function readRegularFile(path: string, expectedBytes: number): Buffer | undefined {
+  let descriptor: number;
+  try {
+    descriptor = openSync(path, READ_FLAGS);
+  } catch {
+    return undefined;
+  }
+  try {
+    const stats = fstatSync(descriptor);
+    return stats.isFile() && stats.size === expectedBytes && stats.size <= MAX_ATTACHMENT_BYTES
+      ? readFileSync(descriptor)
+      : undefined;
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 /**
  * Private files under `<database dir>/attachments/<session>/<attachment id><ext>`: directories are
  * 0700 and files 0600. A file name never comes from the upload, and every read resolves symbolic
- * links and must stay inside the root. A `:memory:` database has no attachment storage.
+ * links and must stay inside the root. Files are opened with `O_NOFOLLOW` and checked through their
+ * descriptor, and new files are created with `O_EXCL`, so a link swapped in after a check is never
+ * followed. A `:memory:` database has no attachment storage.
  */
 export class AttachmentStorage {
   private readonly root: string | undefined;
@@ -206,18 +280,16 @@ export class AttachmentStorage {
     }
     const { id, mimeType } = attachment.record;
     const path = join(directory, `${id}${EXTENSIONS[mimeType]}`);
-    writeFileSync(path, attachment.bytes, { mode: 0o600, flag: "wx" });
-    chmodSync(path, 0o600);
+    createPrivateFile(path, attachment.bytes);
     return relative(root, path);
   }
 
   read(stored: Pick<StoredAttachment, "record" | "storagePath">): Uint8Array {
-    const path = this.resolveStored(stored.storagePath);
-    const stats = lstatSync(path);
-    if (!stats.isFile() || stats.size !== stored.record.sizeBytes || stats.size > MAX_ATTACHMENT_BYTES) {
+    const bytes = readRegularFile(this.resolveStored(stored.storagePath), stored.record.sizeBytes);
+    if (bytes === undefined) {
       throw new ControlPlaneError("not_found", `Attachment ${stored.record.id} is missing.`);
     }
-    return readFileSync(path);
+    return bytes;
   }
 
   remove(storagePath: string): void {
@@ -232,11 +304,17 @@ export class AttachmentStorage {
     const workspace = realpathSync(workingDirectory);
     const directory = join(workspace, WORKSPACE_ATTACHMENTS_DIR);
     makePrivateDirectory(directory);
-    const target = join(workspace, relativePath);
-    if (!isInside(workspace, realpathSync(directory))) {
+    const realDirectory = realpathSync(directory);
+    if (!isInside(workspace, realDirectory)) {
       throw new ControlPlaneError("forbidden", "The workspace attachment directory left its workspace.");
     }
-    writePrivateFile(target, bytes);
+    const target = join(realDirectory, basename(relativePath));
+    rmSync(target, { force: true });
+    createPrivateFile(target, bytes);
+    if (!isInside(workspace, realpathSync(target))) {
+      rmSync(target, { force: true });
+      throw new ControlPlaneError("forbidden", "The workspace attachment directory left its workspace.");
+    }
     return relativePath;
   }
 }

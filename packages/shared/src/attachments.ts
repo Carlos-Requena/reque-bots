@@ -10,23 +10,29 @@ export const ALLOWED_ATTACHMENT_MIME_TYPES = [
 ] as const;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 4;
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+/**
+ * The decoded bytes of all attachments of one message or inbox capture. Its base64 form, about
+ * 21.3 MiB, fits in the 24 MiB body of an upload route with room for the JSON around it.
+ */
+export const MAX_TOTAL_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 export const MAX_ATTACHMENT_NAME_LENGTH = 120;
 export const MAX_ATTACHMENT_BASE64_CHARS = 14_000_000;
 export const MAX_ATTACHMENT_EXCERPT_CHARS = 4_000;
 
 const AttachmentIdSchema = z.string().trim().min(1).max(256);
 
-function isSafeAttachmentName(name: string): boolean {
-  if (name.includes("/") || name.includes("\\") || name.includes("..")) {
-    return false;
-  }
-  for (let index = 0; index < name.length; index += 1) {
-    const code = name.charCodeAt(index);
+function hasControlCharacter(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
     if (code < 0x20 || code === 0x7f) {
-      return false;
+      return true;
     }
   }
-  return true;
+  return false;
+}
+
+function isSafeAttachmentName(name: string): boolean {
+  return !name.includes("/") && !name.includes("\\") && !name.includes("..") && !hasControlCharacter(name);
 }
 
 /** A display name only: it never becomes a path on disk. */
@@ -65,7 +71,36 @@ export const MessageAttachmentSchema = z
   .strict();
 export type MessageAttachment = z.infer<typeof MessageAttachmentSchema>;
 
-const HTTP_URL_RE = /^https?:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/i;
+interface ParsedUrl {
+  readonly protocol: string;
+  readonly hostname: string;
+  readonly username: string;
+  readonly password: string;
+}
+
+declare const URL: {
+  canParse(value: string): boolean;
+  new (value: string): ParsedUrl;
+};
+
+/** An absolute http(s) URL with a host and no credentials, control characters, or whitespace. */
+export function isPlainHttpUrl(value: string): boolean {
+  if (
+    hasControlCharacter(value) ||
+    /\s/.test(value) ||
+    !/^https?:\/\/[^/?#]/i.test(value) ||
+    !URL.canParse(value)
+  ) {
+    return false;
+  }
+  const url = new URL(value);
+  return (
+    (url.protocol === "http:" || url.protocol === "https:") &&
+    url.hostname.length > 0 &&
+    url.username === "" &&
+    url.password === ""
+  );
+}
 
 export const InboxSourceSchema = z.enum(["ios_shortcut", "share_sheet", "api"]);
 export type InboxSource = z.infer<typeof InboxSourceSchema>;
@@ -83,7 +118,7 @@ export const InboxCaptureRequestSchema = z
       .string()
       .trim()
       .max(2048)
-      .refine((value) => HTTP_URL_RE.test(value), {
+      .refine(isPlainHttpUrl, {
         message: "The URL must be an http(s) URL without credentials."
       })
       .optional(),

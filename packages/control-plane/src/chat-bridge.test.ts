@@ -1465,6 +1465,170 @@ describe("resuming a turn that waits for approval", () => {
     expect(toolCalls).toEqual([]);
   });
 
+  it("replays an allow_once approval older than 30 minutes once, without a new approval", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const approval = await pause(controlPlane, id);
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    clock = new Date(clock.getTime() + 31 * 60_000);
+    replies = ["Created."];
+    const resumed = await collect(controlPlane.resumeApproval(id, approval.id));
+    expect(results(resumed)).toMatchObject([
+      { status: "completed", toolCallId: approval.toolCallId }
+    ]);
+    expect(toolCalls).toHaveLength(1);
+    expect(controlPlane.listApprovals().map(({ id: approvalId }) => approvalId)).toEqual([approval.id]);
+  });
+
+  it("replays an always_allow approval while an ask_first rule matches, without a new approval", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const block = { id: "users", kind: "metric", label: "Users", value: "42" } as const;
+    const page = controlPlane.createPage({ botId: "azusa", title: "Ops", blocks: [block] });
+    const approval = await pause(controlPlane, id, {
+      kind: "page_update",
+      pageId: page.id,
+      blockId: "users",
+      comment: "Recounted.",
+      updatedBlock: { ...block, value: "43" }
+    });
+    controlPlane.decideApproval(approval.id, "always_allow", "owner");
+    controlPlane.addApprovalRule({ kind: "ask_first", actionPattern: "page.update" });
+    replies = ["Updated."];
+    const resumed = await collect(controlPlane.resumeApproval(id, approval.id));
+    expect(results(resumed)).toMatchObject([
+      { status: "completed", toolCallId: approval.toolCallId }
+    ]);
+    expect(controlPlane.getPage(page.id)).toMatchObject({ version: 2, blocks: [{ value: "43" }] });
+    expect(controlPlane.listApprovals().map(({ id: approvalId }) => approvalId)).toEqual([approval.id]);
+  });
+
+  it("runs under the claimed approval even when a newer one covers the same action", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const first = await pause(controlPlane, id, COMMAND);
+    controlPlane.decideApproval(first.id, "allow_once", "owner");
+    clock = new Date(clock.getTime() + 31 * 60_000);
+    const second = await pause(controlPlane, id, COMMAND);
+    expect(second.id).not.toBe(first.id);
+    controlPlane.decideApproval(second.id, "allow_once", "owner");
+
+    replies = ["Ran it."];
+    expect(results(await collect(controlPlane.resumeApproval(id, first.id)))).toMatchObject([
+      { status: "completed", toolCallId: first.toolCallId }
+    ]);
+    replies = ["Ran it again."];
+    expect(results(await collect(controlPlane.resumeApproval(id, second.id)))).toMatchObject([
+      { status: "completed", toolCallId: second.toolCallId }
+    ]);
+    expect(commands).toHaveLength(2);
+    expect(controlPlane.listApprovals()).toHaveLength(2);
+  });
+
+  it("closes a paused turn when its approval is expired by an MCP or skill change", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const byServer = await pause(controlPlane, id);
+    controlPlane.deleteMcpServer("linear");
+    expect(controlPlane.getApproval(byServer.id).status).toBe("expired");
+    const [closedByServer] = controlPlane.listCheckpoints(byServer.turnId);
+    expect(closedByServer?.status).toBe("completed");
+    expect(JSON.parse(closedByServer?.stateJson ?? "{}")).toEqual({
+      expired: true,
+      approvalId: byServer.id
+    });
+
+    controlPlane.registerMcpServer(LINEAR);
+    const skill = controlPlane.createSkill({
+      title: "Triage",
+      whenToApply: "When an issue arrives.",
+      inputsAndAccess: "The issue tracker.",
+      stepsAndDecisionRules: "Label, then assign.",
+      validation: "Every issue has one owner.",
+      deliveryFormat: "A short list.",
+      approvalActions: "Closing an issue.",
+      scope: "bot",
+      botId: "azusa"
+    });
+    const bySkill = await pause(controlPlane, id, { ...WRITE, skillId: skill.id });
+    controlPlane.deleteSkill(skill.id);
+    expect(controlPlane.getApproval(bySkill.id).status).toBe("expired");
+    expect(controlPlane.listCheckpoints(bySkill.turnId)).toMatchObject([{ status: "completed" }]);
+    await expect(collect(controlPlane.resumeApproval(id, bySkill.id))).rejects.toMatchObject({
+      code: "conflict"
+    });
+  });
+
+  it("closes paused turns whose approval is gone or resolved when the daemon starts", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const missing = await pause(controlPlane, id);
+    const denied = await pause(controlPlane, id, { ...WRITE, arguments: { a: 2 } });
+    const kept = await pause(controlPlane, id, { ...WRITE, arguments: { a: 3 } });
+    await controlPlane.close();
+    const database = new DatabaseSync(join(directory, "state.sqlite"));
+    database.prepare("DELETE FROM approvals WHERE id = ?").run(missing.id);
+    database.prepare("UPDATE approvals SET status = 'deny' WHERE id = ?").run(denied.id);
+    database.close();
+
+    const reopened = open();
+    const state = (approval: PendingApprovalRecord) => reopened.listCheckpoints(approval.turnId)[0];
+    expect(state(missing)).toMatchObject({ status: "completed" });
+    expect(JSON.parse(state(denied)?.stateJson ?? "{}")).toEqual({
+      denied: true,
+      approvalId: denied.id
+    });
+    expect(state(kept)?.status).toBe("waiting_approval");
+  });
+
+  it("keeps the handoff chain of a group turn across the pause", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa", "mihari"] });
+    replies = ["@mihari, your turn.", ask(WRITE)];
+    const paused = await send(controlPlane, id, { content: "@azusa start" });
+    const approval = pending(paused).approval;
+    expect(approval.botId).toBe("mihari");
+    expect(JSON.parse(controlPlane.listCheckpoints(approval.turnId)[0]?.stateJson ?? "{}")).toMatchObject({
+      handoffSpokenBotIds: ["azusa", "mihari"],
+      handoffDepth: 2,
+      originalMentions: ["azusa"]
+    });
+
+    replies = ["Done. @azusa, back to you."];
+    const resumed = await collect(controlPlane.resumeApproval(id, approval.id, { action: "allow_once" }));
+    expect(types(resumed)).toEqual(["tool_result", "text_delta", "turn_completed"]);
+    expect(controlPlane.listAudit().at(-1)?.summary).toBe(
+      "Stopped a handoff from bot 'mihari' to 'azusa': that bot already spoke."
+    );
+  });
+
+  it("never lets a resumed group turn hand off past the depth limit", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa", "mihari"] });
+    replies = ["@mihari", "@azusa", "@mihari", ask(WRITE)];
+    const paused = await send(controlPlane, id, {
+      content: "@azusa @mihari @azusa @mihari @azusa @mihari"
+    });
+    const approval = pending(paused).approval;
+    expect(JSON.parse(controlPlane.listCheckpoints(approval.turnId)[0]?.stateJson ?? "{}")).toMatchObject({
+      handoffDepth: 4
+    });
+
+    replies = ["@azusa", "@mihari"];
+    const resumed = await collect(controlPlane.resumeApproval(id, approval.id, { action: "allow_once" }));
+    expect(resumed.filter((event) => event.type === "bot_handoff")).toMatchObject([
+      { fromBotId: "mihari", toBotId: "azusa", depth: 4 }
+    ]);
+    expect(controlPlane.listAudit().at(-1)?.summary).toBe(
+      "Stopped a handoff from bot 'azusa' to 'mihari': the limit is 4."
+    );
+  });
+
   it("refuses ungoverned callers, foreign sessions, and the wrong user of a group chat", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);

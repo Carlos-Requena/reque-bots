@@ -48,14 +48,25 @@ function wrap(tag: string, content: string, attributes = ""): string {
   return `<${tag}${attributes}>\n${escapeTag(tag, content)}\n</${tag}>`;
 }
 
+function escapeAngles(text: string): string {
+  return text.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function quoteAttribute(value: string): string {
+  return `"${escapeAngles(value.replaceAll("&", "&amp;")).replaceAll('"', "&quot;")}"`;
+}
+
 /**
  * The `<attachments>` block of a message: name, type, size, and the workspace path of each file,
- * plus the scrubbed excerpt of text files. Names and excerpts cannot close the block.
+ * plus the scrubbed excerpt of text files. Names are quoted XML attribute values and excerpts have
+ * their angle brackets escaped, so neither can open or close a prompt tag.
  */
 export function formatAttachments(attachments: readonly MessageAttachment[]): string {
   const lines = attachments.flatMap((attachment) => [
-    `- ${JSON.stringify(attachment.name)} (${attachment.mimeType}, ${attachment.sizeBytes} bytes) workspace_file=${JSON.stringify(workspaceAttachmentPath(attachment))}`,
-    ...(attachment.textExcerpt === undefined ? [] : ["  excerpt:", attachment.textExcerpt])
+    `- ${quoteAttribute(attachment.name)} (${attachment.mimeType}, ${attachment.sizeBytes} bytes) workspace_file=${quoteAttribute(workspaceAttachmentPath(attachment))}`,
+    ...(attachment.textExcerpt === undefined
+      ? []
+      : ["  excerpt:", escapeAngles(attachment.textExcerpt)])
   ]);
   return wrap(
     "attachments",
@@ -141,7 +152,7 @@ function assemblePrompt(input: TurnPromptInput, currentContent: string): string 
           ? message.role
           : (names.get(message.authorBotId) ?? message.authorBotId);
       const content = message.id === input.currentMessageId ? currentContent : message.content;
-      return wrap("message", withAttachments(message, content), ` from=${JSON.stringify(author)}`);
+      return wrap("message", withAttachments(message, content), ` from=${quoteAttribute(author)}`);
     }),
     ...(input.voiceCharacter === undefined ? [] : [voiceReplyInstructions(input.voiceCharacter)]),
     `Reply to the latest message as ${bot.name}. Return only the reply text.`

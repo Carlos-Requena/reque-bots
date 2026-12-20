@@ -1266,13 +1266,13 @@ export class SqliteStore {
     return row === undefined ? undefined : toStoredAttachment(row);
   }
 
-  listTurnAttachments(turnId: string): readonly StoredAttachment[] {
+  listSessionAttachments(sessionId: string): readonly StoredAttachment[] {
     return this.rows(
       `SELECT attachments.* FROM attachments
        JOIN messages ON messages.id = attachments.message_id
-       WHERE messages.turn_id = ? AND messages.role = 'user'
+       WHERE messages.session_id = ? AND messages.role = 'user'
        ORDER BY messages.seq, attachments.rowid`,
-      turnId
+      sessionId
     ).map(toStoredAttachment);
   }
 
@@ -1608,10 +1608,14 @@ export class SqliteStore {
     ).map(toCheckpoint);
   }
 
-  listRunningCheckpointsAtStep(stepIndex: number): readonly CheckpointRecord[] {
+  listCheckpointsAtStep(
+    stepIndex: number,
+    status: CheckpointRecord["status"]
+  ): readonly CheckpointRecord[] {
     return this.rows(
-      "SELECT * FROM checkpoints WHERE step_index = ? AND status = 'running'",
-      stepIndex
+      "SELECT * FROM checkpoints WHERE step_index = ? AND status = ?",
+      stepIndex,
+      status
     ).map(toCheckpoint);
   }
 
