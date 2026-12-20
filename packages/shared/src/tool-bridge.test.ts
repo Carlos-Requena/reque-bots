@@ -18,7 +18,13 @@ describe("validateMermaidSource", () => {
     ['pie title Spending\n  "Food" : 40\n  "Rent" : 60', "pie"],
     ["mindmap\n  root((Study))\n    Maths\n    History", "mindmap"],
     ["gantt\n  title Week\n  section Work\n  Report :a1, 2026-12-21, 2d", "gantt"],
-    ["%% planning notes\n\n  journey\n  title Morning\n  section Wake: 5: Me", "journey"]
+    ["%% planning notes\n\n  journey\n  title Morning\n  section Wake: 5: Me", "journey"],
+    [
+      "classDiagram\n  <<interface>> Shape\n  Shape <|-- Circle\n  Shape <-- Square\n  A <--> B",
+      "classDiagram"
+    ],
+    ["flowchart LR\n  A <--> B\n  B <-- C\n  C --> D", "flowchart"],
+    ["erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE : contains", "erDiagram"]
   ])("accepts %#", (code, diagramType) => {
     expect(validateMermaidSource(`\n  ${code}\n`)).toEqual({ ok: true, diagramType });
   });
@@ -41,6 +47,23 @@ describe("validateMermaidSource", () => {
     ["a click href", 'flowchart TD\n  A --> B\n  click A href "https://evil.example"'],
     ["a click callback", "flowchart TD\n  A --> B\n  click A call steal()"],
     ["a click URL", "flowchart TD\n  A --> B\n  click A https://evil.example"],
+    ["a bare click callback", "flowchart TD\n  A --> B\n  click A myCallback"],
+    ["a click tooltip", 'flowchart TD\n  A --> B\n  CLICK A "tooltip"'],
+    ["an animate element", "flowchart TD\n  A[<animate attributeName=x>] --> B"],
+    ["a bare animate element", "flowchart TD\n  A[<animate>] --> B"],
+    ["a set element", "flowchart TD\n  A[<set>] --> B"],
+    ["a use element", "flowchart TD\n  A[<use>] --> B"],
+    ["an SVG image element", "flowchart TD\n  A[<image>] --> B"],
+    ["a closing tag", "flowchart TD\n  A[</svg>] --> B"],
+    ["an unknown tag with attributes", 'flowchart TD\n  A[<x-widget data-y="1">] --> B'],
+    ["a double-encoded script tag", "flowchart TD\n  A[&amp;lt;script&amp;gt;] --> B"],
+    ["a Mermaid entity script tag", "flowchart TD\n  A[#lt;script#gt;] --> B"],
+    ["a hex entity script tag", "flowchart TD\n  A[&#x3c;script&#x3E;] --> B"],
+    ["a backslash-escaped tag", "flowchart TD\n  A[\\<script\\>] --> B"],
+    ["a mixed entity and backslash link", "flowchart TD\n  A[javascript\\&colon;x] --> B"],
+    ["a tab-split javascript link", "flowchart TD\n  A[java&tab;script:x] --> B"],
+    ["a double-encoded colon", "flowchart TD\n  A[javascript&amp;#58;x] --> B"],
+    ["an encoded click on a new line", "flowchart TD\n  A --> B&newline;click A cb"],
     ["an unknown header", "flowchartz TD\n  A --> B"],
     ["text before the header", "Here is the diagram:\nflowchart TD\n  A --> B"],
     ["only comments", "%% nothing here"]

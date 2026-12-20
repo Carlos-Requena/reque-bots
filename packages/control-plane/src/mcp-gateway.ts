@@ -47,6 +47,10 @@ export const CAPABILITY_TOKEN_TTL_MS = 60_000;
 
 const CALL_TIMEOUT_MS = 60_000;
 const MAX_AUDIT_ERROR_CHARS = 500;
+/** The server id that tool events of the built-in UI actions use. No MCP server may take it. */
+export const UI_SERVER_ID = "ui";
+const UI_SERVER_RESERVED = `Server id '${UI_SERVER_ID}' is reserved for built-in UI tools.`;
+
 const MCP_RESERVED_INJECTION_HEADERS: ReadonlySet<string> = new Set([
   "accept",
   "accept-encoding",
@@ -189,6 +193,8 @@ function childTraceparent(parent: string | undefined): string {
  *   on the same endpoint. The DELETE is recorded in both logs.
  * - Only the Google connector registers or deletes the built-in Google servers, through
  *   `registerBuiltInServer` and `deleteBuiltInServer`. The owner can only enable or disable them.
+ * - No server may take the id `ui` of the built-in UI tools, and a `ui` server left in an older
+ *   database is never called.
  * - `issueCapability` issues the token of an approved call ahead of time. It expires after
  *   `CAPABILITY_TOKEN_TTL_MS`, and only `invoke` with the same request can spend it.
  * - `invoke` throws `forbidden` for blocked calls, and records every outcome in both logs.
@@ -210,6 +216,9 @@ export class McpGateway {
   registerBuiltInServer(input: CreateMcpServerRequest): McpServerRecord {
     const { store } = this.deps.context;
     const request = parseInput(CreateMcpServerRequestSchema, input);
+    if (request.id === UI_SERVER_ID) {
+      throw new ControlPlaneError("invalid", UI_SERVER_RESERVED);
+    }
     const createdAtIso = this.nowIso();
     const server = this.validate({
       ...request,
@@ -716,6 +725,9 @@ export class McpGateway {
   }
 
   private prepare(serverId: string, invocation: ParsedInvocation): PreparedCall {
+    if (serverId === UI_SERVER_ID) {
+      throw new ControlPlaneError("forbidden", UI_SERVER_RESERVED);
+    }
     const server = this.requireServer(serverId);
     const tool = server.tools.find((candidate) => candidate.name === invocation.toolName);
     if (!server.enabled) {

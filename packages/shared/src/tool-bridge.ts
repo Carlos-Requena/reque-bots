@@ -36,22 +36,66 @@ export const MERMAID_DIAGRAM_TYPES = [
 ] as const;
 export type MermaidDiagramType = (typeof MERMAID_DIAGRAM_TYPES)[number];
 
+const FORBIDDEN_MERMAID_ELEMENTS = [
+  "script",
+  "iframe",
+  "object",
+  "embed",
+  "svg",
+  "style",
+  "link",
+  "meta",
+  "img",
+  "image",
+  "feImage",
+  "a",
+  "div",
+  "span",
+  "foreignObject",
+  "animate",
+  "animateTransform",
+  "animateMotion",
+  "set",
+  "handler",
+  "use",
+  "audio",
+  "video",
+  "base",
+  "form",
+  "input",
+  "button",
+  "textarea",
+  "select",
+  "math",
+  "marquee",
+  "details",
+  "summary"
+] as const;
+
 const MERMAID_REFUSALS: readonly (readonly [RegExp, string])[] = [
   [/%%\{/, "Mermaid directives (%%{...}%%) are not allowed."],
   [
-    /<(?:script|iframe|object|embed|svg|style|link|meta|img|a|div|span|foreignObject)\b|<!--/i,
+    new RegExp(`<\\/?(?:${FORBIDDEN_MERMAID_ELEMENTS.join("|")})\\b|<!--`, "i"),
     "HTML tags are not allowed."
   ],
+  [/<[a-z][a-z0-9:_-]*\s+[^>]*>/i, "HTML tags with attributes are not allowed."],
   [/\bon[a-z]+\s*=/i, "Inline event handlers are not allowed."],
   [
     /\b(?:javascript|vbscript|livescript|file|blob)\s*:|\bdata\s*:/i,
     "Script, file, and data URLs are not allowed."
   ],
-  [
-    /(?:^|\n)\s*click\s+\S+\s+(?:href\b|call\b|["'][^"']*:|https?:)/i,
-    "Click directives with links or callbacks are not allowed."
-  ]
+  [/(?:^|\n)\s*click\s+/i, "Click directives are not allowed."]
 ];
+
+const NAMED_ESCAPES: Readonly<Record<string, string>> = {
+  lt: "<",
+  gt: ">",
+  colon: ":",
+  quot: '"',
+  apos: "'",
+  tab: "\t",
+  newline: "\n"
+};
 
 function stripControlChars(text: string): string {
   return Array.from(text)
@@ -59,16 +103,23 @@ function stripControlChars(text: string): string {
     .join("");
 }
 
+const codePoint = (value: number): string => String.fromCodePoint(Math.min(value, 0x10ffff));
+
+function decodeOnce(text: string): string {
+  return stripControlChars(
+    text
+      .replace(/[&#]amp;/gi, "&")
+      .replace(/&?#x([0-9a-f]{1,6});?/gi, (_match, hex: string) => codePoint(Number.parseInt(hex, 16)))
+      .replace(/&?#(\d{1,7});/g, (_match, digits: string) => codePoint(Number.parseInt(digits, 10)))
+      .replace(/[&#](lt|gt|colon|quot|apos|tab|newline);/gi, (_match, name: string) =>
+        NAMED_ESCAPES[name.toLowerCase()] ?? ""
+      )
+      .replace(/\\([!-/:-@[-`{-~])/g, "$1")
+  );
+}
+
 function decodeMarkupEscapes(text: string): string {
-  return stripControlChars(text)
-    .replace(/(?:&#x|#x)([0-9a-f]{1,6});?/gi, (_match, hex: string) =>
-      String.fromCodePoint(Math.min(Number.parseInt(hex, 16), 0x10ffff))
-    )
-    .replace(/&?#(\d{1,7});/g, (_match, digits: string) =>
-      String.fromCodePoint(Math.min(Number.parseInt(digits, 10), 0x10ffff))
-    )
-    .replace(/[&#]lt;/gi, "<")
-    .replace(/[&#]colon;/gi, ":");
+  return decodeOnce(decodeOnce(stripControlChars(text)));
 }
 
 export type MermaidValidation =
@@ -77,8 +128,9 @@ export type MermaidValidation =
 
 /**
  * Checks Mermaid source before any client renders it: bounded size, a supported diagram header on its
- * first line that is not a `%%` comment, and no directives, HTML, event handlers, active URL schemes,
- * or click links, even behind character references.
+ * first line that is not a `%%` comment, and no directives, HTML, tags with attributes, event handlers,
+ * active URL schemes, or click directives, even behind one or two layers of character or backslash
+ * escapes.
  */
 export function validateMermaidSource(code: string): MermaidValidation {
   const source = code.trim();
@@ -220,6 +272,11 @@ export type BotAction = z.output<typeof BotActionSchema>;
 export const UI_TOOL_KINDS = ["mermaid", "plan", "choice"] as const;
 export type UiToolKind = (typeof UI_TOOL_KINDS)[number];
 export type UiToolAction = Extract<BotAction, { kind: UiToolKind }>;
+export const UiToolActionSchema = z.discriminatedUnion("kind", [
+  MermaidActionSchema,
+  PlanActionSchema,
+  ChoiceActionSchema
+]);
 
 export function isUiToolAction(action: BotAction): action is UiToolAction {
   return (UI_TOOL_KINDS as readonly string[]).includes(action.kind);

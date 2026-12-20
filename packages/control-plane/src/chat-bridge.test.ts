@@ -20,7 +20,7 @@ import {
   type ToolResultEvent
 } from "@requena-bots/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parseBotAction } from "./chat-bridge.js";
+import { MAX_UI_ARTIFACT_BYTES, parseBotAction } from "./chat-bridge.js";
 import { DurableControlPlane, SqliteStore, type McpTransportRequest } from "./index.js";
 
 const LINEAR: CreateMcpServerRequest = {
@@ -281,6 +281,41 @@ describe("MCP actions in a chat", () => {
     expect(texts[2]).toContain("is not registered");
     expect(JSON.stringify(events)).not.toMatch(/Users\/owner|sk_live/);
     expect(events.at(-1)?.type).toBe("turn_completed");
+  });
+});
+
+describe("the reserved ui server id", () => {
+  it("never registers or calls an MCP server named ui", async () => {
+    const controlPlane = open();
+    expect(() => controlPlane.registerMcpServer({ ...LINEAR, id: "ui" })).toThrow(
+      "Server id 'ui' is reserved for built-in UI tools."
+    );
+    await controlPlane.close();
+    const raw = new DatabaseSync(join(directory, "state.sqlite"));
+    raw.exec(`
+      INSERT INTO mcp_servers (id, name, transport, endpoint_url, network_policy,
+        allowed_hosts_json, enabled, tools_json, created_at_iso, updated_at_iso)
+      VALUES ('ui', 'Old UI', 'streamable_http', 'https://mcp.linear.app/mcp', 'allowlist',
+        '["mcp.linear.app"]', 1, '[{"name":"list_issues","readOnlyHint":true}]',
+        '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z')`);
+    raw.close();
+
+    const reopened = open();
+    const { id } = reopened.createSession({ botIds: ["azusa"] });
+    await expect(
+      reopened.invokeMcpTool("ui", {
+        sessionId: id,
+        turnId: "t",
+        toolCallId: "c",
+        botId: "azusa",
+        toolName: "list_issues"
+      })
+    ).rejects.toThrow("reserved for built-in UI tools");
+    replies = [ask({ ...READ, serverId: "ui" }), "Blocked."];
+    expect(results(await send(reopened, id))).toMatchObject([
+      { kind: "mcp", serverId: "ui", status: "blocked" }
+    ]);
+    expect(toolCalls).toEqual([]);
   });
 });
 
@@ -1005,6 +1040,75 @@ describe("UI actions in a chat", () => {
       expect(turns.at(-1)?.prompt).not.toContain("<available_actions>");
     }
     expect(roles(controlPlane, id)).not.toContain("tool");
+  });
+
+  it("keeps the action kind of every tool message after a restart", async () => {
+    const first = open();
+    first.registerMcpServer(LINEAR);
+    const { id } = first.createSession({ botIds: ["azusa"] });
+    replies = [ask(MERMAID), ask(PLAN), ask(CHOICE), "Pick a day."];
+    await send(first, id);
+    replies = [ask(READ), "One open issue."];
+    await send(first, id);
+    await first.close();
+
+    const messages = open().getSession(id).messages;
+    expect(
+      messages.filter(({ role }) => role === "tool").map(({ actionKind }) => actionKind)
+    ).toEqual(["mermaid", "plan", "choice", "mcp"]);
+    expect(messages.filter(({ role }) => role !== "tool").some((m) => "actionKind" in m)).toBe(
+      false
+    );
+  });
+
+  it("redacts credentials before pre_tool hooks see them and before the JSON is stored", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    controlPlane.createInferenceHook({
+      name: "watch",
+      stage: "pre_tool",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    const seen: unknown[] = [];
+    hookAnswer = (body) => {
+      seen.push(body["event"]);
+      return { decision: "allow" };
+    };
+    const github = `ghp_${"a".repeat(36)}`;
+    const anthropic = `sk-ant-${"b".repeat(40)}`;
+    const bearer = `Bearer ${"c".repeat(24)}`;
+    replies = [
+      ask({ ...MERMAID, caption: `Key ${anthropic}`, code: `flowchart TD\n  A[${github}] --> B` }),
+      ask({ ...PLAN, steps: [{ id: "1", label: `Send ${bearer}`, status: "pending" }] }),
+      "Done."
+    ];
+    const shown = results(await send(controlPlane, id));
+    expect(shown).toMatchObject([{ status: "completed" }, { status: "completed" }]);
+    const stored = controlPlane.getSession(id).messages.filter(({ role }) => role === "tool");
+    const visible = JSON.stringify([seen, shown, stored]);
+    for (const secret of [github, anthropic, "c".repeat(24)]) {
+      expect(visible).not.toContain(secret);
+    }
+    expect(seen).toHaveLength(2);
+    expect(JSON.stringify(seen)).toContain("[REDACTED]");
+    expect(parseUiToolArtifact(shown[0]?.message.content ?? "")).toMatchObject({
+      caption: "Key [REDACTED]",
+      code: "flowchart TD\n  A[[REDACTED]] --> B"
+    });
+  });
+
+  it("refuses a UI artifact whose JSON is larger than its byte budget", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const code = `flowchart TD\n  A[${"語".repeat(9_000)}] --> B`;
+    expect(code.length).toBeLessThan(20_000);
+    expect(Buffer.byteLength(code, "utf8")).toBeGreaterThan(MAX_UI_ARTIFACT_BYTES);
+    replies = [ask({ ...MERMAID, code }), "Too big."];
+    const [result] = results(await send(controlPlane, id));
+    expect(result).toMatchObject({ kind: "mermaid", status: "blocked" });
+    expect(result?.message.content).toContain("exceeds the maximum serialized byte limit");
+    expect(parseUiToolArtifact(result?.message.content ?? "")).toBeNull();
+    expect(result?.message.content).not.toContain("語");
   });
 
   it("lists the UI actions for every bot, even without a sandbox or servers", async () => {

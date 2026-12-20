@@ -9,6 +9,8 @@ import { checkPlaybooks } from "../vendor/pstack/skills/poteto-mode/scripts/chec
 import { isOpenPhase, PROVIDERS, parseParty, readDecisions, readUiAuthor } from "./check-features.mjs";
 
 const DEFAULT_URL = "http://127.0.0.1:4781";
+const DEFAULT_BOT_IDS = ["azusa", "mihari", "mio"];
+const DEFAULT_ZONE_IDS = ["zone-azusa", "zone-mihari", "zone-mio"];
 
 const HELP_TEXT = `requena-ctl — Permanent control CLI for Requena_Bots (Poteto Build the Lever)
 
@@ -169,14 +171,24 @@ async function runVerify(flags) {
 
     const botsResponse = await fetchJson(`${daemonUrl}/api/bots`, { headers: authedHeaders });
     const bots = botsResponse.bots ?? botsResponse;
-    if (!Array.isArray(bots) || bots.length < 3) {
-      throw new Error(`Expected >= 3 seeded bots, got ${JSON.stringify(botsResponse)}`);
+    const botIds = Array.isArray(bots) ? bots.map((b) => b.id).sort() : [];
+    if (JSON.stringify(botIds) !== JSON.stringify(DEFAULT_BOT_IDS)) {
+      throw new Error(
+        `Expected seeded bots ${DEFAULT_BOT_IDS.join(", ")}, got ${JSON.stringify(botsResponse)}`
+      );
     }
     evidence.steps.bots = { count: bots.length, ids: bots.map((b) => b.id) };
 
     const sandboxesRes = await fetchJson(`${daemonUrl}/api/sandboxes`, { headers: authedHeaders });
-    if (!Array.isArray(sandboxesRes.zones) || sandboxesRes.zones.length < 3) {
-      throw new Error(`Expected >= 3 sandbox zones, got ${JSON.stringify(sandboxesRes)}`);
+    const zones = Array.isArray(sandboxesRes.zones) ? sandboxesRes.zones : [];
+    const zoneIds = zones.map((z) => z.zoneId).sort();
+    const openZones = zones.filter(
+      (z) => z.networkPolicy !== "deny_all" || !Array.isArray(z.allowedHosts) || z.allowedHosts.length > 0
+    );
+    if (JSON.stringify(zoneIds) !== JSON.stringify(DEFAULT_ZONE_IDS) || openZones.length > 0) {
+      throw new Error(
+        `Expected deny-all zones ${DEFAULT_ZONE_IDS.join(", ")} without hosts, got ${JSON.stringify(sandboxesRes)}`
+      );
     }
     evidence.steps.sandboxes = {
       runtimeAvailable: sandboxesRes.runtime?.available ?? false,

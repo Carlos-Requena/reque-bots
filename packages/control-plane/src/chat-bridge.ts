@@ -23,6 +23,7 @@ import {
   type ToolActionKind,
   type UiToolAction,
   type UiToolArtifact,
+  UiToolActionSchema,
   UiToolArtifactSchema,
   validateMermaidSource
 } from "@requena-bots/shared";
@@ -33,7 +34,8 @@ import { raceAbort } from "./egress.js";
 import { ControlPlaneError, parseInput } from "./errors.js";
 import { splitFencedBlocks } from "./fences.js";
 import type { InferenceHookEngine } from "./hooks.js";
-import { sanitizeShellExcerpt } from "./observability.js";
+import { UI_SERVER_ID } from "./mcp-gateway.js";
+import { redactSecrets, sanitizeShellExcerpt } from "./observability.js";
 import { requireUsableSkill } from "./skills.js";
 import { estimateTokens, truncateUtf8 } from "./text.js";
 import type { ApprovalRequestOutcome } from "./workflow.js";
@@ -140,11 +142,10 @@ const MAX_DESCRIPTION_BYTES = 160;
 const MCP_FAILED = "The MCP server could not complete this call.";
 const ACTION_FAILED = "This action failed inside the daemon.";
 const COMMAND_REFUSED = "The sandbox refused this command. Commands cannot carry credentials.";
-const UI_SERVER_ID = "ui";
 const UI_TOOL_NOTE =
   "Shown to the owner in the chat. Do not send this action again: finish your reply, or wait for the owner's answer.";
 const UI_ACTION_ENTRIES = [
-  '- [ui, read] {"kind":"mermaid","title":"<optional>","code":"flowchart TD\\n  A --> B"} Shows a Mermaid diagram. No HTML, links, click callbacks, or %%{ directives.',
+  '- [ui, read] {"kind":"mermaid","title":"<optional>","code":"flowchart TD\\n  A --> B"} Shows a Mermaid diagram. No HTML, links, click directives, or %%{ directives.',
   '- [ui, read] {"kind":"plan","planId":"default","title":"<title>","steps":[{"id":"1","label":"<step>","status":"pending"}]} Shows or updates a step plan. Status: pending, in_progress, completed, or blocked.',
   '- [ui, read] {"kind":"choice","question":"<question>","options":[{"key":"A","label":"<option>"},{"key":"B","label":"<option>"}]} Asks the owner to pick one of 2-8 options (keys A-H or 1-8, "allowMultiple":true for several). Then wait for the answer.'
 ] as const;
@@ -174,6 +175,24 @@ export function parseBotAction(reply: string): ParsedBotAction {
     }
   }
   return { kind: blocks.length === 0 ? "none" : "invalid" };
+}
+
+/** The largest UTF-8 size of the JSON that one UI action stores in its `tool` message. */
+export const MAX_UI_ARTIFACT_BYTES = 24 * 1024;
+
+function redactStrings(value: unknown): unknown {
+  if (typeof value === "string") {
+    return redactSecrets(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map(redactStrings);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, redactStrings(entry)])
+    );
+  }
+  return value;
 }
 
 function presentUiTool(action: UiToolAction): UiToolArtifact {
@@ -247,8 +266,9 @@ function describeMcpResult(result: Readonly<Record<string, unknown>>): string {
  * approval can be used for 30 minutes after the owner allowed it.
  *
  * - `mermaid`, `plan`, and `choice` only show inert content in the chat. They need no approval, but
- *   `pre_tool` hooks still see them as read tools of the server `ui`. Their result is the JSON of a
- *   `UiToolArtifact`.
+ *   `pre_tool` hooks still see them as read tools of the server `ui`. Secrets in their text are
+ *   redacted before hooks see it. Their result is the JSON of a `UiToolArtifact`, at most
+ *   `MAX_UI_ARTIFACT_BYTES` long in UTF-8; a larger one is refused, never cut.
  *
  * `describeActions` lists what a bot may ask for right now.
  */
@@ -618,14 +638,20 @@ export class ChatActionBridge {
     { toolCallId }: ActionIdentity
   ): Promise<EffectResult> {
     const correlation = { conversationId: scope.sessionId, turnId: scope.turnId, toolCallId };
-    const artifact = presentUiTool(action);
-    await this.checkToolHooks(scope, correlation, UI_SERVER_ID, action.kind, "read", { ...action });
+    const redacted = parseInput(UiToolActionSchema, redactStrings(action));
+    const serialized = JSON.stringify(presentUiTool(redacted));
+    if (Buffer.byteLength(serialized, "utf8") > MAX_UI_ARTIFACT_BYTES) {
+      throw new ControlPlaneError("invalid", "UI artifact exceeds the maximum serialized byte limit.");
+    }
+    await this.checkToolHooks(scope, correlation, UI_SERVER_ID, action.kind, "read", {
+      ...redacted
+    });
     this.deps.context.audit(
       "tool_call",
       correlation,
       `Bot '${scope.bot.id}' showed a ${action.kind} in the chat.`
     );
-    return { status: "completed", toolClass: "read", text: JSON.stringify(artifact) };
+    return { status: "completed", toolClass: "read", text: serialized };
   }
 
   private async checkToolHooks(

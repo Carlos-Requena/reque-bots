@@ -55,6 +55,7 @@ import {
   type VaultSecretMetadata
 } from "@requena-bots/shared";
 import { canonicalJson } from "./canonical.js";
+import { DEFAULT_FLEET_SEED_AUDIT } from "./legacy-fleet.js";
 
 type Row = Record<string, SQLOutputValue>;
 
@@ -69,7 +70,13 @@ const OWNER_DATA_TABLES = [
   "skills",
   "routines",
   "pages",
-  "inference_hooks"
+  "inference_hooks",
+  "mcp_servers",
+  "vault_secrets",
+  "provider_endpoints",
+  "paired_devices",
+  "google_oauth",
+  "action_recordings"
 ] as const;
 
 const INITIAL_SCHEMA_SQL = `
@@ -551,7 +558,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applyAuditFixes,
   applyAutomation,
   applyCodeMode,
-  applyProviderEndpoints
+  applyProviderEndpoints,
+  (database) => addTextColumn(database, "messages", "action_kind")
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -619,6 +627,7 @@ function toSession(row: Row): SessionRecord {
 }
 
 function toMessage(row: Row): MessageRecord {
+  const actionKind = optional(row["action_kind"]);
   return MessageRecordSchema.parse({
     id: row["id"],
     sessionId: row["session_id"],
@@ -627,7 +636,8 @@ function toMessage(row: Row): MessageRecord {
     authorBotId: optional(row["author_bot_id"]),
     content: row["content"],
     estimatedTokens: row["estimated_tokens"],
-    createdAtIso: row["created_at"]
+    createdAtIso: row["created_at"],
+    ...(actionKind === undefined ? {} : { actionKind })
   });
 }
 
@@ -984,6 +994,8 @@ export interface CapabilityBinding {
  *   spent, newest first. `spendApproval` spends an approval and returns false if it was spent before.
  * - `applyCompaction` swaps messages for a summary and recounts the window. It returns undefined,
  *   without writing, if the window changed since `base` was read.
+ * - `hasOwnerData` tells whether the owner has used the database: a row in any owner table, or an
+ *   audit entry other than the first-start seed of the default fleet. A missing table is empty.
  */
 export class SqliteStore {
   private readonly db: DatabaseSync;
@@ -1104,8 +1116,20 @@ export class SqliteStore {
   }
 
   hasOwnerData(): boolean {
-    return OWNER_DATA_TABLES.some(
-      (table) => this.row(`SELECT 1 AS found FROM ${table} LIMIT 1`) !== undefined
+    const tables = new Set(
+      this.rows("SELECT name FROM sqlite_master WHERE type = 'table'").map((row) => row["name"])
+    );
+    const hasOwnerRows = OWNER_DATA_TABLES.some(
+      (table) =>
+        tables.has(table) && this.row(`SELECT 1 AS found FROM ${table} LIMIT 1`) !== undefined
+    );
+    return (
+      hasOwnerRows ||
+      this.row(
+        `SELECT 1 AS found FROM audit_log
+         WHERE NOT (event_type = 'bot_lifecycle' AND summary = ?) LIMIT 1`,
+        DEFAULT_FLEET_SEED_AUDIT
+      ) !== undefined
     );
   }
 
@@ -1140,8 +1164,8 @@ export class SqliteStore {
     return this.transaction(() => {
       this.run(
         `INSERT INTO messages (id, session_id, turn_id, role, author_bot_id, content,
-           estimated_tokens, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           estimated_tokens, created_at, action_kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         message.id,
         message.sessionId,
         message.turnId,
@@ -1149,7 +1173,8 @@ export class SqliteStore {
         message.authorBotId ?? null,
         message.content,
         message.estimatedTokens,
-        message.createdAtIso
+        message.createdAtIso,
+        message.actionKind ?? null
       );
       return this.updatedSession(
         `UPDATE sessions SET active_tokens = active_tokens + ?, updated_at = ?

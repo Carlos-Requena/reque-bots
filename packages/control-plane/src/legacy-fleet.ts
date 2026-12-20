@@ -6,6 +6,9 @@ import {
 } from "@requena-bots/shared";
 import { canonicalJson } from "./canonical.js";
 
+/** The audit summary of the first start, which seeds the default fleet into an empty database. */
+export const DEFAULT_FLEET_SEED_AUDIT = "Seeded the default specialist fleet.";
+
 /** The five generic bots that releases before the character agents seeded. */
 export const LEGACY_DEFAULT_FLEET: readonly BotProfile[] = [
   BotProfileSchema.parse({

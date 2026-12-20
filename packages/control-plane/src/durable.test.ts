@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
   asSecurityZoneId,
@@ -327,6 +327,26 @@ function seedLegacyDatabase(
   }
 }
 
+function rawExec(sql: string): void {
+  const database = new DatabaseSync(databasePath);
+  try {
+    database.exec(sql);
+  } finally {
+    database.close();
+  }
+}
+
+function rawRows(sql: string): readonly Record<string, SQLOutputValue>[] {
+  const database = new DatabaseSync(databasePath);
+  try {
+    return database.prepare(sql).all();
+  } finally {
+    database.close();
+  }
+}
+
+const CORRELATION = JSON.stringify({ conversationId: "control-plane", turnId: "op-1" });
+
 const migrationAudits = (controlPlane: DurableControlPlane) =>
   controlPlane.listAudit().filter(({ summary }) => summary === MIGRATION_AUDIT);
 
@@ -341,21 +361,98 @@ describe("default fleet migration", () => {
     expect(migrationAudits(controlPlane)).toEqual([]);
   });
 
+  const storedZoneIds = () =>
+    rawRows("SELECT zone_id FROM sandbox_zones ORDER BY zone_id").map((row) => row["zone_id"]);
+
   it("replaces an untouched legacy fleet and its untouched zones once", async () => {
-    const policed = legacyZone("ops", {
-      networkPolicy: "allowlist_only",
-      allowedHosts: ["api.github.com"]
-    });
-    seedLegacyDatabase(LEGACY_DEFAULT_FLEET, [...legacyZones().slice(0, 4), policed]);
+    seedLegacyDatabase(LEGACY_DEFAULT_FLEET, legacyZones());
     const first = open();
+    expect(storedZoneIds()).toEqual(DEFAULT_SANDBOX_ZONES.map(({ zoneId }) => zoneId).sort());
     expect(first.listBots()).toEqual(DEFAULT_SPECIALIST_FLEET);
-    expect(first.loadSandboxZones()).toEqual([policed, ...DEFAULT_SANDBOX_ZONES]);
+    expect(first.loadSandboxZones()).toEqual(DEFAULT_SANDBOX_ZONES);
     expect(migrationAudits(first)).toHaveLength(1);
     await first.close();
 
     const second = open();
     expect(second.listBots()).toEqual(DEFAULT_SPECIALIST_FLEET);
     expect(migrationAudits(second)).toHaveLength(1);
+  });
+
+  it("still migrates a legacy fleet whose only audit entry is its first-start seed", () => {
+    seedLegacyDatabase(LEGACY_DEFAULT_FLEET, legacyZones());
+    rawExec(
+      `INSERT INTO audit_log (id, timestamp, event_type, correlation_json, summary)
+       VALUES ('seed', '${clock.toISOString()}', 'bot_lifecycle', '${CORRELATION}',
+         'Seeded the default specialist fleet.')`
+    );
+    expect(open().listBots()).toEqual(DEFAULT_SPECIALIST_FLEET);
+  });
+
+  const at = "'2026-12-16T12:00:00.000Z'";
+  it.each<[string, string]>([
+    [
+      "an MCP server",
+      `INSERT INTO mcp_servers (id, name, transport, endpoint_url, network_policy,
+         allowed_hosts_json, enabled, tools_json, created_at_iso, updated_at_iso)
+       VALUES ('linear', 'Linear', 'streamable_http', 'https://mcp.linear.app/mcp', 'allowlist',
+         '["mcp.linear.app"]', 0, '[]', ${at}, ${at})`
+    ],
+    [
+      "a vault secret",
+      `INSERT INTO vault_secrets (id, name, sealed_value, allowed_hosts_json, injection_header,
+         injection_prefix, created_at_iso)
+       VALUES ('secret', 'github', 'sealed', '["api.github.com"]', 'Authorization', 'Bearer ', ${at})`
+    ],
+    [
+      "a provider endpoint",
+      `INSERT INTO provider_endpoints (id, name, preset, kind, base_url, default_model,
+         created_at_iso, updated_at_iso)
+       VALUES ('local', 'Local', 'ollama', 'openai_compatible', 'http://127.0.0.1:11434/v1',
+         'llama3', ${at}, ${at})`
+    ],
+    [
+      "a paired device",
+      `CREATE TABLE IF NOT EXISTS paired_devices (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+         token_digest TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+         collect_by TEXT) STRICT;
+       INSERT INTO paired_devices (id, name, token_digest, created_at, expires_at)
+       VALUES ('phone', 'Phone', 'digest', ${at}, '2099-01-01T00:00:00.000Z')`
+    ],
+    [
+      "a Google connection",
+      "INSERT INTO google_oauth (id, sealed_client) VALUES (1, 'sealed')"
+    ],
+    [
+      "an action recording",
+      `INSERT INTO action_recordings (id, timestamp, event_kind, correlation_json, metadata_json)
+       VALUES ('recording', ${at}, 'tool_call', '{}', '{}')`
+    ],
+    [
+      "an audit entry other than the seed",
+      `INSERT INTO audit_log (id, timestamp, event_type, correlation_json, summary)
+       VALUES ('entry', ${at}, 'memory_change', '${CORRELATION}', 'Saved account fact ''home''.')`
+    ]
+  ])("keeps a legacy fleet and its zones with %s", (_name, sql) => {
+    seedLegacyDatabase(LEGACY_DEFAULT_FLEET, legacyZones());
+    rawExec(sql);
+    const controlPlane = open();
+    expect(controlPlane.listBots()).toEqual(LEGACY_DEFAULT_FLEET);
+    expect(storedZoneIds()).toEqual(LEGACY_IDS.map((id) => `zone-${id}`).sort());
+    expect(controlPlane.loadSandboxZones().slice(0, LEGACY_IDS.length)).toEqual(legacyZones());
+    expect(migrationAudits(controlPlane)).toEqual([]);
+  });
+
+  it("keeps a legacy fleet when the owner changed one of its zones", () => {
+    const policed = legacyZone("ops", {
+      networkPolicy: "allowlist_only",
+      allowedHosts: ["api.github.com"]
+    });
+    const zones = [...legacyZones().slice(0, 4), policed];
+    seedLegacyDatabase(LEGACY_DEFAULT_FLEET, zones);
+    const controlPlane = open();
+    expect(controlPlane.listBots()).toEqual(LEGACY_DEFAULT_FLEET);
+    expect(controlPlane.loadSandboxZones()).toEqual([...zones, ...DEFAULT_SANDBOX_ZONES]);
+    expect(migrationAudits(controlPlane)).toEqual([]);
   });
 
   it.each<[string, readonly BotProfile[], (store: SqliteStore) => void]>([

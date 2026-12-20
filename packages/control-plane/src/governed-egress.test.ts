@@ -1888,7 +1888,7 @@ describe("schema migration", () => {
     });
   }
 
-  it.each([3, 4, 5, 6, 7])("upgrades a real v%i database to v8", async (version) => {
+  it.each([3, 4, 5, 6, 7, 8])("upgrades a real v%i database to v9", async (version) => {
     createLegacyDatabase(
       version,
       version < 5
@@ -1943,7 +1943,7 @@ describe("schema migration", () => {
     await upgraded.close();
     expect(
       rawDatabase((database) => database.prepare("PRAGMA user_version").get())
-    ).toEqual({ user_version: 8 });
+    ).toEqual({ user_version: 9 });
     rawDatabase((database) => database.exec("PRAGMA user_version = 3"));
     const replayed = open();
     expect(replayed.listMcpServers()).toHaveLength(1);

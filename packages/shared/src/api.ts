@@ -74,6 +74,16 @@ export const SessionRecordSchema = z
 export type SessionRecord = z.infer<typeof SessionRecordSchema>;
 
 /** A `tool` message holds the scrubbed result of an action that a bot asked for in its reply. */
+export const ToolActionKindSchema = z.enum([
+  "mcp",
+  "sandbox_exec",
+  "page_update",
+  "mermaid",
+  "plan",
+  "choice"
+]);
+export type ToolActionKind = z.infer<typeof ToolActionKindSchema>;
+
 export const MessageRecordSchema = z
   .object({
     id: IdSchema,
@@ -83,7 +93,8 @@ export const MessageRecordSchema = z
     authorBotId: IdSchema.optional(),
     content: z.string().min(1),
     estimatedTokens: z.number().int().nonnegative(),
-    createdAtIso: IsoTimestampSchema
+    createdAtIso: IsoTimestampSchema,
+    actionKind: ToolActionKindSchema.optional()
   })
   .strict();
 export type MessageRecord = z.infer<typeof MessageRecordSchema>;
@@ -365,16 +376,6 @@ export const BotHandoffEventSchema = z
   })
   .strict();
 export type BotHandoffEvent = z.infer<typeof BotHandoffEventSchema>;
-
-export const ToolActionKindSchema = z.enum([
-  "mcp",
-  "sandbox_exec",
-  "page_update",
-  "mermaid",
-  "plan",
-  "choice"
-]);
-export type ToolActionKind = z.infer<typeof ToolActionKindSchema>;
 
 const ToolActionFields = {
   sessionId: IdSchema,
