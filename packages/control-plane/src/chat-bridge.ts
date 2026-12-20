@@ -191,7 +191,16 @@ function redactStrings(value: unknown): unknown {
   }
   if (typeof value === "object" && value !== null) {
     return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [key, redactStrings(entry)])
+      Object.entries(value).map(([key, entry]) => {
+        const safeKey = redactSecrets(key);
+        const safeEntry =
+          typeof entry === "string" && redactSecrets(`${key}=${entry}`) !== `${key}=${entry}`
+            ? redactSecrets(entry) === entry
+              ? "[REDACTED]"
+              : redactSecrets(entry)
+            : redactStrings(entry);
+        return [safeKey, safeEntry];
+      })
     );
   }
   return value;

@@ -1235,6 +1235,36 @@ describe("UI actions in a chat", () => {
     expect(visible).toContain("[REDACTED]");
   });
 
+  it("redacts credential-shaped JSON keys and secret-named values in extra ignored action blocks", async () => {
+    const first = open();
+    const { id } = first.createSession({ botIds: ["mio"] });
+    const keySecret = `ghp_${"k".repeat(36)}`;
+    const bearerKeyToken = "v".repeat(24);
+    const passwordValue = "super-secret-pass-99";
+    replies = [
+      [
+        ask(CHOICE),
+        `\`\`\`requena-action\n${JSON.stringify({
+          [keySecret]: "ignored",
+          [`Bearer\n${bearerKeyToken}`]: "ignored",
+          api_key: passwordValue
+        })}\n\`\`\``
+      ].join("\n\n"),
+      "Done."
+    ];
+    const [shown] = results(await send(first, id));
+    expect(shown).toMatchObject({ kind: "choice", status: "completed" });
+    const followUp = turns[1]?.prompt ?? "";
+    await first.close();
+
+    const messages = open().getSession(id).messages;
+    const visible = JSON.stringify([messages, followUp]);
+    for (const secret of [keySecret, bearerKeyToken, passwordValue]) {
+      expect(visible).not.toContain(secret);
+    }
+    expect(visible).toContain("[REDACTED]");
+  });
+
   it("refuses a UI artifact whose JSON is larger than its byte budget", async () => {
     const controlPlane = open();
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });
