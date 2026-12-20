@@ -11,7 +11,7 @@ function specialist(id: string) {
   if (!match) throw new Error("Missing preview specialist.");
   return match;
 }
-export const research = specialist("research");
+export const primary = specialist("azusa");
 
 export const moods = {
   idle: "Idle",

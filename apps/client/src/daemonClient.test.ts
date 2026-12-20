@@ -10,19 +10,19 @@ import {
 } from "./daemonClient.js";
 import { applyEvent, conversation, localMessage, localSession, sampleConversation } from "./conversation.js";
 import { readConnection, readTheme, resolveTheme, saveConnection } from "./preferences.js";
-import { research } from "./preview.js";
+import { primary as azusa } from "./preview.js";
 
 const connection = { url: "https://bots.example.ts.net/", token: "test-value" };
 const event = { type: "text_delta", turnId: "turn", text: "A 🐐" } as const;
 const streamHeaders = { "Content-Type": "text/event-stream; charset=utf-8" };
-const session = localSession(research.id, research.name);
+const session = localSession(azusa.id, azusa.name);
 const userMessage = localMessage(session.id, "Hello");
-const reply = localMessage(session.id, "Hi", research.id);
+const reply = localMessage(session.id, "Hi", azusa.id);
 const started = {
   type: "turn_started",
   turnId: "turn",
   sessionId: session.id,
-  botId: research.id,
+  botId: azusa.id,
   userMessage,
   activeTokens: 58000
 } as const;
@@ -73,7 +73,7 @@ describe("SSE", () => {
         headers: streamHeaders
       })
     );
-    await expect(client.send(session.id, research.id, "Hi", emit)).rejects.toThrow("Turn interrupted");
+    await expect(client.send(session.id, azusa.id, "Hi", emit)).rejects.toThrow("Turn interrupted");
     expect(emit.mock.calls).toEqual([[started]]);
   });
   it("allows 45 seconds of silence after each heartbeat or partial frame", async () => {
@@ -88,7 +88,7 @@ describe("SSE", () => {
         cancel
       });
       const { client } = mock(new Response(body, { headers: streamHeaders }));
-      const result = expect(client.send(session.id, research.id, "Hi", vi.fn())).rejects.toThrow(
+      const result = expect(client.send(session.id, azusa.id, "Hi", vi.fn())).rejects.toThrow(
         "Turn interrupted"
       );
       for (const chunk of [": keep-alive\n\n", "d", "ata: "]) {
@@ -119,7 +119,7 @@ describe("SSE", () => {
         connectionController.signal,
         async () => new Response(body, { headers: streamHeaders })
       );
-      const result = client.send(session.id, research.id, "Hi", vi.fn(), turn.signal);
+      const result = client.send(session.id, azusa.id, "Hi", vi.fn(), turn.signal);
       await Promise.resolve();
       (source === "turn" ? turn : connectionController).abort();
       await expect(result).rejects.toMatchObject({ name: "AbortError" });
@@ -131,13 +131,13 @@ describe("SSE", () => {
     const controller = new AbortController();
     const remove = vi.spyOn(controller.signal, "removeEventListener");
     const client = daemonClient(connection, controller.signal, async () =>
-      Response.json({ bots: [research] })
+      Response.json({ bots: [azusa] })
     );
     const combine = vi.spyOn(AbortSignal, "any").mockImplementation(() => {
       throw new Error("Unsupported");
     });
     try {
-      expect(await client.bots()).toEqual([research]);
+      expect(await client.bots()).toEqual([azusa]);
       expect(remove).toHaveBeenCalledOnce();
     } finally {
       combine.mockRestore();
@@ -178,8 +178,8 @@ describe("SSE", () => {
         (item) => new Response("data: " + JSON.stringify(item) + "\n\n", { headers: streamHeaders })
       )
     );
-    await expect(client.send(session.id, research.id, "Hi", vi.fn())).rejects.toThrow(/interrupted/);
-    await expect(client.send("different", research.id, "Hi", vi.fn())).rejects.toThrow(/Unexpected/);
+    await expect(client.send(session.id, azusa.id, "Hi", vi.fn())).rejects.toThrow(/interrupted/);
+    await expect(client.send("different", azusa.id, "Hi", vi.fn())).rejects.toThrow(/Unexpected/);
   });
   it("rejects mixed turn streams and unrelated approvals", async () => {
     const approval = sampleConversation().approval;
@@ -196,7 +196,7 @@ describe("SSE", () => {
       )
     );
     for (let index = 0; index < cases.length; index++)
-      await expect(client.send(session.id, research.id, "Hi", vi.fn())).rejects.toThrow(/Unexpected/);
+      await expect(client.send(session.id, azusa.id, "Hi", vi.fn())).rejects.toThrow(/Unexpected/);
   });
   it("posts a message and streams each validated event", async () => {
     const events = [started, event, completed];
@@ -206,13 +206,13 @@ describe("SSE", () => {
       })
     );
     const output: ChatStreamEvent[] = [];
-    await client.send(session.id, research.id, "Hello", (item) => output.push(item));
+    await client.send(session.id, azusa.id, "Hello", (item) => output.push(item));
     expect(output).toEqual(events);
     expect(transport).toHaveBeenCalledWith(
       "https://bots.example.ts.net/api/sessions/" + session.id + "/messages",
       expect.objectContaining({
         method: "POST",
-        body: JSON.stringify({ content: "Hello", botId: research.id, acceptToolEvents: true })
+        body: JSON.stringify({ content: "Hello", botId: azusa.id, acceptToolEvents: true })
       })
     );
   });
@@ -329,7 +329,7 @@ describe("daemon HTTP contract", () => {
   it("validates response records and encodes path parameters", async () => {
     const { client, transport } = mock(
       Response.json({ bots: [{ id: "malformed" }] }),
-      Response.json(research)
+      Response.json(azusa)
     );
     await expect(client.bots()).rejects.toThrow();
     await client.patchBot("a/b?", { provider: "claude", modelHint: null });
@@ -345,7 +345,7 @@ describe("daemon HTTP contract", () => {
       Response.json({ session: compacted, compacted: true }),
       Response.json({ session })
     );
-    expect(await client.createSession([research.id])).toEqual(session);
+    expect(await client.createSession([azusa.id])).toEqual(session);
     expect(await client.compact(session.id)).toEqual({ session: compacted, compacted: true });
     expect(await client.reset(session.id)).toEqual(session);
     expect(transport.mock.calls.map(([url]) => String(url).split("/").at(-1))).toEqual([
@@ -435,7 +435,7 @@ describe("group turn streams", () => {
       headers: streamHeaders
     });
   }
-  const members = ["copy", "design", "code", "research", "ops"];
+  const members = ["mihari", "mio", "custom-one", "azusa", "custom-two"];
   const events = members.flatMap((id, i) => {
     const turnId = "turn-" + i;
     const prev = members[i - 1];
@@ -470,8 +470,8 @@ describe("group turn streams", () => {
     const speakers: string[] = [];
     await client.send(
       session.id,
-      "research",
-      "@Copy Bot",
+      "azusa",
+      "@Mihari",
       (e) => {
         thread = applyEvent(thread, e);
         if (e.type === "bot_handoff") expect(thread.messages.at(-1)?.handoff).toEqual(e);
@@ -487,7 +487,7 @@ describe("group turn streams", () => {
     ]);
     expect(thread.messages.filter((m) => m.role === "assistant").map((m) => m.authorBotId)).toEqual(members);
     expect(thread.delta).toBe("");
-    expect(thread.speaker).toBe("ops");
+    expect(thread.speaker).toBe("custom-two");
   });
   it("rejects orphaned, incomplete, misdirected and foreign handoffs", async () => {
     const first = events.slice(0, 3);
@@ -499,11 +499,11 @@ describe("group turn streams", () => {
       [...first, { ...handoff, depth: 2 }],
       [...first, { ...handoff, sessionId: "foreign" }],
       [...first, { ...handoff, toBotId: "stranger" }],
-      [...first, handoff, { ...events[4], botId: "ops" }]
+      [...first, handoff, { ...events[4], botId: "custom-two" }]
     ];
     for (const input of cases) {
       const { client } = mock(frames(input));
-      await expect(client.send(session.id, "copy", "Go", vi.fn(), undefined, members)).rejects.toThrow(
+      await expect(client.send(session.id, "mihari", "Go", vi.fn(), undefined, members)).rejects.toThrow(
         /Unexpected|interrupted/
       );
     }
@@ -514,7 +514,7 @@ describe("group turn streams", () => {
       const message = "This action was stopped.";
       const { client } = mock(frames([started, { type: "error", code, message, turnId: started.turnId }]));
       let thread = conversation(session);
-      await client.send(session.id, "research", "Hello", (e) => {
+      await client.send(session.id, "azusa", "Hello", (e) => {
         thread = applyEvent(thread, e);
       });
       expect(thread.error).toBe(message);
@@ -525,7 +525,7 @@ describe("group turn streams", () => {
     const { client, transport } = mock(
       Response.json({ ...session, isGroupChat: true, botIds: members, title: "Launch" })
     );
-    await expect(client.createSession(["copy", "copy"])).rejects.toThrow();
+    await expect(client.createSession(["mihari", "mihari"])).rejects.toThrow();
     await expect(client.createSession([...members, "extra", "seventh"])).rejects.toThrow();
     expect((await client.createSession(members, undefined, " Launch ")).title).toBe("Launch");
     expect(transport).toHaveBeenCalledOnce();
@@ -576,14 +576,14 @@ describe("governed APIs", () => {
       })
     ).rejects.toThrow();
     await expect(client.updatePolicy("z", { idleHibernateSeconds: 59 })).rejects.toThrow();
-    await expect(client.createPage({ botId: "research", title: "<script>" })).rejects.toThrow();
+    await expect(client.createPage({ botId: "azusa", title: "<script>" })).rejects.toThrow();
     expect(transport).toHaveBeenCalledOnce();
   });
   it("posts a surgical update and resumes just the authorized MCP action", async () => {
     const page = {
       id: "p/1",
       title: "Dashboard",
-      botId: "research",
+      botId: "azusa",
       summary: "",
       version: 2,
       createdAtIso: session.createdAtIso,
@@ -677,7 +677,7 @@ describe("v1.0 desktop and automation", () => {
     }));
     const { client } = mock(
       Response.json(health),
-      Response.json({ bots: [{ ...research, proactivity: { ...research.proactivity, rejectedAtIso } }] }),
+      Response.json({ bots: [{ ...azusa, proactivity: { ...azusa.proactivity, rejectedAtIso } }] }),
       Response.json({ sessions: [...sessions, session] }),
       Response.json({ ...health, scheduler: { ...scheduler, totalTicks: -1 } })
     );
@@ -727,7 +727,7 @@ describe("v1.0 desktop and automation", () => {
     );
     let thread = conversation(session);
     const send = () =>
-      client.send(session.id, research.id, "Hello", (item) => {
+      client.send(session.id, azusa.id, "Hello", (item) => {
         thread = applyEvent(thread, item);
       });
     await send();

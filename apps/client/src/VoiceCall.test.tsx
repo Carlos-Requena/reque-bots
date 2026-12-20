@@ -64,7 +64,7 @@ afterEach(() => {
 describe("voice call UI", () => {
   it("uses the saved character, announces only the current subtitles and prioritizes approval requests", () => {
     const html = render();
-    expect(html).toContain('aria-label="Call with Research Bot"');
+    expect(html).toContain('aria-label="Call with Azusa"');
     expect(html).toContain('aria-label="Mihari"');
     expect(html).toContain('data-variant="call"');
     expect(html).toContain('data-mode="talking"');
@@ -107,7 +107,7 @@ describe("voice call UI", () => {
     const html = render(state, true);
     expect(html).toContain("Listening");
     expect(html).toContain("voice-meter");
-    expect(html).toContain("handed this conversation to you");
+    expect(html).toContain("ui.choice");
     expect(html).not.toContain("files.write");
     expect(html).toMatch(/disabled="" aria-label="Interrupt"/);
     const muted = render({ ...state, muted: true });

@@ -57,7 +57,7 @@ describe("governed controls", () => {
     const api = previewControls();
     const { signingSecret } = InferenceHookWithSecretSchema.parse(await api.rotateHook("review"));
     const { webhookSecret } = RoutineTriggerWithSecretSchema.parse(
-      await api.addTrigger("research", { kind: "webhook" })
+      await api.addTrigger("azusa", { kind: "webhook" })
     );
     if (!webhookSecret) throw new Error("Missing test webhook secret");
     const records = JSON.stringify([await api.hooks(), await api.routines()]);
@@ -92,7 +92,7 @@ describe("native dashboard", () => {
         kind: "action_button",
         id: "d",
         label: payload,
-        action: { kind: "run_routine", routineId: "research" }
+        action: { kind: "run_routine", routineId: "azusa" }
       }
     ];
     const html = renderToStaticMarkup(
@@ -109,7 +109,7 @@ describe("native dashboard", () => {
   });
   it("surgically replaces the commented metric and leaves all other blocks intact", async () => {
     const api = previewControls();
-    const page = await api.page("research");
+    const page = await api.page("azusa");
     const form = new FormData();
     for (const [key, val] of Object.entries({
       comment: "Correct count",
@@ -144,7 +144,7 @@ describe("native dashboard", () => {
   });
   it("dispatches a native action only on click and preserves MCP correlation IDs", async () => {
     const api = previewControls();
-    const page = await api.page("research");
+    const page = await api.page("azusa");
     const block = page.blocks.find((b) => b.kind === "action_button");
     if (!block) throw new Error("Missing button");
     const trigger = vi.fn(() => api.triggerBlock(page.id, block.id));
@@ -166,16 +166,16 @@ describe("native dashboard", () => {
   });
 });
 
-it("keeps Code Bot drafts separate from saved preview routines and hashes edited source", async () => {
+it("keeps Mihari drafts separate from saved preview routines and hashes edited source", async () => {
   const api = previewControls();
-  const draft = await api.compileRoutineCode("research", { language: "python" });
-  expect((await api.routines("research"))[0]?.codeScript).toBeUndefined();
-  const saved = await api.patchRoutine("research", {
+  const draft = await api.compileRoutineCode("azusa", { language: "python" });
+  expect((await api.routines("azusa"))[0]?.codeScript).toBeUndefined();
+  const saved = await api.patchRoutine("azusa", {
     executionMode: "code",
     codeScript: { language: draft.language, source: draft.source, synthesizeOutput: true }
   });
   expect(saved.codeScript).toMatchObject({ scriptHash: draft.scriptHash, synthesizeOutput: true });
-  const edited = await api.patchRoutine("research", {
+  const edited = await api.patchRoutine("azusa", {
     codeScript: { language: "python", source: "print(42)" }
   });
   expect(edited.codeScript?.scriptHash).not.toBe(draft.scriptHash);

@@ -1,3 +1,4 @@
+import { defaultCharacterSelection, resolveVideoCharacter, type CharacterSelection } from "./avatar/characterSchedule.js";
 import { isVideoCharacterId, type VideoCharacterId } from "./avatar/manifest.js";
 import { colors } from "./preview.js";
 import {
@@ -67,24 +68,24 @@ export const avatarStyles = [
 export type AvatarStyle = (typeof avatarStyles)[number];
 
 const specialistStyles = new Map<string, AvatarStyle>([
-  ["code", "bean-grin"],
-  ["design", "clover-spin"],
-  ["ops", "squircle-hop"]
+  ["azusa", "azusa"], ["mihari", "mihari"], ["mio", "mio"]
 ]);
 
 interface AvatarPreference {
+  portrait?: boolean;
   variant: AvatarStyle;
   appearance: RalseiAppearanceConfig;
 }
 
 export function readAvatar(storage: Pick<Storage, "getItem">, id: string) {
-  const fallback = { variant: specialistStyles.get(id) ?? "ralsei", appearance: undefined };
+  const fallback = { variant: specialistStyles.get(id) ?? "ralsei", appearance: undefined, portrait: specialistStyles.has(id) };
   try {
     const value: unknown = JSON.parse(storage.getItem("requena.avatar." + id) ?? "null");
     if (!value || typeof value !== "object" || !("variant" in value)) return fallback;
     const variant = avatarStyles.find((style) => style === value.variant);
     const appearance = RalseiAppearanceSchema.safeParse("appearance" in value ? value.appearance : null);
-    return { variant: variant ?? fallback.variant, appearance: appearance.data };
+    if (!variant) return fallback;
+    return { variant, appearance: appearance.data, portrait: "portrait" in value && value.portrait === true };
   } catch {
     return fallback;
   }
@@ -94,26 +95,31 @@ export function saveAvatar(storage: Pick<Storage, "setItem">, id: string, value:
   storage.setItem("requena.avatar." + id, JSON.stringify(value));
 }
 
-export function readVideoCharacter(
-  storage: Pick<Storage, "getItem"> & Partial<Pick<Storage, "setItem">>, id: string
-): VideoCharacterId {
-  let character: VideoCharacterId = "azusa";
+type CharacterStorage = Pick<Storage, "getItem"> & Partial<Pick<Storage, "setItem">>;
+
+export function readVideoCharacterSelection(storage: CharacterStorage, id: string): CharacterSelection {
+  let selection = defaultCharacterSelection(id);
   try {
-    const saved = storage.getItem("requena.videoCharacter." + id);
-    if (isVideoCharacterId(saved)) return saved;
+    const key = "requena.videoCharacter." + id;
+    const saved = storage.getItem(key);
+    if (saved === "azusa-auto" || isVideoCharacterId(saved)) return saved;
     const legacy = storage.getItem("requena.model." + id);
-    if (legacy === "mihari" || legacy === "mio") {
-      character = legacy;
-      storage.setItem?.("requena.videoCharacter." + id, character);
+    if (isVideoCharacterId(legacy)) {
+      selection = legacy === "azusa" ? "azusa-auto" : legacy;
+      storage.setItem?.(key, selection);
     }
   } catch {
-    return character;
+    return selection;
   }
-  return character;
+  return selection;
 }
 
-export function saveVideoCharacter(storage: Pick<Storage, "setItem">, id: string, character: VideoCharacterId) {
-  storage.setItem("requena.videoCharacter." + id, character);
+export function readVideoCharacter(storage: CharacterStorage, id: string, now?: Date): VideoCharacterId {
+  return resolveVideoCharacter(readVideoCharacterSelection(storage, id), now);
+}
+
+export function saveVideoCharacterSelection(storage: Pick<Storage, "setItem">, id: string, selection: CharacterSelection) {
+  storage.setItem("requena.videoCharacter." + id, selection);
 }
 
 export const models = {

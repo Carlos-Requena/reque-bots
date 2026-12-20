@@ -1,3 +1,4 @@
+import { defaultCharacterSelection, useResolvedCharacter, type CharacterSelection } from "./avatar/characterSchedule.js";
 import { useEffect, useRef, useState } from "react";
 import {
   type ApprovalUserAction,
@@ -37,6 +38,8 @@ import {
   isCharacter,
   presets,
   readAvatar,
+  readVideoCharacterSelection,
+  saveVideoCharacterSelection,
   readPalette,
   saveAvatar,
   savePalette,
@@ -44,7 +47,7 @@ import {
   type Character
 } from "./preferences.js";
 import { previewControls } from "./previewControls.js";
-import { fleet, research, updateTokens } from "./preview.js";
+import { fleet, primary, updateTokens } from "./preview.js";
 
 export const providers = { codex: "Codex", claude: "Claude", antigravity: "Antigravity" };
 
@@ -73,6 +76,8 @@ interface WorkspaceData {
   scheduler: Scheduler;
   connected?: Connection;
   bots: BotProfile[];
+  selections: Map<string, CharacterSelection>;
+  portraits: Set<string>;
   variants: Map<string, AvatarStyle>;
   palettes: Map<string, Partial<Record<Character, RalseiAppearanceConfig>>>;
   sessions: SessionRecord[];
@@ -85,17 +90,21 @@ interface WorkspaceData {
 }
 
 function avatarPreferences(profiles: BotProfile[], local: boolean) {
+  const selections = new Map<string, CharacterSelection>();
+  const portraits = new Set<string>();
   const variants = new Map<string, AvatarStyle>();
   const palettes = new Map<string, Partial<Record<Character, RalseiAppearanceConfig>>>();
   const bots = profiles.map((bot) => {
-    const { variant, appearance } = readAvatar(localStorage, bot.id);
+    const { variant, appearance, portrait } = readAvatar(localStorage, bot.id);
+    selections.set(bot.id, readVideoCharacterSelection(localStorage, bot.id));
+    if (portrait) portraits.add(bot.id);
     variants.set(bot.id, variant);
     const saved: Partial<Record<Character, RalseiAppearanceConfig>> = {};
     for (const character of characters) saved[character] = readPalette(localStorage, bot.id, character);
     palettes.set(bot.id, saved);
     return local && appearance ? { ...bot, appearance } : bot;
   });
-  return { variants, palettes, bots };
+  return { variants, palettes, bots, selections, portraits };
 }
 
 function preview(): WorkspaceData {
@@ -110,7 +119,7 @@ function preview(): WorkspaceData {
     activity: new Map(),
     providers: [],
     approvals: [approval],
-    selected: research.id,
+    selected: primary.id,
     current: thread
   };
 }
@@ -158,7 +167,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   const cache = useRef(new Map<string, Conversation>());
   const revision = useRef(0);
   const { api, current, sessions, bots, selected, approvals } = data;
-  const bot = bots.find((b) => b.id === selected) ?? research;
+  const bot = bots.find((b) => b.id === selected) ?? primary;
   const session = current?.session;
   const [efforts, setEfforts] = useState(new Map<string, Effort>());
   const modelKey = effortKey(connection.url, bot);
@@ -530,10 +539,31 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       setDeciding(null);
     }
   }
-  function chooseAvatar(profile: BotProfile, variant: AvatarStyle) {
-    setData((d) => ({ ...d, variants: new Map(d.variants).set(profile.id, variant) }));
+  const autoCharacter = useResolvedCharacter("azusa-auto");
+  function videoCharacter(id: string) {
+    const selection = data.selections.get(id) ?? defaultCharacterSelection(id);
+    return selection === "azusa-auto" ? autoCharacter : selection;
+  }
+  function portraitFor(id: string) {
+    return data.portraits.has(id) ? videoCharacter(id) : undefined;
+  }
+  function chooseCharacter(id: string, selection: CharacterSelection) {
+    setData((d) => ({ ...d, selections: new Map(d.selections).set(id, selection) }));
     try {
-      saveAvatar(localStorage, profile.id, { variant, appearance: profile.appearance });
+      saveVideoCharacterSelection(localStorage, id, selection);
+    } catch {
+      setError("Character changed for this session. Device storage is unavailable.");
+    }
+  }
+  function chooseAvatar(profile: BotProfile, variant: AvatarStyle, portrait: boolean) {
+    setData((d) => {
+      const portraits = new Set(d.portraits);
+      if (portrait) portraits.add(profile.id);
+      else portraits.delete(profile.id);
+      return { ...d, portraits, variants: new Map(d.variants).set(profile.id, variant) };
+    });
+    try {
+      saveAvatar(localStorage, profile.id, { variant, portrait, appearance: profile.appearance });
     } catch {
       setError("Avatar changed for this session. Device storage is unavailable.");
     }
@@ -555,7 +585,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     if (isCharacter(style)) return data.palettes.get(profile.id)?.[style] ?? presets[style];
     return profile.appearance;
   }
-  function saveBot(next: BotProfile, creating: boolean, variant: AvatarStyle) {
+  function saveBot(next: BotProfile, creating: boolean, variant: AvatarStyle, portrait: boolean) {
     return run(async () => {
       const saved = !api
         ? creating
@@ -574,7 +604,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
         ...d,
         bots: creating ? [...d.bots, saved] : d.bots.map((b) => (b.id === saved.id ? saved : b))
       }));
-      chooseAvatar(saved, variant);
+      chooseAvatar(saved, variant, portrait);
       if (creating) show(null, saved.id);
     });
   }
@@ -638,6 +668,9 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     decide,
     saveBot,
     chooseAvatar,
+    videoCharacter,
+    portraitFor,
+    chooseCharacter,
     setPalette,
     markAppearance,
     saveRoute,

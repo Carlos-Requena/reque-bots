@@ -1,5 +1,6 @@
+import type { CharacterSelection } from "./characterSchedule.js";
 import {
-  AVATAR_EMOTIONS, VIDEO_CHARACTER_IDS, VIDEO_CHARACTERS, isVideoCharacterId, type VideoCharacterId
+  AVATAR_EMOTIONS, VIDEO_CHARACTER_IDS, VIDEO_CHARACTERS, isVideoCharacterId
 } from "./manifest.js";
 import type { AvatarSignal } from "./stateMachine.js";
 import type { AvatarPlaybackInfo, VideoAvatarProps } from "./VideoAvatar.js";
@@ -15,8 +16,8 @@ const switches = [
 ] as const;
 
 interface CharacterChoice {
-  character: VideoCharacterId;
-  onCharacterChange: (id: VideoCharacterId) => void;
+  character: CharacterSelection;
+  onCharacterChange: (id: CharacterSelection) => void;
 }
 
 export function CharacterPicker({ character, onCharacterChange }: CharacterChoice) {
@@ -24,8 +25,9 @@ export function CharacterPicker({ character, onCharacterChange }: CharacterChoic
     <label>
       Character
       <select value={character} onChange={({ target }) => {
-        if (isVideoCharacterId(target.value)) onCharacterChange(target.value);
+        if (target.value === "azusa-auto" || isVideoCharacterId(target.value)) onCharacterChange(target.value);
       }}>
+        <option value="azusa-auto">Azusa (Day / Night)</option>
         {VIDEO_CHARACTER_IDS.map((id) => <option key={id} value={id}>{VIDEO_CHARACTERS[id].name}</option>)}
       </select>
     </label>

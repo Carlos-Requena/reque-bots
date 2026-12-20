@@ -367,3 +367,25 @@
   72%, 84% { transform: translateY(-3px) rotate(-6deg); }
   78% { transform: scale(1.04,.94); }
 }
+
+.mark.character-portrait {
+  display: inline-block;
+  flex: none;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--side);
+  box-shadow: 0 0 0 1px var(--canvas), 0 0 0 2px var(--ring, var(--line));
+  transition: box-shadow 180ms ease;
+}
+.character-portrait img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.character-portrait[data-mood="thinking"] { --ring: #9980ed; }
+.character-portrait[data-mood="working"] { --ring: var(--blue); }
+.character-portrait[data-mood="waiting_approval"] { --ring: var(--amber); }
+.character-portrait[data-mood="happy"] { --ring: #52b770; }
+.character-portrait[data-mood="error"] { --ring: var(--alert); }

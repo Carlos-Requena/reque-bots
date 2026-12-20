@@ -12,7 +12,7 @@ import {
 } from "./ChatControls.js";
 import { applyEvent, conversation, localMessage, localSession } from "./conversation.js";
 import { daemonClient, localDaemon } from "./daemonClient.js";
-import { research } from "./preview.js";
+import { primary as azusa } from "./preview.js";
 import { effortKey, useWorkspace } from "./useWorkspace.js";
 
 const snapshot: SubscriptionSnapshot = {
@@ -76,7 +76,7 @@ describe("Chat usage", () => {
     expect(parts.reduce((sum, [, count]) => sum + count, 0)).toBe(session.activeTokens);
   });
   it("keeps last-reply usage separate from context and sends effort alongside voice", async () => {
-    const session = localSession(research.id, "thread");
+    const session = localSession(azusa.id, "thread");
     const event = {
       type: "turn_completed",
       sessionId: session.id,
@@ -84,7 +84,7 @@ describe("Chat usage", () => {
       activeTokens: 234,
       providerInputTokens: 1240,
       providerOutputTokens: 84,
-      message: localMessage(session.id, "response", research.id)
+      message: localMessage(session.id, "response", azusa.id)
     } as const;
     const events = [
       {
@@ -93,7 +93,7 @@ describe("Chat usage", () => {
         turnId: "turn",
         activeTokens: 220,
         userMessage: localMessage(session.id, "question"),
-        botId: research.id
+        botId: azusa.id
       },
       event
     ];
@@ -107,13 +107,13 @@ describe("Chat usage", () => {
     let thread = conversation(session);
     await api.send(
       session.id,
-      research.id,
+      azusa.id,
       "question",
       (e) => {
         thread = applyEvent(thread, e);
       },
       undefined,
-      [research.id],
+      [azusa.id],
       "high",
       { character: "azusa" }
     );
@@ -140,7 +140,7 @@ describe("Model selection", () => {
     const primary = { provider: "claude", modelHint: "sonnet" } as const;
     const endpoint = { endpointId: "test" };
     const alternate = { ...primary, modelHint: "opus" };
-    const bot = { ...research, providerEndpointId: "old", fallbackChain: [endpoint, primary, alternate] };
+    const bot = { ...azusa, providerEndpointId: "old", fallbackChain: [endpoint, primary, alternate] };
     expect(quickRoute({ bot }, primary)).toEqual({
       ...primary,
       providerEndpointId: null,
@@ -154,7 +154,7 @@ describe("Model selection", () => {
     expect(quickRoute({ bot }, { provider: "codex" }).modelHint).toBeNull();
   });
   it("isolates effort by daemon, bot, provider and model", () => {
-    const bot = { ...research, provider: "codex" as const, modelHint: "a" };
+    const bot = { ...azusa, provider: "codex" as const, modelHint: "a" };
     const key = effortKey("local", bot);
     expect(key).not.toBe(effortKey("remote", bot));
     for (const change of [

@@ -5,18 +5,17 @@ import {
   BotProfileSchema,
   CONTEXT_COMPACTION_DEFAULT_TOKENS as contextLimit,
   BotVisualMoodSchema,
-  RalseiAppearanceSchema,
-  SubscriptionProviderSchema
+  RalseiAppearanceSchema
 } from "@requena-bots/shared";
 import { colors, fleet, initialTokens, moods, tokenLabel, updateTokens } from "./preview.js";
 import { createBot } from "./scene/model.js";
 import { motion } from "./scene/motion.js";
 
 describe("client preview", () => {
-  it("has five distinct and valid specialist presets spanning all providers", () => {
-    expect(new Set(fleet.map((bot) => bot.id)).size).toBe(5);
-    expect(new Set(fleet.map((bot) => JSON.stringify(bot.appearance))).size).toBe(5);
-    expect(new Set(fleet.map((bot) => bot.provider))).toEqual(new Set(SubscriptionProviderSchema.options));
+  it("has three distinct character profiles", () => {
+    expect(fleet.map((bot) => bot.id)).toEqual(["azusa", "mihari", "mio"]);
+    expect(new Set(fleet.map((bot) => JSON.stringify(bot.appearance))).size).toBe(3);
+    expect(new Set(fleet.map((bot) => bot.provider))).toEqual(new Set(["codex", "claude"]));
     for (const bot of fleet) {
       expect(BotProfileSchema.parse(bot)).toEqual(bot);
       expect(RalseiAppearanceSchema.parse(bot.appearance)).toEqual(bot.appearance);

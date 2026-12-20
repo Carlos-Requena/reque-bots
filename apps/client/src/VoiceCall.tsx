@@ -7,7 +7,6 @@ import { MAX_MESSAGE_CHARS } from "@requena-bots/shared";
 import { Approval, toolInfo, ToolResult } from "./Chat.js";
 import { VideoAvatar } from "./avatar/VideoAvatar.js";
 import { VoiceMeter, voiceHint } from "./VoiceControls.js";
-import { readVideoCharacter } from "./preferences.js";
 import type { Workspace } from "./useWorkspace.js";
 import type { CallPhase, CallState } from "./voice/call.js";
 import { useVoiceCall, voiceForVideoCharacter } from "./voice/useVoice.js";
@@ -104,7 +103,7 @@ export function VoiceCall({ workspace: w, close, paused }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const [character] = useState(() => readVideoCharacter(localStorage, w.bot.id));
+  const character = w.videoCharacter(w.bot.id);
   const call = useVoiceCall(w, voiceForVideoCharacter(character));
   const { state, active } = call;
   const [problem, setProblem] = useState("");

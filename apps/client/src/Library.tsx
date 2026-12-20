@@ -231,12 +231,12 @@ function ExecutionFields({ routine, run }: { routine: RoutineRecord | undefined;
               }, false)
             }
           >
-            Draft script with Code Bot
+            Draft script with Mihari
           </button>
           <small>
             {routine
               ? "Drafting uses saved instructions and replaces the editor text. Review before saving."
-              : "To use Code Bot, first save as a disabled LLM routine, then edit it in Code Mode."}
+              : "To use Mihari, first save as a disabled LLM routine, then edit it in Code Mode."}
           </small>
           {notes && (
             <p className="item" role="status">

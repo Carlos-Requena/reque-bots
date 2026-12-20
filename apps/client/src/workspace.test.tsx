@@ -1,3 +1,4 @@
+import { resolveVideoCharacter } from "./avatar/characterSchedule.js";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { Approval, Chat } from "./Chat.js";
@@ -67,48 +68,48 @@ describe("workspace controls", () => {
   it.each(["proactivity", "routine", "page"] as const)(
     "skips newer %s sessions in direct chat",
     (sessionKind) => {
-      const chat = localSession("research", "Routine: Planning");
-      const automation = { ...localSession("research", "Planning"), sessionKind };
-      const sessions = [automation, previewGroup().session, localSession("copy", "Notes")];
-      expect(latest(sessions, "research")).toBeUndefined();
-      expect(latest([...sessions, chat], "research")).toBe(chat);
+      const chat = localSession("azusa", "Routine: Planning");
+      const automation = { ...localSession("azusa", "Planning"), sessionKind };
+      const sessions = [automation, previewGroup().session, localSession("mihari", "Notes")];
+      expect(latest(sessions, "azusa")).toBeUndefined();
+      expect(latest([...sessions, chat], "azusa")).toBe(chat);
     }
   );
   it("limits group creation to two through six unique participants", () => {
-    const ids = ["research", "copy", "code", "design", "ops", "extra", "seventh"];
+    const ids = ["azusa", "mihari", "custom-one", "mio", "custom-two", "extra", "seventh"];
     for (let n = 2; n <= 6; n++)
       expect(groupRequest(ids.slice(0, n), " Team ")).toMatchObject({ title: "Team", isGroupChat: true });
     for (const invalid of [[], ["a"], ["a", "a"], ids]) expect(() => groupRequest(invalid, "")).toThrow();
     expect(groupRequest(ids.slice(0, 2), "  ").title).toBeUndefined();
     const form = render("newGroup");
-    expect(form.match(/type="checkbox"/g)).toHaveLength(5);
+    expect(form.match(/type="checkbox"/g)).toHaveLength(3);
     expect(form).toMatch(/disabled=""[^>]*>Create group/);
   });
-  it("renders group mentions, both speaking avatars and one persisted handoff", () => {
+  it("renders group mentions, three speaking avatars and persisted handoffs", () => {
     const markup = render("group");
     expect(markup).toContain("Launch room");
-    expect(markup.match(/class="speaker"/g)).toHaveLength(2);
-    expect(markup).toContain("Research Bot → Copy Bot · Handoff 1");
-    expect(markup).toContain("@Design Bot");
+    expect(markup.match(/class="speaker"/g)).toHaveLength(3);
+    expect(markup).toContain("Azusa → Mihari · Handoff 1");
+    expect(markup).toContain("@Mio");
     expect(render("approval")).not.toContain(">Always allow</button>");
   });
   it.each(["create", "customize"] as const)("offers all fifteen SVG avatars in %s", (panel) => {
     const markup = render(panel);
     for (const style of avatarStyles) expect(markup).toContain(`class="mark ${style}"`);
     expect(markup).toContain('aria-label="2D avatar"');
-    expect(markup).toContain('data-character="azusa"');
+    expect(markup).toMatch(/data-character="azusa(-sleepy)?"/);
     expect(markup).toContain("Avatar Debug");
     expect(markup).toContain('data-variant="dock"');
     expect(markup).not.toMatch(/3D model|Load local|Preview lip sync/);
     const picker = markup.match(/Character<select.*?<\/select>/)?.[0] ?? "";
-    expect(picker.match(/<option /g)).toHaveLength(4);
-    for (const name of ["Azusa", "Azusa Sleepy", "Mihari", "Mio"]) expect(picker).toContain(">" + name + "<");
+    expect(picker.match(/<option /g)).toHaveLength(5);
+    for (const name of ["Azusa (Day / Night)", "Azusa", "Azusa Sleepy", "Mihari", "Mio"]) expect(picker).toContain(">" + name + "<");
   });
   it.each(["mihari", "mio", "mahiro"] as const)("migrates %s independently of SVG colors", (model) => {
     const html = render("customize", model);
-    expect(html).toContain(`data-character="${model === "mahiro" ? "azusa" : model}"`);
-    expect(html).toContain(controls["ralsei-classic"].accessory);
-    expect(html).toContain(controls["ralsei-classic"].shadow);
+    expect(html).toContain(`data-character="${model === "mahiro" ? resolveVideoCharacter("azusa-auto") : model}"`);
+    expect(html).toContain(controls.azusa.accessory);
+    expect(html).toContain(controls.azusa.shadow);
     expect(html).toContain("Restore preset");
     expect(html.match(/type="color"/g)).toHaveLength(6);
     expect(html).not.toContain("/models/");
@@ -121,7 +122,7 @@ describe("workspace controls", () => {
     expect(markup).not.toContain('title="Send message"');
     expect(markup).toContain("18.4K");
     expect(markup).toContain('title="Studio"');
-    expect(markup.match(/class="mark ralsei" data-mood="thinking"/g)).toHaveLength(2);
+    expect(markup.match(/class="mark character-portrait" data-character="azusa(-sleepy)?" data-mood="thinking"/g)).toHaveLength(2);
   });
   it("leaves retry available during an active turn", () => {
     const markup = render("settings");

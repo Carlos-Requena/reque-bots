@@ -12,12 +12,12 @@ import {
 } from "@requena-bots/shared";
 import { BotMark } from "./Avatar.js";
 import {
-  avatarStyles, controls, isCharacter, modelForStyle, presets, readVideoCharacter, saveVideoCharacter,
+  avatarStyles, controls, isCharacter, modelForStyle, presets,
   type AvatarStyle, type Model
 } from "./preferences.js";
 import { AvatarDebugPanel, CharacterPicker, DEFAULT_DEBUG } from "./avatar/AvatarDebugPanel.js";
 import { VideoAvatar, type AvatarPlaybackInfo } from "./avatar/VideoAvatar.js";
-import type { VideoCharacterId } from "./avatar/manifest.js";
+import { defaultCharacterSelection, useResolvedCharacter, type CharacterSelection } from "./avatar/characterSchedule.js";
 import { colors, moods } from "./preview.js";
 import { providers, type Workspace } from "./useWorkspace.js";
 
@@ -62,10 +62,12 @@ export function Studio({
     () => w.variants.get(original.id) ?? "ralsei"
   );
   const [variant, setVariant] = useState(initialStyle);
+  const [initialPortrait, setInitialPortrait] = useState(creating || w.portraits.has(original.id));
+  const [portrait, setPortrait] = useState(initialPortrait);
   const [saved, setSaved] = useState(false);
-  const [initialCharacter, setInitialCharacter] = useState(() => readVideoCharacter(localStorage, original.id));
+  const [initialCharacter, setInitialCharacter] = useState(() => w.selections.get(original.id) ?? defaultCharacterSelection(original.id));
   const [character, setCharacter] = useState(initialCharacter);
-  const [storageError, setStorageError] = useState("");
+  const resolved = useResolvedCharacter(character);
   const [debug, setDebug] = useState<typeof DEFAULT_DEBUG | null>(null);
   const [telemetry, setTelemetry] = useState<AvatarPlaybackInfo>();
   const canDebug = (import.meta as ImportMeta & { env: { DEV: boolean } }).env.DEV ||
@@ -79,22 +81,15 @@ export function Studio({
     ? (DEFAULT_SPECIALIST_FLEET.find((item) => item.id === original.id)?.appearance ?? presets[model])
     : presets[model];
 
-  function persistCharacter(value: VideoCharacterId) {
-    try {
-      saveVideoCharacter(localStorage, original.id, value);
-      setStorageError("");
-    } catch {
-      setStorageError("Character changed for this session. Device storage is unavailable.");
-    }
-  }
-  function selectCharacter(value: VideoCharacterId) {
+  function selectCharacter(value: CharacterSelection) {
     setCharacter(value);
-    if (!creating) persistCharacter(value);
+    if (!creating) w.chooseCharacter(original.id, value);
   }
-  function choose(style: AvatarStyle) {
+  function choose(style: AvatarStyle, usePortrait = false) {
     setVariant(style);
+    setPortrait(usePortrait);
     setSaved(false);
-    if (!creating) w.chooseAvatar(original, style);
+    if (!creating) w.chooseAvatar(original, style, usePortrait);
   }
   const [name, rename] = useState(creating ? "" : original.name);
   const [threshold, setThreshold] = useState(String(original.compaction.autoCompactAtTokens));
@@ -118,13 +113,14 @@ export function Studio({
           roleTitle: bot.roleTitle.trim(),
           compaction: { ...bot.compaction, autoCompactAtTokens: Number(threshold) }
         };
-        if (await w.saveBot(next, creating, variant)) {
+        if (await w.saveBot(next, creating, variant, portrait)) {
           setOriginal(next);
           setInitialStyle(variant);
           for (const [key, value] of Object.entries(drafts)) {
             if (isCharacter(key) && value) w.setPalette(next.id, key, value);
           }
-          persistCharacter(character);
+          setInitialPortrait(portrait);
+          w.chooseCharacter(next.id, character);
           setInitialCharacter(character);
           setSaved(true);
           done?.();
@@ -132,7 +128,7 @@ export function Studio({
       }}
     >
       <VideoAvatar
-        character={character}
+        character={resolved}
         paused={paused}
         {...(debug ?? {
           variant: "dock",
@@ -165,19 +161,22 @@ export function Studio({
         <AvatarDebugPanel character={character} onCharacterChange={selectCharacter}
           value={debug} onChange={setDebug} info={telemetry} />
       ) : <CharacterPicker character={character} onCharacterChange={selectCharacter} />}
-      {storageError && <small role="alert">{storageError}</small>}
       <div className="avatar-picker">
         <div className="row">
           <h3>2D avatar</h3>
-          <small>{variant === "ralsei" ? "Ralsei-Bot" : variant.replace("-", " ")}</small>
+          <small>{portrait ? "Character portrait" : variant === "ralsei" ? "Ralsei-Bot" : variant.replace("-", " ")}</small>
         </div>
         <div className="avatar-grid" role="group" aria-label="2D avatar">
+          <button type="button" title="Character portrait" aria-pressed={portrait}
+            onClick={() => choose(variant, true)}>
+            <BotMark appearance={appearance} character={resolved} mood={mood} />
+          </button>
           {avatarStyles.map((style) => (
             <button
               type="button"
               key={style}
               title={style === "ralsei" ? "Ralsei-Bot" : style.replace("-", " ")}
-              aria-pressed={variant === style}
+              aria-pressed={!portrait && variant === style}
               onClick={() => choose(style)}
             >
               <BotMark
@@ -227,7 +226,8 @@ export function Studio({
               ))}
             </div>
           )}
-          <h3>2D avatar colors</h3>
+          <h3>SVG avatar colors</h3>
+          {portrait && <small>Pick an SVG avatar to use these colors.</small>}
           <div className="row">
             <div className="segment" role="group" aria-label={labels.variant}>
               {(["light", "shadow"] as const).map((furVariant) => (
@@ -327,8 +327,7 @@ export function Studio({
               onClick={() => {
                 edit(original);
                 setDrafts({});
-                setVariant(initialStyle);
-                if (!creating) w.chooseAvatar(original, initialStyle);
+                choose(initialStyle, initialPortrait);
                 selectCharacter(initialCharacter);
                 setDebug(null);
                 setSaved(false);

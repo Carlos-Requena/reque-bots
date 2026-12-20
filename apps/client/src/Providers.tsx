@@ -574,7 +574,7 @@ export function Routing(props: ToolProps) {
       {(endpoints, actions) => (
         <>
           <div className="connector-title route-bot">
-            <BotMark botId={bot.id} appearance={w.markAppearance(bot)} variant={w.variants.get(bot.id)} />
+            <BotMark botId={bot.id} appearance={w.markAppearance(bot)} character={w.portraitFor(bot.id)} variant={w.variants.get(bot.id)} />
             <label>
               Bot
               <select

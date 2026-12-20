@@ -16,12 +16,12 @@ describe("procedural companions", () => {
       setItem: (key: string, value: string) => store.set(key, value)
     };
     const custom = { ...presets.mio, hatColor: "#551245", wearingHat: false };
-    savePalette(storage, "code", "mio", custom);
-    expect(readPalette(storage, "code", "mio")).toEqual(custom);
-    expect(readPalette(storage, "code", "azusa")).toEqual(presets.azusa);
-    expect(readPalette(storage, "design", "mio")).toEqual(presets.mio);
+    savePalette(storage, "azusa", "mio", custom);
+    expect(readPalette(storage, "azusa", "mio")).toEqual(custom);
+    expect(readPalette(storage, "azusa", "azusa")).toEqual(presets.azusa);
+    expect(readPalette(storage, "mio", "mio")).toEqual(presets.mio);
     for (const bad of ["{", "{}", JSON.stringify({ ...custom, robeColor: "invalid" })])
-      expect(readPalette({ getItem: () => bad }, "code", "mio")).toEqual(presets.mio);
+      expect(readPalette({ getItem: () => bad }, "azusa", "mio")).toEqual(presets.mio);
   });
   it.each(characters)("animates %s and settles changes with and without motion", (id) => {
     const preset = presets[id];

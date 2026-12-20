@@ -170,7 +170,7 @@ function Sidebar({
       >
         <BotMark
           appearance={w.markAppearance(b)}
-          variant={w.variants.get(b.id)}
+          character={w.portraitFor(b.id)} variant={w.variants.get(b.id)}
           botId={b.id}
           mood={
             b.id === w.selected
@@ -364,7 +364,7 @@ export function App() {
     document.documentElement.dataset.theme = activeTheme;
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", activeTheme === "Dark" ? "#242424" : "#ffffff");
+      ?.setAttribute("content", activeTheme === "Dark" ? "#111113" : "#ffffff");
   }, [activeTheme]);
   function changeTheme(value: Theme) {
     localStorage.setItem("requena.theme", value);
@@ -470,7 +470,7 @@ export function App() {
               <div className="tool-owner">
                 <BotMark
                   appearance={w.markAppearance(w.bot)}
-                  variant={w.variants.get(w.bot.id)}
+                  character={w.portraitFor(w.bot.id)} variant={w.variants.get(w.bot.id)}
                   botId={w.bot.id}
                   mood={w.mood}
                 />

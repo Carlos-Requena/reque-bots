@@ -1,9 +1,12 @@
+import { MermaidViewer } from "./MermaidViewer.js";
+import { ChoiceCard } from "./ChatBlocks.js";
+import { useResolvedCharacter } from "./avatar/characterSchedule.js";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "./App.js";
 import { localMessage, previewGroup, sampleConversation } from "./conversation.js";
-import { fleet, research } from "./preview.js";
+import { fleet, primary as azusa } from "./preview.js";
 import { previewControls } from "./previewControls.js";
 
 vi.mock("./avatar/VideoAvatar.js", () => ({ VideoAvatar: () => null }));
@@ -138,20 +141,20 @@ it("keeps the mounted Hooks drawer and its one-time secret through a live group 
   try {
     await act(async () => root.render(<App />));
     await click(session.title);
-    await click("@Research Bot");
+    await click("@Azusa");
     await dispatch(get("form"), "submit");
     const turn = { sessionId: session.id, turnId: "turn", activeTokens: 50 };
     await act(async () => {
       await emit({
         ...turn,
         type: "turn_started",
-        botId: research.id,
+        botId: azusa.id,
         userMessage: localMessage(session.id, "Hello")
       });
       await emit({
         ...turn,
         type: "turn_completed",
-        message: localMessage(session.id, "Hi", research.id),
+        message: localMessage(session.id, "Hi", azusa.id),
         providerInputTokens: 10,
         providerOutputTokens: 2
       });
@@ -168,14 +171,14 @@ it("keeps the mounted Hooks drawer and its one-time secret through a live group 
         type: "bot_handoff",
         sessionId: session.id,
         turnId: "turn",
-        fromBotId: research.id,
-        toBotId: "copy",
+        fromBotId: azusa.id,
+        toBotId: "mihari",
         depth: 1
       });
     });
-    expect(get("small", "Research Bot → Copy Bot · Handoff 1")).toBeDefined();
+    expect(get("small", "Azusa → Mihari · Handoff 1")).toBeDefined();
     expect(get("dialog") === drawer).toBe(true);
-    expect(drawer.text).toContain(research.name);
+    expect(drawer.text).toContain(azusa.name);
     expect(get("form", "2D avatar") === studio).toBe(true);
     expect(get("code", rotation.signingSecret) === secret).toBe(true);
     await click("Stop");
@@ -201,11 +204,11 @@ it("clears a stale inline decision and shows the daemon failure without retrying
   );
   const { root, click, get } = mount(
     new Map<string, unknown>([
-      ["pages?botId=research", { pages: [await api.page("research")] }],
-      ["routines?botId=research", { routines: [] }]
+      ["pages?botId=azusa", { pages: [await api.page("azusa")] }],
+      ["routines?botId=azusa", { routines: [] }]
     ]),
     (path) => {
-      if (path === "pages/research/blocks/news/trigger") return trigger();
+      if (path === "pages/azusa/blocks/news/trigger") return trigger();
       if (path === "approvals/sample/decide")
         return Response.json(
           { error: { code: "conflict", message: "Approval already decided." } },
@@ -312,7 +315,7 @@ it("shows tool results and one-time approval decisions inline during a chat", as
       type: "turn_started",
       sessionId: session.id,
       turnId: "turn",
-      botId: research.id,
+      botId: azusa.id,
       activeTokens: 10,
       userMessage: localMessage(session.id, "Check")
     },
@@ -331,7 +334,7 @@ it("shows tool results and one-time approval decisions inline during a chat", as
       activeTokens: 40,
       providerInputTokens: 10,
       providerOutputTokens: 5,
-      message: localMessage(session.id, "Please approve", research.id)
+      message: localMessage(session.id, "Please approve", azusa.id)
     }
   ];
   const responses = new Map<string, unknown>([
@@ -348,7 +351,7 @@ it("shows tool results and one-time approval decisions inline during a chat", as
   try {
     await act(async () => root.render(<App />));
     await click(session.title);
-    await click("@Research Bot");
+    await click("@Azusa");
     await dispatch(get("form"), "submit");
     expect(get("article", "Sanitized output").text).toContain("completed");
     expect(get("article", "Allow once").text).toContain("sandbox · exec");
@@ -370,12 +373,12 @@ it("preserves unsaved Ralsei edits when switching to another character before sa
   const storage = new Map<string, string>();
   const responses = new Map<string, unknown>([["sessions", { sessions: [] }]]);
   const { root, click, dispatch, get } = mount(responses, (path, method, rawBody) => {
-    if (path === "bots/" + research.id && method === "PATCH" && rawBody) {
+    if (path === "bots/" + azusa.id && method === "PATCH" && rawBody) {
       const body: unknown = JSON.parse(rawBody);
       patches.push(body);
       const appearance =
-        body && typeof body === "object" && "appearance" in body ? body.appearance : research.appearance;
-      return Response.json({ ...research, appearance });
+        body && typeof body === "object" && "appearance" in body ? body.appearance : azusa.appearance;
+      return Response.json({ ...azusa, appearance });
     }
   });
   vi.stubGlobal("localStorage", {
@@ -385,6 +388,9 @@ it("preserves unsaved Ralsei edits when switching to another character before sa
   try {
     await act(async () => root.render(<App />));
     const studio = get("form", "2D avatar");
+    const ralsei = studio.find((element) => element.attributes.get("title") === "Ralsei-Bot");
+    if (!ralsei) throw new Error("Missing Ralsei option");
+    await dispatch(ralsei, "click");
     await click("Shadow");
     const mioButton = studio.find(
       (element) => element.tagName === "button" && element.attributes.get("title") === "mio"
@@ -394,8 +400,8 @@ it("preserves unsaved Ralsei edits when switching to another character before sa
     await dispatch(studio, "submit");
     expect(patches).toHaveLength(1);
     expect(patches[0]).toMatchObject({ appearance: { furVariant: "shadow" } });
-    expect(storage.get("requena.videoCharacter." + research.id)).toBe("azusa");
-    expect(storage.get("requena.avatar." + research.id)).toContain('"variant":"mio"');
+    expect(storage.get("requena.videoCharacter." + azusa.id)).toBe("azusa-auto");
+    expect(storage.get("requena.avatar." + azusa.id)).toContain('"variant":"mio"');
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
@@ -405,7 +411,7 @@ it("preserves unsaved Ralsei edits when switching to another character before sa
 it("allows a configured HTTP primary or fallback to run when the CLI is unavailable", async () => {
   for (const route of [{ providerEndpointId: "local" }, { fallbackChain: [{ endpointId: "local" }] }, {}]) {
     const { root, get } = mount(new Map(), (path) =>
-      path === "bots" ? Response.json({ bots: [{ ...research, ...route }] }) : undefined
+      path === "bots" ? Response.json({ bots: [{ ...azusa, ...route }] }) : undefined
     );
     try {
       await act(async () => root.render(<App />));
@@ -416,4 +422,116 @@ it("allows a configured HTTP primary or fallback to run when the CLI is unavaila
       vi.unstubAllGlobals();
     }
   }
+});
+
+it.each([false, true])("sends choice keys and labels through chat (multiple = %s)", async (multiple) => {
+  const { root, click, get } = mount(new Map());
+  const reply = vi.fn();
+  const options = [{ key: "A", label: "Blog" }, { key: "B", label: "News", description: "Weekly" }];
+  try {
+    await act(async () => root.render(<ChoiceCard
+      choice={{ kind: "choice", question: "Where?", allowMultiple: multiple, options }}
+      disabled={false} settled={false} reply={reply} />));
+    expect(get("button", "News").text).toContain("Weekly");
+    await click("Blog");
+    if (multiple) {
+      expect(reply).not.toHaveBeenCalled();
+      await click("News");
+      await click("Blog");
+      expect(String(get("button", "Blog").attributes.get("aria-pressed"))).toBe("false");
+      await click("Blog");
+      await click("Send selection");
+    }
+    expect(reply).toHaveBeenCalledExactlyOnceWith(multiple ? "A: Blog\nB: News" : "A: Blog");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reschedules automatic portraits at both boundaries and cancels on manual selection", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 10, 3, 20, 59, 59));
+  const { root, get } = mount(new Map());
+  function Character({ auto }: { auto: boolean }) {
+    return <span>{useResolvedCharacter(auto ? "azusa-auto" : "mio")}</span>;
+  }
+  try {
+    await act(async () => root.render(<Character auto />));
+    expect(get("span").text).toBe("azusa");
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(get("span").text).toBe("azusa-sleepy");
+    await act(async () => vi.advanceTimersByTime(9 * 3600000));
+    expect(get("span").text).toBe("azusa");
+    await act(async () => root.render(<Character auto={false} />));
+    expect(get("span").text).toBe("mio");
+    expect(vi.getTimerCount()).toBe(0);
+    await act(async () => root.render(<Character auto />));
+    expect(vi.getTimerCount()).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("changes sidebar and chat portraits immediately when Studio changes the character", async () => {
+  const { root, get, dispatch } = mount(new Map());
+  const setItem = vi.fn();
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+  try {
+    await act(async () => root.render(<App />));
+    const picker = get("select", "Azusa (Day / Night)");
+    Object.assign(picker, { nodeName: "SELECT", value: "mio" });
+    await dispatch(picker, "change");
+    expect(setItem).toHaveBeenCalledWith("requena.videoCharacter.azusa", "mio");
+    for (const surface of [get("main"), get("button", "Azusa")]) {
+      const portrait = surface.find((node) => node.attributes.has("data-character"));
+      expect(portrait?.attributes.get("data-character")).toBe("mio");
+    }
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("updates the diagram on theme change and keeps zoom, source and export functional", async () => {
+  const { root, get, click, dispatch } = mount(new Map());
+  const code = "flowchart LR\n A(Review) --> B(Publish)";
+  let refresh = () => {};
+  const disconnect = vi.fn();
+  vi.stubGlobal("MutationObserver", class {
+    constructor(callback: () => void) { refresh = callback; }
+    observe() {}
+    disconnect = disconnect;
+  });
+  function exported() {
+    return decodeURIComponent(get("a", "Export SVG").attributes.get("href") ?? "");
+  }
+  try {
+    await act(async () => root.render(<MermaidViewer code={code} />));
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+      expect(exported()).toContain("#ffffff");
+    });
+    const plus = get("article").find((el) => el.attributes.get("aria-label") === "Zoom in");
+    if (!plus) throw new Error("Missing zoom in");
+    await dispatch(plus, "click");
+    expect(get("button", "125%")).toBeDefined();
+    await click("Fit");
+    expect(get("button", "100%")).toBeDefined();
+    await click("Source");
+    expect(get("code").text).toBe(code);
+    await click("Diagram");
+    document.documentElement.dataset.theme = "Dark";
+    await act(async () => refresh());
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+      expect(exported()).toContain("#303540");
+    });
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+  expect(disconnect).toHaveBeenCalled();
 });

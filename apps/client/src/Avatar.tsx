@@ -1,3 +1,5 @@
+import { characterIconUrl } from "./avatar/characterSchedule.js";
+import type { VideoCharacterId } from "./avatar/manifest.js";
 import {
   DEFAULT_RALSEI_APPEARANCE,
   DEFAULT_SPECIALIST_FLEET,
@@ -186,13 +188,19 @@ function Chibi({ variant, appearance: a }: { variant: Character; appearance: Ral
 }
 
 interface MarkProps {
+  character?: VideoCharacterId | undefined;
   appearance: RalseiAppearanceConfig;
   variant?: AvatarStyle | undefined;
   botId?: string;
   mood?: BotVisualMood;
 }
 
-export function BotMark({ appearance, variant = "ralsei", botId, mood = "idle" }: MarkProps) {
+export function BotMark({ character, appearance, variant = "ralsei", botId, mood = "idle" }: MarkProps) {
+  if (character) return (
+    <span className="mark character-portrait" data-character={character} data-mood={mood}>
+      <img src={characterIconUrl(character)} alt="" decoding="async" />
+    </span>
+  );
   const preset =
     DEFAULT_SPECIALIST_FLEET.find((b) => b.id === botId)?.appearance ?? DEFAULT_RALSEI_APPEARANCE;
   const shape = variant === "ralsei" || isCharacter(variant) ? null : shapes[variant];

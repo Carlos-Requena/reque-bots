@@ -4,10 +4,14 @@
 - **Compaction and prompt budget**: `packages/control-plane/src/compaction.ts`, `packages/control-plane/src/prompt.ts`, `packages/control-plane/src/text.ts`
 - **Turn streaming**: `packages/control-plane/src/durable.ts`, `apps/daemon/src/sse.ts`
 - **Chat UI**: `apps/client/src/Chat.tsx`, `apps/client/src/ChatControls.tsx`, `apps/client/src/conversation.ts`, `apps/client/src/useWorkspace.ts`
+- **Interactive chat**: `apps/client/src/ChatBlocks.tsx`, `apps/client/src/MermaidViewer.tsx`, `apps/client/src/mermaidSanitize.ts`
+- **Chat and diagram tests**: `apps/client/src/ChatBlocks.test.tsx`, `apps/client/src/MermaidViewer.test.tsx`, `apps/client/src/mermaidSanitize.test.ts`, `apps/client/src/handoff.test.tsx`
 - **Disconnected preview**: `apps/client/src/preview.ts`, `apps/client/src/previewControls.ts`
 
 ## Sub-features
 
+- Plans show the newest snapshot per plan ID. Choices send a regular chat reply and become read-only after the next user message. Expand activity and turn rows for tool outputs and action sources.
+- Validated diagram tools and top-level Mermaid fences in assistant replies open in the same viewer. Drag to pan, zoom with Ctrl or Cmd and the wheel, expand with the toolbar and press Escape to return. The viewer displays and exports the same sanitized SVG.
 - Real-time SSE message streaming (`turn_started`, `status`, `text_delta`, `compaction_triggered`, `turn_completed`, `error`) with 45s client inactivity timeout and Stop button.
 - Visible context window meter capped at 55,000–60,000 tokens (default 58,000) with automatic pre-invocation compaction and manual `Compact` action.
 - Explicit `New session` reset returning active tokens to `0` while keeping Level 1/2/3 memories intact.
@@ -15,7 +19,7 @@
 ## How to get to it (user POV)
 
 1. Open Requena_Bots (`pnpm dev:daemon` + `pnpm dev:client`, or native macOS Tauri app).
-2. Select any specialist bot from the Grok Bot sidebar (`Research Bot`, `Copy Bot`, `Code Bot`, `Design Bot`, `Ops Bot`).
+2. Select Azusa, Mihari or Mio in the sidebar.
 3. In a direct chat, use the header model selector to change which provider and model the bot will use on its next turn. The primary route persists and the reasoning setting lasts for this app session. Group handoffs and fallback targets use their own defaults.
 4. Use the ring beside Send to see the estimated active conversation size, compact now, start a new chat or view session history. The bar counts active messages and the compacted summary against the bot’s compaction threshold. Provider-reported input and output for a completed turn appear separately.
 
@@ -26,5 +30,5 @@
 
 ## Gotchas
 
-- `Copy Bot` defaults to `antigravity`, which intentionally fails closed until a verified read-only mode exists; switch its provider to `claude` or `codex` in the banner or Settings to run live subscription turns.
+- For live subscription turns, select `claude` or `codex` in the banner or Settings. The `antigravity` provider stays disabled until it supports a verified read-only mode.
 - Do not rely on `preview` fallback mode to verify SQLite durability; always launch an isolated daemon on a fresh DB file.

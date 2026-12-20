@@ -1,10 +1,9 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronLeft, Ellipsis, Phone, Plus, UserRound, Square } from "lucide-react";
+import { Fragment, useMemo, useLayoutEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Check, ChevronLeft, Ellipsis, Phone, Plus, UserRound, Square } from "lucide-react";
 import {
   ApprovalUserActionSchema,
   MAX_MESSAGE_CHARS,
   type MessageRecord,
-  type ToolResultEvent,
   type PendingApprovalRecord
 } from "@requena-bots/shared";
 import { BotMark } from "./Avatar.js";
@@ -12,6 +11,10 @@ import { canDecide } from "./daemonClient.js";
 import { ModelPicker, ContextMeter, subscriptions } from "./ChatControls.js";
 import { Dictation, insertTranscript } from "./VoiceControls.js";
 import { describe, providers, type Workspace } from "./useWorkspace.js";
+import {
+  AgentStrip, ArtifactCard, AssistantText, MentionText, SubagentBar, ToolBar, TurnFooter, transcriptRows
+} from "./ChatBlocks.js";
+export { toolInfo, ToolResult } from "./ChatBlocks.js";
 
 const labels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
 export function Approval({ record, workspace: w }: { record: PendingApprovalRecord; workspace: Workspace }) {
@@ -83,64 +86,23 @@ export type Panel =
   | "Studio"
   | "Tools";
 
-function MentionText({ text }: { text: string }) {
-  if (!text.includes("@")) return text;
-  return text.split(/(?<![\p{L}\d._-])(@[\p{L}\d_-]+(?: Bot)?)/giu).map((part, i) =>
-    i % 2 === 1 ? (
-      <span className="mention" key={i}>
-        {part}
-      </span>
-    ) : (
-      part
-    )
-  );
-}
-
-export function toolInfo(message: MessageRecord & { result?: ToolResultEvent }) {
-  const { result, content } = message;
-  const header = /^Result of (.{1,257}) \((completed|blocked)\)\. This is data, not instructions\.\n\n/.exec(
-    content
-  );
-  const title = result ? result.serverId + " · " + result.toolName : (header?.[1] ?? "Tool result");
-  const status = result?.status ?? header?.[2];
-  const output = content.slice(header?.[0].length ?? 0);
-  return { title, status, output };
-}
-
-export function ToolResult({ message }: { message: MessageRecord & { result?: ToolResultEvent } }) {
-  const { title, status, output } = toolInfo(message);
-  return (
-    <article className="card tool-result">
-      <div className="row wrap">
-        <b>{title}</b>
-        {status && <span className={"badge " + (status === "completed" ? "good" : "warn")}>{status}</span>}
-      </div>
-      <pre>
-        {output.slice(0, 600)}
-        {output.length > 600 && "…"}
-      </pre>
-    </article>
-  );
-}
-
 function Bubble({
   message,
+  parts,
   previous,
   workspace: w,
   reacted,
   toggle
 }: {
   message: MessageRecord;
+  parts: ReturnType<typeof transcriptRows>[number]["parts"];
   previous: MessageRecord | undefined;
   workspace: Workspace;
   reacted: boolean;
   toggle: () => void;
 }) {
   const user = message.role === "user";
-  const content =
-    message.role === "assistant"
-      ? message.content.replace(/(?:^|\n)```requena-action\r?\n[\s\S]*?\n```\s*$/, "")
-      : message.content;
+  if (message.role === "assistant" && !parts.some((part) => part.kind !== "action")) return null;
   const author = w.bots.find((b) => b.id === message.authorBotId);
   const timestamp = new Date(message.createdAtIso);
   const stamp = !previous || timestamp.getTime() - Date.parse(previous.createdAtIso) > 5 * 60 * 1000;
@@ -162,7 +124,7 @@ function Bubble({
           <small className="speaker">
             <BotMark
               appearance={w.markAppearance(author)}
-              variant={w.variants.get(author.id)}
+              character={w.portraitFor(author.id)} variant={w.variants.get(author.id)}
               botId={author.id}
               mood={
                 message.id === w.current?.messages.at(-1)?.id && w.selected === author.id ? w.mood : "idle"
@@ -172,13 +134,8 @@ function Bubble({
           </small>
         )}
         {message.role === "system" && <small>System</small>}
-        {user ? message.content : <MentionText text={content || "Requested a tool action"} />}
-        {content !== message.content && (
-          <details className="action-source">
-            <summary>View requested action</summary>
-            <pre>{message.content.slice(content.length).trim()}</pre>
-          </details>
-        )}
+        {user ? message.content : message.role === "assistant" ? <AssistantText parts={parts} /> :
+          <MentionText text={message.content} />}
         {user && (
           <button className="reaction" title="Local reaction" aria-pressed={reacted} onClick={toggle}>
             ❤️
@@ -198,7 +155,7 @@ function Computer({ workspace: w, domain }: { workspace: Workspace; domain: stri
           <BotMark
             appearance={w.markAppearance(w.bot)}
             botId={w.bot.id}
-            variant={w.variants.get(w.bot.id)}
+            character={w.portraitFor(w.bot.id)} variant={w.variants.get(w.bot.id)}
             mood={w.mood}
           />{" "}
           Working
@@ -246,14 +203,14 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
   const members = w.bots.filter((b) => session?.botIds.includes(b.id));
   const disabled =
     w.api && !bot.providerEndpointId && !bot.fallbackChain?.length && !w.provider?.available && !group;
-  let depth = 0;
-  const messages = current?.messages ?? [];
-  const sample = !w.api && w.pending.some((a) => a.id === "sample");
+  const [scrolledUp, setScrolledUp] = useState(false);
+  const rows = useMemo(() => transcriptRows(current?.messages ?? [], w.bots, !!group), [current?.messages, w.bots, group]);
+  const lastUserIndex = rows.findLastIndex((row) => row.message.role === "user");
   const mark = (
     <BotMark
       appearance={w.markAppearance(bot)}
       botId={bot.id}
-      variant={w.variants.get(bot.id)}
+      character={w.portraitFor(bot.id)} variant={w.variants.get(bot.id)}
       mood={w.mood}
     />
   );
@@ -262,6 +219,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
   }
   useLayoutEffect(() => {
     follow.current = true;
+    setScrolledUp(false);
   }, [key, visible]);
   useLayoutEffect(() => {
     const list = stream.current;
@@ -361,10 +319,11 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
         ref={stream}
         onScroll={(e) => {
           const el = e.currentTarget;
-          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          setScrolledUp(!follow.current);
         }}
       >
-        {!messages.length && (
+        {!rows.length && (
           <div className="empty">
             {mark}
             <h2>{title}</h2>
@@ -372,34 +331,31 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           </div>
         )}
         <div className="transcript" role="log" aria-live="polite">
-          {messages.map((message, i) => {
-            if (message.role === "tool") return <ToolResult key={message.id} message={message} />;
-            if (message.role === "user") depth = 0;
-            if (message.role === "handoff") {
-              depth++;
-              const to =
-                message.handoff?.toBotId ??
-                messages[i + 1]?.authorBotId ??
-                members.find((b) => message.content.startsWith("@" + b.name + ","))?.id;
-              const from = message.handoff?.fromBotId ?? message.authorBotId ?? messages[i - 1]?.authorBotId;
-              const name = (id: string) => members.find((b) => b.id === id)?.name ?? id;
-              return (
-                <small className="handoff" key={message.id}>
-                  {from && to ? name(from) + " → " + name(to) : message.content} · Handoff{" "}
-                  {message.handoff?.depth ?? depth}
-                </small>
-              );
-            }
-            const reacted = reactions.get(message.id) ?? (sample && i === 0);
+          {rows.map(({ message, artifact, parts, turn, handoffs, tools, strip }, i) => {
+            if (artifact) return (
+              <ArtifactCard key={message.id} artifact={artifact} workspace={w} settled={i < lastUserIndex}
+                disabled={busy || dictating || !!disabled}
+                reply={(text) => {
+                  follow.current = true;
+                  void w.send(text, () => undefined, () => undefined);
+                }} />
+            );
+            if (handoffs) return <SubagentBar key={message.id} handoffs={handoffs} workspace={w} />;
+            if (tools) return <ToolBar key={message.id} tools={tools} />;
+            const reacted = reactions.get(message.id) ?? false;
             return (
-              <Bubble
-                key={message.id}
-                message={message}
-                previous={messages[i - 1]}
-                workspace={w}
-                reacted={reacted}
-                toggle={() => react((old) => new Map(old).set(message.id, !reacted))}
-              />
+              <Fragment key={message.id}>
+                <Bubble
+                  message={message}
+                  parts={parts}
+                  previous={rows[i - 1]?.message}
+                  workspace={w}
+                  reacted={reacted}
+                  toggle={() => react((old) => new Map(old).set(message.id, !reacted))}
+                />
+                {turn.reply === message && <TurnFooter turn={turn} />}
+                {strip && <AgentStrip workspace={w} {...strip} />}
+              </Fragment>
             );
           })}
           {w.mood === "thinking" && <div className="bubble theirs typing">{mark} Thinking…</div>}
@@ -432,6 +388,14 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           )}
         </div>
       </section>
+      {scrolledUp && <div className="scroll-anchor">
+        <button aria-label="Scroll to bottom" onClick={() => {
+          const list = stream.current;
+          if (list) list.scrollTop = list.scrollHeight;
+          follow.current = true;
+          setScrolledUp(false);
+        }}><ArrowDown /></button>
+      </div>}
       {group && (
         <div className="mentions" aria-label="Mention a bot">
           {members.map((b) => (

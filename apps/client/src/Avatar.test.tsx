@@ -102,18 +102,15 @@ describe("animated avatar styles", () => {
       setItem: (key: string, value: string) => values.set(key, value)
     };
     expect(Object.fromEntries(fleet.map(({ id }) => [id, readAvatar(storage, id).variant]))).toEqual({
-      research: "ralsei",
-      copy: "ralsei",
-      code: "bean-grin",
-      design: "clover-spin",
-      ops: "squircle-hop"
+      azusa: "azusa", mihari: "mihari", mio: "mio"
     });
     for (const variant of avatarStyles) saveAvatar(storage, variant, { variant, appearance });
     for (const variant of avatarStyles)
-      expect(readAvatar(storage, variant)).toEqual({ variant, appearance });
+      expect(readAvatar(storage, variant)).toEqual({ variant, appearance, portrait: false });
     for (const value of ["{", '{"variant":"constructor","appearance":{"robeColor":"invalid"}}']) {
-      expect(readAvatar({ getItem: () => value }, "code")).toEqual({
-        variant: "bean-grin",
+      expect(readAvatar({ getItem: () => value }, "mihari")).toEqual({
+        variant: "mihari",
+        portrait: true,
         appearance: undefined
       });
     }
@@ -134,7 +131,7 @@ describe("3D Studio", () => {
       expect(readModel(storage, id)).toBe(id);
     }
     for (const value of ["ralsei-3d", "constructor", "blob:local", "https://example.org/model.glb", null])
-      expect(readModel({ getItem: () => value }, "research")).toBe("ralsei-classic");
+      expect(readModel({ getItem: () => value }, "azusa")).toBe("ralsei-classic");
   });
 
   it("rejects oversized, truncated and mislabeled GLBs before allocating a URL", async () => {
