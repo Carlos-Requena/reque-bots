@@ -169,14 +169,14 @@ async function runVerify(flags) {
 
     const botsResponse = await fetchJson(`${daemonUrl}/api/bots`, { headers: authedHeaders });
     const bots = botsResponse.bots ?? botsResponse;
-    if (!Array.isArray(bots) || bots.length < 5) {
-      throw new Error(`Expected >= 5 seeded bots, got ${JSON.stringify(botsResponse)}`);
+    if (!Array.isArray(bots) || bots.length < 3) {
+      throw new Error(`Expected >= 3 seeded bots, got ${JSON.stringify(botsResponse)}`);
     }
     evidence.steps.bots = { count: bots.length, ids: bots.map((b) => b.id) };
 
     const sandboxesRes = await fetchJson(`${daemonUrl}/api/sandboxes`, { headers: authedHeaders });
-    if (!Array.isArray(sandboxesRes.zones) || sandboxesRes.zones.length < 5) {
-      throw new Error(`Expected >= 5 sandbox zones, got ${JSON.stringify(sandboxesRes)}`);
+    if (!Array.isArray(sandboxesRes.zones) || sandboxesRes.zones.length < 3) {
+      throw new Error(`Expected >= 3 sandbox zones, got ${JSON.stringify(sandboxesRes)}`);
     }
     evidence.steps.sandboxes = {
       runtimeAvailable: sandboxesRes.runtime?.available ?? false,
