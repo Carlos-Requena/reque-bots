@@ -180,6 +180,8 @@ export function parseBotAction(reply: string): ParsedBotAction {
 /** The largest UTF-8 size of the JSON that one UI action stores in its `tool` message. */
 export const MAX_UI_ARTIFACT_BYTES = 24 * 1024;
 
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*?)[ \t]*$/;
+
 function redactStrings(value: unknown): unknown {
   if (typeof value === "string") {
     return redactSecrets(value);
@@ -193,6 +195,54 @@ function redactStrings(value: unknown): unknown {
     );
   }
   return value;
+}
+
+/**
+ * Redacts secrets in an assistant reply carrying a UI action. Non-action text is redacted as whole
+ * blocks so multiline secrets still match, and each top-level `requena-action` JSON block is
+ * decoded before redacting its string fields so JSON escapes cannot hide multiline credentials.
+ */
+export function redactActionReply(reply: string): string {
+  const output: string[] = [];
+  let plain: string[] = [];
+  let open: { readonly fence: string; readonly info: string; readonly lines: string[] } | undefined;
+  const flushPlain = (): void => {
+    if (plain.length > 0) {
+      output.push(redactSecrets(plain.join("\n")));
+      plain = [];
+    }
+  };
+  for (const line of reply.split(/\r?\n/)) {
+    const [, fence = "", info = ""] = FENCE_RE.exec(line) ?? [];
+    if (open === undefined) {
+      const isOpening = fence.length > 0 && !(fence.startsWith("`") && info.includes("`"));
+      if (isOpening) {
+        open = { fence, info, lines: [line] };
+      } else {
+        plain.push(line);
+      }
+      continue;
+    }
+    open.lines.push(line);
+    if (info.length === 0 && fence.startsWith(open.fence)) {
+      if (open.info === BOT_ACTION_FENCE) {
+        flushPlain();
+        const body = open.lines.slice(1, -1).join("\n");
+        const decoded = parseJson(body);
+        const safeBody =
+          decoded === undefined ? redactSecrets(body) : JSON.stringify(redactStrings(decoded));
+        output.push(open.lines[0] ?? "", safeBody, open.lines.at(-1) ?? "");
+      } else {
+        plain.push(...open.lines);
+      }
+      open = undefined;
+    }
+  }
+  if (open !== undefined) {
+    plain.push(...open.lines);
+  }
+  flushPlain();
+  return output.join("\n");
 }
 
 function presentUiTool(action: UiToolAction): UiToolArtifact {

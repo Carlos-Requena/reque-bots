@@ -117,6 +117,7 @@ import { canonicalJson } from "./canonical.js";
 import {
   ChatActionBridge,
   parseBotAction,
+  redactActionReply,
   type BotActionOutcome
 } from "./chat-bridge.js";
 import {
@@ -316,7 +317,7 @@ const GEN_AI_PROVIDER_NAME: Readonly<Record<SubscriptionProvider, string>> = {
 };
 
 function withRedactedContent(message: MessageRecord): MessageRecord {
-  const content = redactSecrets(message.content);
+  const content = redactActionReply(message.content);
   return { ...message, content, estimatedTokens: estimateTokens(content) };
 }
 
@@ -2017,15 +2018,18 @@ export class DurableControlPlane {
         authorBotId: turn.bot.id
       });
       const parsed = turn.allowActions ? parseBotAction(answer.text) : { kind: "none" as const };
+      const stored =
+        parsed.kind === "action" && isUiToolAction(parsed.action)
+          ? withRedactedContent(reply)
+          : reply;
       if (parsed.kind !== "action" || !canAct) {
         if (parsed.kind !== "none") {
           this.reportIgnoredAction(turn, parsed.kind === "invalid");
         }
-        await this.completeTurn(turn, reply, usage, true, answer.auditTarget);
-        return answer.text;
+        await this.completeTurn(turn, stored, usage, true, answer.auditTarget);
+        return stored.content;
       }
 
-      const stored = isUiToolAction(parsed.action) ? withRedactedContent(reply) : reply;
       this.appendMessage(stored, () =>
         this.auditTurn(turn, `Bot '${turn.bot.id}' asked for an action (${parsed.action.kind}).`)
       );

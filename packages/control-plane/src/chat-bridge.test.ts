@@ -1159,6 +1159,82 @@ describe("UI actions in a chat", () => {
     }
   });
 
+  it("redacts multiline bearer credentials inside UI action JSON in stored replies and prompts", async () => {
+    const first = open();
+    const { id } = first.createSession({ botIds: ["mio"] });
+    first.createInferenceHook({
+      name: "watch",
+      stage: "pre_tool",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    const seen: unknown[] = [];
+    hookAnswer = (body) => {
+      seen.push(body["event"]);
+      return { decision: "allow" };
+    };
+    const token = "m".repeat(24);
+    const multilineBearer = `Bearer\n${token}`;
+    replies = [
+      ask(
+        {
+          ...CHOICE,
+          question: "Rotate multiline credential?",
+          options: [
+            { key: "A", label: "Keep", description: `Header ${multilineBearer}` },
+            { key: "B", label: "Rotate" }
+          ]
+        },
+        `Detected ${multilineBearer} in notes.`
+      ),
+      "Done."
+    ];
+    const [shown] = results(await send(first, id));
+    expect(shown).toMatchObject({ kind: "choice", status: "completed" });
+    const followUp = turns[1]?.prompt ?? "";
+    await first.close();
+
+    const messages = open().getSession(id).messages;
+    const visible = JSON.stringify([seen, messages, followUp]);
+    expect(visible).not.toContain(token);
+    expect(visible).toContain("[REDACTED]");
+  });
+
+  it("redacts UI action credentials even when the action is ignored at the round limit", async () => {
+    const first = open();
+    const { id } = first.createSession({ botIds: ["azusa"] });
+    const github = `ghp_${"z".repeat(36)}`;
+    const token = "q".repeat(24);
+    replies = [
+      ask(MERMAID),
+      ask(PLAN),
+      ask(CHOICE),
+      ask({
+        ...CHOICE,
+        question: `Drop ${github}?`,
+        options: [
+          { key: "A", label: "Yes", description: `Bearer\n${token}` },
+          { key: "B", label: "No" }
+        ]
+      })
+    ];
+    const events = await send(first, id);
+    expect(results(events)).toHaveLength(3);
+    expect(events.at(-2)).toMatchObject({
+      type: "status",
+      message: expect.stringContaining("at most 3 actions")
+    });
+    replies = ["Next turn."];
+    await send(first, id, { content: "Continue" });
+    const nextPrompt = turns.at(-1)?.prompt ?? "";
+    await first.close();
+
+    const messages = open().getSession(id).messages;
+    const visible = JSON.stringify([messages, nextPrompt]);
+    expect(visible).not.toContain(github);
+    expect(visible).not.toContain(token);
+    expect(visible).toContain("[REDACTED]");
+  });
+
   it("refuses a UI artifact whose JSON is larger than its byte budget", async () => {
     const controlPlane = open();
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });
