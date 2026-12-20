@@ -186,10 +186,10 @@ describe("ProviderEndpointManager and automatic provider fallback", () => {
       });
       expect(ollama.baseUrl).toBe("http://127.0.0.1:11434/v1");
 
-      controlPlane.patchBot("ops", { fallbackChain: [{ endpointId: ollama.id }] });
+      controlPlane.patchBot("azusa", { fallbackChain: [{ endpointId: ollama.id }] });
       expect(() => controlPlane.deleteProviderEndpoint(ollama.id)).toThrow("still referenced by bots");
 
-      controlPlane.patchBot("ops", { fallbackChain: [] });
+      controlPlane.patchBot("azusa", { fallbackChain: [] });
       controlPlane.deleteProviderEndpoint(ollama.id);
       expect(controlPlane.listProviderEndpoints()).toEqual([]);
     } finally {
@@ -253,8 +253,8 @@ describe("ProviderEndpointManager and automatic provider fallback", () => {
         vaultSecretId: anthropicSecret.id
       });
 
-      controlPlane.patchBot("code", { providerEndpointId: openaiEp.id });
-      const s1 = controlPlane.createSession({ botIds: ["code"] });
+      controlPlane.patchBot("mihari", { providerEndpointId: openaiEp.id });
+      const s1 = controlPlane.createSession({ botIds: ["mihari"] });
       const e1 = await drain(controlPlane.sendMessage(s1.id, { content: "ping openai" }));
       const done1 = e1.find((event) => event.type === "turn_completed");
       expect(done1?.type).toBe("turn_completed");
@@ -266,8 +266,8 @@ describe("ProviderEndpointManager and automatic provider fallback", () => {
       expect(requests[0]?.headers["authorization"]).toBe(`Bearer ${OPENAI_SECRET}`);
       expect(requests[0]?.addresses).toEqual([{ address: "93.184.216.34", family: 4 }]);
 
-      controlPlane.patchBot("research", { providerEndpointId: anthropicEp.id });
-      const s2 = controlPlane.createSession({ botIds: ["research"] });
+      controlPlane.patchBot("mio", { providerEndpointId: anthropicEp.id });
+      const s2 = controlPlane.createSession({ botIds: ["mio"] });
       const e2 = await drain(controlPlane.sendMessage(s2.id, { content: "ping anthropic" }));
       const done2 = e2.find((event) => event.type === "turn_completed");
       expect(done2?.type).toBe("turn_completed");
@@ -313,6 +313,14 @@ describe("ProviderEndpointManager and automatic provider fallback", () => {
         baseUrl: "http://127.0.0.1:11434/v1",
         defaultModel: "llama3.2",
         allowLoopback: true
+      });
+      controlPlane.registerBot({
+        id: "design",
+        name: "Design Bot",
+        roleTitle: "Visual design",
+        provider: "codex",
+        modelHint: "gpt-6.3-astra",
+        securityZoneId: "zone-mihari"
       });
       controlPlane.patchBot("design", {
         fallbackChain: [{ provider: "claude" }, { endpointId: ollama.id }]
@@ -369,8 +377,8 @@ describe("ProviderEndpointManager and automatic provider fallback", () => {
     });
 
     try {
-      controlPlane.patchBot("code", { fallbackChain: [{ provider: "claude" }] });
-      const session = controlPlane.createSession({ botIds: ["code"] });
+      controlPlane.patchBot("mihari", { fallbackChain: [{ provider: "claude" }] });
+      const session = controlPlane.createSession({ botIds: ["mihari"] });
       const events = await drain(controlPlane.sendMessage(session.id, { content: "go" }));
       expect(claudeCalled).toBe(false);
       expect(events.some((event) => event.type === "error")).toBe(true);
@@ -448,11 +456,11 @@ describe("ProviderEndpointManager and automatic provider fallback", () => {
         defaultModel: "llama3.2",
         allowLoopback: true
       });
-      controlPlane.patchBot("research", {
+      controlPlane.patchBot("mio", {
         providerEndpointId: deadLocal.id,
         fallbackChain: [{ provider: "claude" }, { provider: "codex" }]
       });
-      const session = controlPlane.createSession({ botIds: ["research"] });
+      const session = controlPlane.createSession({ botIds: ["mio"] });
       const events = await drain(controlPlane.sendMessage(session.id, { content: "hello" }));
       const completed = events.find((event) => event.type === "turn_completed");
       expect(completed?.type).toBe("turn_completed");
@@ -507,11 +515,11 @@ describe("ProviderEndpointManager and automatic provider fallback", () => {
         defaultModel: "gpt-4.1",
         vaultSecretId: okSecret.id
       });
-      controlPlane.patchBot("code", {
+      controlPlane.patchBot("mihari", {
         providerEndpointId: ep.id,
         fallbackChain: [{ provider: "claude" }]
       });
-      const s = controlPlane.createSession({ botIds: ["code"] });
+      const s = controlPlane.createSession({ botIds: ["mihari"] });
       const events = await drain(controlPlane.sendMessage(s.id, { content: "empty 200" }));
       const completed = events.find((event) => event.type === "turn_completed");
       expect(completed?.type).toBe("turn_completed");
@@ -624,11 +632,11 @@ describe("ProviderEndpointManager and automatic provider fallback", () => {
         allowLoopback: true
       });
 
-      controlPlane.patchBot("code", {
+      controlPlane.patchBot("mihari", {
         providerEndpointId: deepseekEp.id,
         fallbackChain: [{ provider: "claude" }]
       });
-      const s1 = controlPlane.createSession({ botIds: ["code"] });
+      const s1 = controlPlane.createSession({ botIds: ["mihari"] });
       for (const nextScenario of ["deepseek402", "openai401"] as const) {
         scenario = nextScenario;
         const events = await drain(controlPlane.sendMessage(s1.id, { content: nextScenario }));
@@ -644,12 +652,12 @@ describe("ProviderEndpointManager and automatic provider fallback", () => {
       expect(plainEvents.some((event) => event.type === "error")).toBe(true);
       expect(plainEvents.some((event) => event.type === "turn_completed")).toBe(false);
 
-      controlPlane.patchBot("research", {
+      controlPlane.patchBot("mio", {
         providerEndpointId: anthropicEp.id,
         fallbackChain: [{ provider: "codex" }]
       });
       scenario = "anthropic400";
-      const s2 = controlPlane.createSession({ botIds: ["research"] });
+      const s2 = controlPlane.createSession({ botIds: ["mio"] });
       const anthropicEvents = await drain(controlPlane.sendMessage(s2.id, { content: "credits" }));
       const anthropicDone = anthropicEvents.find((event) => event.type === "turn_completed");
       expect(anthropicDone?.type).toBe("turn_completed");
@@ -657,12 +665,12 @@ describe("ProviderEndpointManager and automatic provider fallback", () => {
         expect(anthropicDone.message.content).toBe("reply from codex");
       }
 
-      controlPlane.patchBot("ops", {
+      controlPlane.patchBot("azusa", {
         providerEndpointId: ollamaEp.id,
         fallbackChain: [{ provider: "claude" }]
       });
       scenario = "dropped";
-      const s3 = controlPlane.createSession({ botIds: ["ops"] });
+      const s3 = controlPlane.createSession({ botIds: ["azusa"] });
       const droppedEvents = await drain(controlPlane.sendMessage(s3.id, { content: "drop" }));
       const droppedDone = droppedEvents.find((event) => event.type === "turn_completed");
       expect(droppedDone?.type).toBe("turn_completed");

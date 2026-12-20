@@ -217,7 +217,7 @@ describe("pairing routes", () => {
     const device = await pair(url);
     const session = SessionRecordSchema.parse(
       await (
-        await send(`${url}/api/sessions`, "POST", { botIds: ["research"] }, device.headers)
+        await send(`${url}/api/sessions`, "POST", { botIds: ["mio"] }, device.headers)
       ).json()
     );
     const stream = await send(
@@ -272,7 +272,7 @@ describe("pairing routes", () => {
   it("refuses a request whose body arrives after the revocation", async () => {
     const url = await start();
     const device = await pair(url);
-    const body = JSON.stringify({ botIds: ["research"] });
+    const body = JSON.stringify({ botIds: ["mio"] });
     const request: ClientRequest = httpRequest(`${url}/api/sessions`, {
       method: "POST",
       headers: {

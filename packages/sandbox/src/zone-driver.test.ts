@@ -14,8 +14,8 @@ import {
   type SandboxClock
 } from "./index.js";
 
-const RESEARCH = asSecurityZoneId("zone-research");
-const OPS = asSecurityZoneId("zone-ops");
+const RESEARCH = asSecurityZoneId("zone-mio");
+const OPS = asSecurityZoneId("zone-azusa");
 
 interface FakeContainer {
   readonly name: string;
@@ -189,7 +189,9 @@ describe("zone isolation", () => {
       expect(await manager.wakeZone(zone.zoneId)).toMatchObject({ status: "running" });
     }
     const containers = [...runtime.containers.values()];
-    expect(new Set(containers.map((container) => container.name)).size).toBe(5);
+    expect(new Set(containers.map((container) => container.name)).size).toBe(
+      DEFAULT_SANDBOX_ZONES.length
+    );
     expect(containers.every((container) => container.spec.networkPolicy === "deny_all")).toBe(true);
     const tricky = ["a b", "a_b", "a/b", "A-b", "a-b", "a_20_b"].map((id) =>
       containerNameForZone(asSecurityZoneId(id))
@@ -201,14 +203,14 @@ describe("zone isolation", () => {
   it("revalidates an already-running zone on every wake and degrades if validation fails", async () => {
     const first = await manager.wakeZone(OPS);
     expect(first).toMatchObject({ status: "running" });
-    runtime.byZone("zone-ops").locks = 2;
+    runtime.byZone("zone-azusa").locks = 2;
     const second = await manager.wakeZone(OPS);
     expect(second).toMatchObject({
       status: "running",
       containerId: first.containerId,
       activeLocksCleared: 0
     });
-    expect(runtime.calls.filter((call) => call.startsWith("ensure:zone-ops:"))).toHaveLength(2);
+    expect(runtime.calls.filter((call) => call.startsWith("ensure:zone-azusa:"))).toHaveLength(2);
     runtime.failEnsureFor = OPS;
     await expect(manager.wakeZone(OPS)).rejects.toThrow("runtime crashed");
     expect(await manager.getZoneState(OPS)).toMatchObject({ status: "degraded" });
@@ -227,7 +229,7 @@ describe("zone isolation", () => {
   it("blocks injected reads of host secrets and of another zone's cookies", async () => {
     await manager.wakeZone(RESEARCH);
     await manager.wakeZone(OPS);
-    runtime.byZone("zone-ops").files.set("/workspace/cookies.sqlite", "ops-session-cookie");
+    runtime.byZone("zone-azusa").files.set("/workspace/cookies.sqlite", "ops-session-cookie");
 
     const environment = await manager.execInZone(RESEARCH, { argv: ["env"] });
     expect(environment.stdout).not.toMatch(/TOKEN|KEY|SECRET/);
@@ -270,10 +272,10 @@ describe("scripts", () => {
 });
 
 describe("zone fault isolation", () => {
-  it("keeps zone-ops executing while zone-research hangs, crashes, and recovers", async () => {
+  it("keeps zone-azusa executing while zone-mio hangs, crashes, and recovers", async () => {
     await manager.wakeZone(RESEARCH);
     await manager.wakeZone(OPS);
-    runtime.byZone("zone-ops").files.set("/workspace/session", "active");
+    runtime.byZone("zone-azusa").files.set("/workspace/session", "active");
     const opsContainer = (await manager.getZoneState(OPS)).containerId;
 
     const execute = runtime.execute;
@@ -299,10 +301,10 @@ describe("zone fault isolation", () => {
       containerId: opsContainer
     });
     expect((await manager.getZoneState(OPS)).lastError).toBeUndefined();
-    expect(runtime.calls.filter((call) => call.includes("zone-ops"))).toHaveLength(1);
+    expect(runtime.calls.filter((call) => call.includes("zone-azusa"))).toHaveLength(1);
 
     runtime.failEnsureFor = undefined;
-    runtime.byZone("zone-research").locks = 3;
+    runtime.byZone("zone-mio").locks = 3;
     expect(await manager.wakeZone(RESEARCH)).toMatchObject({
       status: "running",
       activeLocksCleared: 3
@@ -312,7 +314,7 @@ describe("zone fault isolation", () => {
   it("reports a container that died on its own as degraded, for that zone only", async () => {
     await manager.wakeZone(RESEARCH);
     await manager.wakeZone(OPS);
-    runtime.byZone("zone-research").status = "stopped";
+    runtime.byZone("zone-mio").status = "stopped";
     const states = new Map((await manager.listZones()).map((zone) => [zone.zoneId, zone.status]));
     expect(states.get(RESEARCH)).toBe("degraded");
     expect(states.get(OPS)).toBe("running");
@@ -350,7 +352,7 @@ describe("hibernation and policy", () => {
     expect(clock.timers.size).toBe(1);
     await manager.dispose();
     expect(clock.timers.size).toBe(0);
-    expect(runtime.byZone("zone-ops").status).toBe("hibernated");
+    expect(runtime.byZone("zone-azusa").status).toBe("hibernated");
     await expect(manager.wakeZone(OPS)).rejects.toThrow("shutting down");
   });
 
@@ -363,8 +365,8 @@ describe("hibernation and policy", () => {
     });
     expect(summary).toMatchObject({ status: "running", allowedHosts: ["api.github.com"] });
     expect(runtime.calls).toEqual([
-      "hibernate:zone-research",
-      "ensure:zone-research:allowlist_only:api.github.com"
+      "hibernate:zone-mio",
+      "ensure:zone-mio:allowlist_only:api.github.com"
     ]);
 
     expect(await manager.updateZonePolicy(RESEARCH, { networkPolicy: "deny_all" })).toMatchObject({

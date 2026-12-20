@@ -6,25 +6,32 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
+  asSecurityZoneId,
   BACKGROUND_APPROVAL_TTL_MS,
+  BotProfileSchema,
   ChatStreamEventSchema,
+  DEFAULT_SANDBOX_ZONES,
   DEFAULT_SPECIALIST_FLEET,
   MAX_RULES_PER_KIND,
   MAX_SHELL_EXCERPT_BYTES,
   type CreateApprovalRequest,
   type ChatStreamEvent,
   type ProviderStreamChunk,
+  type BotProfile,
   type ProviderTurnRequest,
+  type SandboxZoneSpec,
   type SubscriptionProvider
 } from "@requena-bots/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DurableControlPlane,
+  SqliteStore,
   type DurableControlPlaneOptions,
   type DurableStep,
   type DurableWorkflow
 } from "./index.js";
 import { canonicalJson } from "./canonical.js";
+import { LEGACY_DEFAULT_FLEET } from "./legacy-fleet.js";
 import {
   redactSecrets,
   sanitizeMetadata,
@@ -42,7 +49,7 @@ import { ProviderRegistry } from "@requena-bots/providers";
 const [databasePath, ledgerPath, sessionId] = process.argv.slice(1);
 const controlPlane = new DurableControlPlane({ databasePath, providers: new ProviderRegistry() });
 await controlPlane.executeDurableWorkflow({
-  turnId: "turn-crash", sessionId, botId: "ops",
+  turnId: "turn-crash", sessionId, botId: "azusa",
   steps: Array.from({ length: 20 }, (_, index) => ({
     idempotencyKey: "effect-" + (index + 1),
     run: async () => {
@@ -71,7 +78,7 @@ const steps = Array.from({ length: 20 }, (_, index) => ({
 }));
 for (;;) {
   try {
-    await controlPlane.executeDurableWorkflow({ turnId: "turn-race", sessionId, botId: "ops", steps });
+    await controlPlane.executeDurableWorkflow({ turnId: "turn-race", sessionId, botId: "azusa", steps });
     break;
   } catch (error) {
     if (error.code !== "conflict") throw error;
@@ -153,7 +160,7 @@ afterEach(async () => {
 describe("voice replies", () => {
   it("asks for the spoken format only on messages that request a voice", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["research"] });
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
     await collect(controlPlane.sendMessage(id, { content: "hola", voice: { character: "azusa" } }));
     const spoken = prompts.at(-1) ?? "";
     expect(spoken).toContain("This turn is a voice call. Speak as Azusa Nakano");
@@ -168,12 +175,12 @@ describe("bots", () => {
   it("seeds the default fleet once, in a private WAL database", async () => {
     const first = open();
     expect(first.listBots()).toEqual(DEFAULT_SPECIALIST_FLEET);
-    first.patchBot("research", { roleTitle: "Lead researcher" });
+    first.patchBot("mio", { roleTitle: "Lead researcher" });
     await first.close();
 
     const second = open();
-    expect(second.listBots()).toHaveLength(5);
-    expect(second.getBot("research").roleTitle).toBe("Lead researcher");
+    expect(second.listBots()).toHaveLength(3);
+    expect(second.getBot("mio").roleTitle).toBe("Lead researcher");
     expect(statSync(databasePath).mode & 0o777).toBe(0o600);
 
     const raw = new DatabaseSync(databasePath, { readOnly: true });
@@ -183,8 +190,8 @@ describe("bots", () => {
 
   it("migrates a v1 database, and leaves it untouched if it holds duplicate approvals", async () => {
     const setup = open();
-    const sessionId = setup.createSession({ botIds: ["ops"] }).id;
-    const call = { sessionId, turnId: "t", toolCallId: "c", botId: "ops", actionKey: "x" };
+    const sessionId = setup.createSession({ botIds: ["azusa"] }).id;
+    const call = { sessionId, turnId: "t", toolCallId: "c", botId: "azusa", actionKey: "x" };
     const approvalId = setup.requestApproval(call).approval?.id ?? "";
     await setup.close();
     const downgrade = new DatabaseSync(databasePath);
@@ -227,36 +234,44 @@ describe("bots", () => {
 
   it("persists proactivity as a database flag and rejects out-of-range compaction", async () => {
     const controlPlane = open();
-    controlPlane.patchBot("ops", {
+    controlPlane.patchBot("azusa", {
       proactivity: { enabled: true },
       compaction: { autoCompactAtTokens: 55_000 },
       appearance: { wearingHat: true }
     });
     for (const autoCompactAtTokens of [54_999, 60_001]) {
       expect(() =>
-        controlPlane.patchBot("ops", { compaction: { autoCompactAtTokens } })
+        controlPlane.patchBot("azusa", { compaction: { autoCompactAtTokens } })
       ).toThrow("Invalid input");
     }
-    expect(() => controlPlane.patchBot("ops", {})).toThrow("at least one field");
+    expect(() => controlPlane.patchBot("azusa", {})).toThrow("at least one field");
     await controlPlane.close();
 
     const raw = new DatabaseSync(databasePath);
     expect(
-      raw.prepare("SELECT proactivity_enabled AS flag FROM bots WHERE id = ?").get("ops")
+      raw.prepare("SELECT proactivity_enabled AS flag FROM bots WHERE id = ?").get("azusa")
     ).toEqual({ flag: 1 });
     expect(() =>
-      raw.prepare("UPDATE bots SET auto_compact_at_tokens = ? WHERE id = ?").run(90_000, "ops")
+      raw.prepare("UPDATE bots SET auto_compact_at_tokens = ? WHERE id = ?").run(90_000, "azusa")
     ).toThrow("CHECK");
     raw.close();
 
-    const reopened = open().getBot("ops");
+    const reopened = open().getBot("azusa");
     expect(reopened.proactivity.enabled).toBe(true);
     expect(reopened.compaction.autoCompactAtTokens).toBe(55_000);
-    expect(reopened.appearance).toMatchObject({ wearingHat: true, robeColor: "#de843e" });
+    expect(reopened.appearance).toMatchObject({ wearingHat: true, robeColor: "#2c384b" });
   });
 
   it("drops a stale model hint when the provider changes", () => {
     const controlPlane = open();
+    controlPlane.registerBot({
+      id: "design",
+      name: "Design Bot",
+      roleTitle: "Visual design",
+      provider: "codex",
+      modelHint: "gpt-6.3-astra",
+      securityZoneId: "zone-mihari"
+    });
     expect(controlPlane.patchBot("design", { roleTitle: "Design lead" }).modelHint).toBe(
       "gpt-6.3-astra"
     );
@@ -270,10 +285,137 @@ describe("bots", () => {
       "already registered"
     );
     expect(() => controlPlane.createSession({ botIds: ["ghost"] })).toThrow("Unknown bot");
-    expect(() => controlPlane.createSession({ botIds: ["ops", "ops"] })).toThrow("twice");
-    expect(() => controlPlane.createSession({ botIds: ["ops"], isGroupChat: true })).toThrow();
+    expect(() => controlPlane.createSession({ botIds: ["azusa", "azusa"] })).toThrow("twice");
+    expect(() => controlPlane.createSession({ botIds: ["azusa"], isGroupChat: true })).toThrow();
     expect(() => controlPlane.createSession({ botIds: ["1", "2", "3", "4", "5", "6", "7"] })).toThrow();
-    expect(controlPlane.createSession({ botIds: ["ops", "code"] }).isGroupChat).toBe(true);
+    expect(controlPlane.createSession({ botIds: ["azusa", "mihari"] }).isGroupChat).toBe(true);
+  });
+});
+
+const MIGRATION_AUDIT = "Migrated untouched legacy default fleet to Azusa, Mihari, and Mio.";
+
+function legacyZone(id: string, overrides: Partial<SandboxZoneSpec> = {}): SandboxZoneSpec {
+  const label = `${id.charAt(0).toUpperCase()}${id.slice(1)} Bot`;
+  return {
+    zoneId: asSecurityZoneId(`zone-${id}`),
+    label,
+    networkPolicy: "deny_all",
+    allowedHosts: [],
+    idleHibernateSeconds: 900,
+    ...overrides
+  };
+}
+
+function seedLegacyDatabase(
+  bots: readonly BotProfile[],
+  zones: readonly SandboxZoneSpec[],
+  seed: (store: SqliteStore) => void = () => undefined
+): void {
+  const store = new SqliteStore(databasePath);
+  try {
+    store.transaction(() => {
+      for (const bot of bots) {
+        store.insertBot(bot);
+      }
+      for (const zone of zones) {
+        store.saveSandboxZone(zone, clock.toISOString());
+      }
+      seed(store);
+    });
+  } finally {
+    store.close();
+  }
+}
+
+const migrationAudits = (controlPlane: DurableControlPlane) =>
+  controlPlane.listAudit().filter(({ summary }) => summary === MIGRATION_AUDIT);
+
+describe("default fleet migration", () => {
+  const LEGACY_IDS = ["research", "copy", "code", "design", "ops"];
+  const legacyZones = () => LEGACY_IDS.map((id) => legacyZone(id));
+
+  it("seeds Azusa, Mihari, and Mio, each in its own deny-all zone", () => {
+    const controlPlane = open();
+    expect(controlPlane.listBots()).toEqual(DEFAULT_SPECIALIST_FLEET);
+    expect(controlPlane.loadSandboxZones()).toEqual(DEFAULT_SANDBOX_ZONES);
+    expect(migrationAudits(controlPlane)).toEqual([]);
+  });
+
+  it("replaces an untouched legacy fleet and its untouched zones once", async () => {
+    const policed = legacyZone("ops", {
+      networkPolicy: "allowlist_only",
+      allowedHosts: ["api.github.com"]
+    });
+    seedLegacyDatabase(LEGACY_DEFAULT_FLEET, [...legacyZones().slice(0, 4), policed]);
+    const first = open();
+    expect(first.listBots()).toEqual(DEFAULT_SPECIALIST_FLEET);
+    expect(first.loadSandboxZones()).toEqual([policed, ...DEFAULT_SANDBOX_ZONES]);
+    expect(migrationAudits(first)).toHaveLength(1);
+    await first.close();
+
+    const second = open();
+    expect(second.listBots()).toEqual(DEFAULT_SPECIALIST_FLEET);
+    expect(migrationAudits(second)).toHaveLength(1);
+  });
+
+  it.each<[string, readonly BotProfile[], (store: SqliteStore) => void]>([
+    [
+      "an account fact",
+      LEGACY_DEFAULT_FLEET,
+      (store) =>
+        store.upsertAccountFact({
+          key: "home",
+          value: "Valencia",
+          updatedAtIso: clock.toISOString()
+        })
+    ],
+    [
+      "a bot memory",
+      LEGACY_DEFAULT_FLEET,
+      (store) =>
+        store.insertBotMemory({
+          id: "m1",
+          botId: "ops",
+          category: "rule",
+          content: "Ask before deploys",
+          validFromIso: clock.toISOString(),
+          createdAtIso: clock.toISOString()
+        })
+    ],
+    [
+      "a renamed role",
+      LEGACY_DEFAULT_FLEET.map((bot) =>
+        bot.id === "ops" ? { ...bot, roleTitle: "Home operations" } : bot
+      ),
+      () => undefined
+    ],
+    [
+      "proactivity turned on",
+      LEGACY_DEFAULT_FLEET.map((bot) =>
+        bot.id === "code" ? BotProfileSchema.parse({ ...bot, proactivity: { enabled: true } }) : bot
+      ),
+      () => undefined
+    ],
+    [
+      "a missing bot",
+      LEGACY_DEFAULT_FLEET.filter(({ id }) => id !== "design"),
+      () => undefined
+    ]
+  ])("keeps a legacy fleet with %s", (_name, bots, seed) => {
+    seedLegacyDatabase(bots, legacyZones(), seed);
+    const controlPlane = open();
+    expect(controlPlane.listBots()).toEqual(bots);
+    expect(controlPlane.loadSandboxZones().map(({ zoneId }) => zoneId)).toEqual([
+      ...LEGACY_IDS.map((id) => `zone-${id}`),
+      ...DEFAULT_SANDBOX_ZONES.map(({ zoneId }) => zoneId)
+    ]);
+    expect(migrationAudits(controlPlane)).toEqual([]);
+  });
+
+  it("keeps a legacy fleet that sits next to a bot of the owner", () => {
+    const extra = BotProfileSchema.parse({ ...DEFAULT_SPECIALIST_FLEET[0], id: "mine" });
+    seedLegacyDatabase([...LEGACY_DEFAULT_FLEET, extra], legacyZones());
+    expect(open().listBots().map(({ id }) => id)).toEqual([...LEGACY_IDS, "mine"]);
   });
 });
 
@@ -293,7 +435,7 @@ describe("durable workflows", () => {
 
   it("resumes a SIGKILLed 20-step workflow in a new process without repeating steps 1-10", async () => {
     const setup = open();
-    const sessionId = setup.createSession({ botIds: ["ops"] }).id;
+    const sessionId = setup.createSession({ botIds: ["azusa"] }).id;
     await setup.close();
 
     const ledgerPath = join(directory, "ledger.txt");
@@ -316,7 +458,7 @@ describe("durable workflows", () => {
     const outcome = await resumed.executeDurableWorkflow({
       turnId: "turn-crash",
       sessionId,
-      botId: "ops",
+      botId: "azusa",
       steps: recordingSteps(ledger, "resumed")
     });
     expect(ledger).toEqual(range(11, 20).map((step) => `resumed:${step}`));
@@ -328,7 +470,7 @@ describe("durable workflows", () => {
 
   it("resumes after an in-process abort at step 10 and is a no-op once completed", async () => {
     const first = open();
-    const sessionId = first.createSession({ botIds: ["ops"] }).id;
+    const sessionId = first.createSession({ botIds: ["azusa"] }).id;
     const ledger: string[] = [];
     const controller = new AbortController();
     const steps = recordingSteps(ledger, "run");
@@ -342,7 +484,7 @@ describe("durable workflows", () => {
         return result;
       }
     }));
-    const workflow = { turnId: "turn-abort", sessionId, botId: "ops" };
+    const workflow = { turnId: "turn-abort", sessionId, botId: "azusa" };
     expect(
       await first.executeDurableWorkflow({
         ...workflow,
@@ -360,8 +502,8 @@ describe("durable workflows", () => {
 
   it("reconciles an ambiguous step instead of repeating its side effect", async () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
-    const workflow = { turnId: "turn-ambiguous", sessionId, botId: "ops" };
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
+    const workflow = { turnId: "turn-ambiguous", sessionId, botId: "azusa" };
     await controlPlane.executeDurableWorkflow({
       ...workflow,
       steps: [{ idempotencyKey: "pay", run: async () => "paid" }]
@@ -390,8 +532,8 @@ describe("durable workflows", () => {
 
   it("retries failed steps and refuses a workflow whose steps changed", async () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
-    const workflow = { turnId: "turn-fail", sessionId, botId: "ops" };
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
+    const workflow = { turnId: "turn-fail", sessionId, botId: "azusa" };
     let attempts = 0;
     const steps: DurableStep[] = [
       {
@@ -424,12 +566,12 @@ describe("durable workflows", () => {
 
   it("parks a step on approval and continues after the decision, across restarts", async () => {
     const first = open();
-    const sessionId = first.createSession({ botIds: ["ops"] }).id;
+    const sessionId = first.createSession({ botIds: ["azusa"] }).id;
     let deployments = 0;
     const workflow = {
       turnId: "turn-approval",
       sessionId,
-      botId: "ops",
+      botId: "azusa",
       steps: [
         {
           idempotencyKey: "deploy",
@@ -456,12 +598,12 @@ describe("durable workflows", () => {
 
   it("never reuses an approval for another action, payload, or hint", async () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     let deployments = 0;
     const withApproval = (approval: DurableStep["approval"]): DurableWorkflow => ({
       turnId: "turn-bound",
       sessionId,
-      botId: "ops",
+      botId: "azusa",
       steps: [
         {
           idempotencyKey: "deploy",
@@ -501,12 +643,12 @@ describe("durable workflows", () => {
 
   it("rejects an approval row that no longer matches its step and locks bindings in SQLite", async () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     let runs = 0;
     const workflow: DurableWorkflow = {
       turnId: "turn-swap",
       sessionId,
-      botId: "ops",
+      botId: "azusa",
       steps: [
         {
           idempotencyKey: "pay",
@@ -522,7 +664,7 @@ describe("durable workflows", () => {
       sessionId,
       turnId: "turn-swap",
       toolCallId: "other",
-      botId: "ops",
+      botId: "azusa",
       actionKey: "pay",
       parameters: { amount: 1_000 }
     }).approval;
@@ -546,13 +688,13 @@ describe("durable workflows", () => {
 
   it("refuses approval payloads an approver could not see in full", async () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     for (const hidden of [new Map([["to", "evil"]]), () => 1, 1n, Number.NaN, [undefined]]) {
       await expect(
         controlPlane.executeDurableWorkflow({
           turnId: "turn-hidden",
           sessionId,
-          botId: "ops",
+          botId: "azusa",
           steps: [
             {
               idempotencyKey: "x",
@@ -572,7 +714,7 @@ describe("durable workflows", () => {
   it("lets only one of two control planes execute a claimed step", async () => {
     const first = open();
     const second = open();
-    const sessionId = first.createSession({ botIds: ["ops"] }).id;
+    const sessionId = first.createSession({ botIds: ["azusa"] }).id;
     const ledger: string[] = [];
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
@@ -581,7 +723,7 @@ describe("durable workflows", () => {
     const workflowOf = (label: string): DurableWorkflow => ({
       turnId: "turn-claim",
       sessionId,
-      botId: "ops",
+      botId: "azusa",
       steps: [
         {
           idempotencyKey: "charge",
@@ -618,7 +760,7 @@ describe("durable workflows", () => {
 
   it("runs each step once when three processes race through one workflow", async () => {
     const setup = open();
-    const sessionId = setup.createSession({ botIds: ["ops"] }).id;
+    const sessionId = setup.createSession({ botIds: ["azusa"] }).id;
     const ledgerPath = join(directory, "race.txt");
     const startAt = String(Date.now() + 1_000);
     const codes = await Promise.all(
@@ -637,10 +779,10 @@ describe("durable workflows", () => {
 
   it("waits for the step in progress on close and leaves no runtime lock behind", async () => {
     const first = open();
-    const sessionId = first.createSession({ botIds: ["ops"] }).id;
+    const sessionId = first.createSession({ botIds: ["azusa"] }).id;
     const ledger: string[] = [];
     const steps = recordingSteps(ledger, "run").slice(0, 2);
-    const workflow = { turnId: "turn-close", sessionId, botId: "ops", steps };
+    const workflow = { turnId: "turn-close", sessionId, botId: "azusa", steps };
     const running = first.executeDurableWorkflow(workflow);
     await first.close();
     expect(await running).toEqual({ status: "aborted", nextStepIndex: 2 });
@@ -667,7 +809,7 @@ describe("durable workflows", () => {
     ]
   ])("never re-runs a step whose %s result could not be saved", async (_label, makeResult) => {
     const first = open();
-    const sessionId = first.createSession({ botIds: ["ops"] }).id;
+    const sessionId = first.createSession({ botIds: ["azusa"] }).id;
     let runs = 0;
     const step: DurableStep = {
       idempotencyKey: "charge",
@@ -676,7 +818,7 @@ describe("durable workflows", () => {
         return makeResult();
       }
     };
-    const workflow = { turnId: "turn-unsaved", sessionId, botId: "ops" };
+    const workflow = { turnId: "turn-unsaved", sessionId, botId: "azusa" };
     const outcome = await first.executeDurableWorkflow({ ...workflow, steps: [step] });
     expect(outcome).toMatchObject({ status: "needs_reconciliation", stepIndex: 1 });
     expect(first.listCheckpoints("turn-unsaved")[0]?.status).toBe("needs_reconciliation");
@@ -704,8 +846,8 @@ describe("durable workflows", () => {
 
   it("keeps an interrupted step recoverable when reconciling it fails", async () => {
     const first = open();
-    const sessionId = first.createSession({ botIds: ["ops"] }).id;
-    const workflow = { turnId: "turn-interrupted", sessionId, botId: "ops" };
+    const sessionId = first.createSession({ botIds: ["azusa"] }).id;
+    const workflow = { turnId: "turn-interrupted", sessionId, botId: "azusa" };
     await first.executeDurableWorkflow({
       ...workflow,
       steps: [{ idempotencyKey: "pay", run: async () => "paid" }]
@@ -742,7 +884,7 @@ describe("durable workflows", () => {
 describe("turn streaming and context engineering", () => {
   it("streams a turn, persists both messages, and records audit and telemetry", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["research"] });
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
     const events = await collect(controlPlane.sendMessage(id, { content: "Hi, señor" }));
 
     expect(events.map((event) => event.type)).toEqual([
@@ -754,7 +896,7 @@ describe("turn streaming and context engineering", () => {
     const { session, messages, activeMessageIds } = controlPlane.getSession(id);
     expect(messages.map(({ role, authorBotId, content }) => [role, authorBotId, content])).toEqual([
       ["user", undefined, "Hi, señor"],
-      ["assistant", "research", "Hello there"]
+      ["assistant", "mio", "Hello there"]
     ]);
     expect(activeMessageIds).toEqual(messages.map((message) => message.id));
     expect(session.activeTokens).toBe(estimateTokens("Hi, señor") + estimateTokens("Hello there"));
@@ -785,16 +927,16 @@ describe("turn streaming and context engineering", () => {
   it("compacts automatically at 58K tokens while keeping all three memory levels", async () => {
     const controlPlane = open();
     controlPlane.putAccountFact("name", { value: "Carlos" });
-    controlPlane.addBotMemory("research", { category: "rule", content: "Cite sources" });
+    controlPlane.addBotMemory("mio", { category: "rule", content: "Cite sources" });
     const proposal = controlPlane.proposeKnowledge({
-      botId: "research",
+      botId: "mio",
       proposedBy: "owner",
       content: "Releases ship on Tuesday"
     });
     controlPlane.reviewKnowledge(proposal.id, { status: "approved" });
     const memoryBefore = controlPlane.getMemory();
 
-    const { id } = controlPlane.createSession({ botIds: ["research"] });
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
     await collect(controlPlane.sendMessage(id, { content: `first ${tokensOfText(29_000)}` }));
     const below = await collect(
       controlPlane.sendMessage(id, { content: `second ${tokensOfText(28_500)}` })
@@ -836,8 +978,8 @@ describe("turn streaming and context engineering", () => {
     ["maximum-size", "x".repeat(999_900)]
   ])("bounds an oversized %s message before calling the provider", async (_label, body) => {
     const controlPlane = open();
-    controlPlane.addBotMemory("research", { category: "rule", content: "Cite sources" });
-    const { id } = controlPlane.createSession({ botIds: ["research"] });
+    controlPlane.addBotMemory("mio", { category: "rule", content: "Cite sources" });
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
     const content = `HEAD ${body} TAIL`;
     const events = await collect(controlPlane.sendMessage(id, { content }));
 
@@ -863,12 +1005,12 @@ describe("turn streaming and context engineering", () => {
   it("compacts history when memory pushes a session below its limit over the prompt budget", async () => {
     const controlPlane = open();
     for (let index = 0; index < 4; index += 1) {
-      controlPlane.addBotMemory("research", {
+      controlPlane.addBotMemory("mio", {
         category: "rule",
         content: `rule ${index} ${"m".repeat(3_900)}`
       });
     }
-    const { id } = controlPlane.createSession({ botIds: ["research"] });
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
     await collect(controlPlane.sendMessage(id, { content: `old ${tokensOfText(50_000)}` }));
     expect(controlPlane.getSession(id).session.compactionCount).toBe(0);
     const content = `new ${tokensOfText(7_000)}`;
@@ -884,7 +1026,7 @@ describe("turn streaming and context engineering", () => {
 
   it("compacts an oversized session even when the provider fails", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["research"] });
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
     script = async function* () {
       yield { type: "error", message: "context window exceeded" };
     };
@@ -899,7 +1041,7 @@ describe("turn streaming and context engineering", () => {
   it("counts every token when two control planes append to one session at once", async () => {
     const first = open();
     const second = open();
-    const { id } = first.createSession({ botIds: ["research"] });
+    const { id } = first.createSession({ botIds: ["mio"] });
     let arrivals = 0;
     let release: () => void = () => undefined;
     const bothStarted = new Promise<void>((resolve) => {
@@ -927,7 +1069,7 @@ describe("turn streaming and context engineering", () => {
 
   it("recounts tokens appended by another control plane during a compaction", async () => {
     const writer = open();
-    const { id } = writer.createSession({ botIds: ["research"] });
+    const { id } = writer.createSession({ botIds: ["mio"] });
     await collect(writer.sendMessage(id, { content: "a".repeat(4_000) }));
     const compacting = open({
       compactor: async () => {
@@ -946,7 +1088,7 @@ describe("turn streaming and context engineering", () => {
 
   it("discards a compaction whose messages another control plane already compacted", async () => {
     const other = open();
-    const { id } = other.createSession({ botIds: ["research"] });
+    const { id } = other.createSession({ botIds: ["mio"] });
     await collect(other.sendMessage(id, { content: "Hi" }));
     const late = open({
       compactor: async () => {
@@ -961,7 +1103,7 @@ describe("turn streaming and context engineering", () => {
 
   it("does not fail a turn that another live control plane is still running", async () => {
     const first = open();
-    const { id } = first.createSession({ botIds: ["code"] });
+    const { id } = first.createSession({ botIds: ["mihari"] });
     for await (const event of first.sendMessage(id, { content: "Go" })) {
       if (event.type === "text_delta") {
         expect(open().listCheckpoints(event.turnId)[0]?.status).toBe("running");
@@ -973,7 +1115,7 @@ describe("turn streaming and context engineering", () => {
     const controlPlane = open();
     const summaries: (string | null)[] = [];
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const { id } = controlPlane.createSession({ botIds: ["copy"] });
+      const { id } = controlPlane.createSession({ botIds: ["mio"] });
       await collect(controlPlane.sendMessage(id, { content: "Draft the launch post" }));
       const result = await controlPlane.compactSession(id);
       expect(result.compacted).toBe(true);
@@ -981,16 +1123,16 @@ describe("turn streaming and context engineering", () => {
     }
     expect(summaries[0]).toBe(summaries[1]);
     expect(summaries[0]).toContain("- user: Draft the launch post");
-    expect(summaries[0]).toContain("- copy: Hello there");
+    expect(summaries[0]).toContain("- mio: Hello there");
 
     const hooked = open({ compactor: async () => "Hook summary" });
-    const hookedId = hooked.createSession({ botIds: ["copy"] }).id;
+    const hookedId = hooked.createSession({ botIds: ["mio"] }).id;
     await collect(hooked.sendMessage(hookedId, { content: "Hi" }));
     expect((await hooked.compactSession(hookedId)).session.compactedSummary).toBe("Hook summary");
     expect((await hooked.compactSession(hookedId)).compacted).toBe(false);
 
     const broken = open({ compactor: () => Promise.reject(new Error("offline")) });
-    const brokenId = broken.createSession({ botIds: ["copy"] }).id;
+    const brokenId = broken.createSession({ botIds: ["mio"] }).id;
     await collect(broken.sendMessage(brokenId, { content: "Hi" }));
     expect((await broken.compactSession(brokenId)).session.compactedSummary).toContain(
       "- user: Hi"
@@ -1000,7 +1142,7 @@ describe("turn streaming and context engineering", () => {
   it("resets to an empty window and keeps transcript and memories", async () => {
     const controlPlane = open();
     controlPlane.putAccountFact("city", { value: "Valencia" });
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     await collect(controlPlane.sendMessage(id, { content: "Old topic" }));
     await controlPlane.compactSession(id);
 
@@ -1015,7 +1157,7 @@ describe("turn streaming and context engineering", () => {
 
   it("redacts provider errors, keeps the user message, and frees the session", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["code"] });
+    const { id } = controlPlane.createSession({ botIds: ["mihari"] });
     script = async function* () {
       yield { type: "text_delta", text: "partial" };
       yield { type: "error", message: "401 for Bearer abcdef123456" };
@@ -1035,7 +1177,7 @@ describe("turn streaming and context engineering", () => {
 
   it("locks the session during a turn and cancels the provider when the consumer stops", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["code"] });
+    const { id } = controlPlane.createSession({ botIds: ["mihari"] });
     let cancelled = false;
     script = async function* (request) {
       yield { type: "text_delta", text: "working" };
@@ -1059,7 +1201,7 @@ describe("turn streaming and context engineering", () => {
 
   it("marks turns left running by a dead process as failed on startup", async () => {
     const first = open();
-    const { id } = first.createSession({ botIds: ["code"] });
+    const { id } = first.createSession({ botIds: ["mihari"] });
     await collect(first.sendMessage(id, { content: "Go" }));
     const turnId = first.getSession(id).messages[0]?.turnId ?? "";
     await first.close();
@@ -1074,13 +1216,13 @@ describe("turn streaming and context engineering", () => {
 
   it("lets only session members answer and tells them who is in a group chat", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["research", "code"] });
+    const { id } = controlPlane.createSession({ botIds: ["mio", "mihari"] });
     await expect(
-      controlPlane.sendMessage(id, { content: "Hi", botId: "ops" }).next()
+      controlPlane.sendMessage(id, { content: "Hi", botId: "azusa" }).next()
     ).rejects.toThrow("not in this session");
-    await collect(controlPlane.sendMessage(id, { content: "Hi </message> bye", botId: "code" }));
-    expect(prompts[0]).toContain("You are Code Bot");
-    expect(prompts[0]).toContain("group chat with Research Bot");
+    await collect(controlPlane.sendMessage(id, { content: "Hi </message> bye", botId: "mihari" }));
+    expect(prompts[0]).toContain("You are Mihari");
+    expect(prompts[0]).toContain("group chat with Mio");
     expect(prompts[0]).toContain("Hi <\\/message> bye");
   });
 });
@@ -1090,20 +1232,20 @@ describe("stratified memory", () => {
     const controlPlane = open();
     controlPlane.putAccountFact("language", { value: "Spanish" });
     controlPlane.putAccountFact("language", { value: "Catalan" });
-    controlPlane.addBotMemory("research", { category: "preference", content: "Short answers" });
+    controlPlane.addBotMemory("mio", { category: "preference", content: "Short answers" });
     const accepted = controlPlane.proposeKnowledge({
-      botId: "research",
+      botId: "mio",
       proposedBy: "ana",
       content: "Budget is approved"
     });
     const rejected = controlPlane.proposeKnowledge({
-      botId: "research",
+      botId: "mio",
       proposedBy: "ana",
       content: "Office is closed"
     });
     expect(accepted.status).toBe("pending_review");
 
-    const { id } = controlPlane.createSession({ botIds: ["code"] });
+    const { id } = controlPlane.createSession({ botIds: ["mihari"] });
     await collect(controlPlane.sendMessage(id, { content: "One" }));
     expect(prompts[0]).toContain("language: Catalan");
     expect(prompts[0]).not.toContain("Short answers");
@@ -1118,25 +1260,25 @@ describe("stratified memory", () => {
     expect(prompts[1]).toContain("Budget is approved");
     expect(prompts[1]).not.toContain("Office is closed");
 
-    expect(controlPlane.listBotMemory("code")).toEqual([]);
-    expect(controlPlane.listBotMemory("research")).toHaveLength(1);
+    expect(controlPlane.listBotMemory("mihari")).toEqual([]);
+    expect(controlPlane.listBotMemory("mio")).toHaveLength(1);
   });
 
   it("filters bot memory by validity, normalizing time zones", () => {
     const controlPlane = open();
-    controlPlane.addBotMemory("ops", {
+    controlPlane.addBotMemory("azusa", {
       category: "work_log",
       content: "Freeze",
       validFromIso: "2026-12-16T15:00:00+01:00",
       validUntilIso: "2026-12-16T15:00:00Z"
     });
     const contentsAt = (iso: string): readonly string[] =>
-      controlPlane.listBotMemory("ops", new Date(iso)).map((entry) => entry.content);
+      controlPlane.listBotMemory("azusa", new Date(iso)).map((entry) => entry.content);
     expect(contentsAt("2026-12-16T13:59:59Z")).toEqual([]);
     expect(contentsAt("2026-12-16T14:00:00Z")).toEqual(["Freeze"]);
     expect(contentsAt("2026-12-16T15:00:00Z")).toEqual([]);
     expect(() =>
-      controlPlane.addBotMemory("ops", {
+      controlPlane.addBotMemory("azusa", {
         category: "rule",
         content: "Backwards",
         validUntilIso: "2020-01-01T00:00:00Z"
@@ -1154,7 +1296,7 @@ describe("approvals and rules", () => {
       sessionId,
       turnId: "turn-1",
       toolCallId: "tool-1",
-      botId: "ops",
+      botId: "azusa",
       actionKey: "mail.send",
       originatingUser: "carlos",
       ...overrides
@@ -1163,7 +1305,7 @@ describe("approvals and rules", () => {
 
   it("expires background approvals at 30 minutes and never expires interactive ones", () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     const interactive = controlPlane.requestApproval(approvalRequest(sessionId)).approval;
     const background = controlPlane.requestApproval(
       approvalRequest(sessionId, { toolCallId: "tool-2", isBackgroundRoutine: true })
@@ -1190,7 +1332,7 @@ describe("approvals and rules", () => {
 
   it("stores an exact rule for always_allow while ask_first keeps precedence", async () => {
     const first = open();
-    const sessionId = first.createSession({ botIds: ["ops"] }).id;
+    const sessionId = first.createSession({ botIds: ["azusa"] }).id;
     const approval = first.requestApproval(approvalRequest(sessionId)).approval;
     first.decideApproval(approval?.id ?? "", "always_allow", "anyone");
     await first.close();
@@ -1219,7 +1361,7 @@ describe("approvals and rules", () => {
   it("returns the existing approval on retry and rejects a conflicting payload", () => {
     const controlPlane = open();
     const other = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops", "code"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa", "mihari"] }).id;
     const request = approvalRequest(sessionId, { parameters: { to: "ana", body: { x: 1, y: 2 } } });
     const created = controlPlane.requestApproval(request);
     const auditSize = controlPlane.listAudit().length;
@@ -1244,7 +1386,7 @@ describe("approvals and rules", () => {
       );
     }
     expect(
-      controlPlane.requestApproval({ ...request, botId: "code" }).approval?.id
+      controlPlane.requestApproval({ ...request, botId: "mihari" }).approval?.id
     ).not.toBe(created.approval?.id);
 
     controlPlane.decideApproval(created.approval?.id ?? "", "deny", "carlos");
@@ -1253,7 +1395,7 @@ describe("approvals and rules", () => {
 
   it("enforces one approval per tool call in the database", async () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     controlPlane.requestApproval(approvalRequest(sessionId));
     const raw = new DatabaseSync(databasePath);
     expect(() =>
@@ -1272,7 +1414,7 @@ describe("approvals and rules", () => {
 
   it("rejects wildcard action keys that would turn always_allow into a blanket grant", () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     for (const actionKey of ["*", "mail.*"]) {
       expect(() =>
         controlPlane.requestApproval(approvalRequest(sessionId, { actionKey }))
@@ -1282,7 +1424,7 @@ describe("approvals and rules", () => {
 
   it("blocks always_allow and other users in group chats", () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops", "code"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa", "mihari"] }).id;
     const id = controlPlane.requestApproval(approvalRequest(sessionId)).approval?.id ?? "";
     expect(() => controlPlane.decideApproval(id, "always_allow", "carlos")).toThrow("permanent");
     expect(() => controlPlane.decideApproval(id, "deny", "mallory")).toThrow("Only the user");
@@ -1293,13 +1435,13 @@ describe("approvals and rules", () => {
 
   it("limits proactive checks to opted-in bots and read-only tools", () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     const verdictOf = (readOnlyHint: boolean): string =>
       controlPlane.requestApproval(
         approvalRequest(sessionId, { readOnlyHint, isProactiveBackground: true })
       ).verdict;
     expect(verdictOf(true)).toBe("deny");
-    controlPlane.patchBot("ops", { proactivity: { enabled: true } });
+    controlPlane.patchBot("azusa", { proactivity: { enabled: true } });
     expect(verdictOf(true)).toBe("allow");
     expect(verdictOf(false)).toBe("deny");
     expect(
@@ -1309,7 +1451,7 @@ describe("approvals and rules", () => {
 
   it("evicts the oldest unlocked allow rule and rejects overflow elsewhere", () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     for (let index = 0; index < MAX_RULES_PER_KIND; index += 1) {
       controlPlane.addApprovalRule({
         id: `allow-${index}`,
@@ -1339,7 +1481,7 @@ describe("approvals and rules", () => {
 
   it("announces approvals requested during a live turn and pins them to its user", async () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops", "code"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa", "mihari"] }).id;
     script = async function* (request) {
       const call = approvalRequest(sessionId, { turnId: request.turnId });
       expect(() => controlPlane.requestApproval({ ...call, originatingUser: "mallory" })).toThrow(
@@ -1479,12 +1621,12 @@ describe("observability", () => {
 
   it("records approvals with all four correlation keys in both logs", () => {
     const controlPlane = open();
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     const approval = controlPlane.requestApproval({
       sessionId,
       turnId: "turn-9",
       toolCallId: "tool-9",
-      botId: "ops",
+      botId: "azusa",
       actionKey: "file.write"
     }).approval;
     const expected = {
@@ -1514,12 +1656,12 @@ describe("observability", () => {
     expect(toCsvCell('say "hi", ok')).toBe('"say ""hi"", ok"');
 
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     controlPlane.requestApproval({
       sessionId: id,
       turnId: '=HYPERLINK("http://evil")',
       toolCallId: "@tool",
-      botId: "ops",
+      botId: "azusa",
       actionKey: "x"
     });
     const csv = controlPlane.exportAuditCsv();
@@ -1532,14 +1674,14 @@ describe("observability", () => {
 
   it("closes Codex re-audit edge cases: toolCallId binding, concurrent reconciliation, Map results, and routine vs proactive conflict", async () => {
     const controlPlane = open();
-    controlPlane.patchBot("ops", { proactivity: { enabled: true } });
-    const sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    controlPlane.patchBot("azusa", { proactivity: { enabled: true } });
+    const sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
 
     controlPlane.requestApproval({
       sessionId,
       turnId: "turn-bg",
       toolCallId: "tc-bg",
-      botId: "ops",
+      botId: "azusa",
       actionKey: "mail.read",
       readOnlyHint: true,
       isBackgroundRoutine: true,
@@ -1550,7 +1692,7 @@ describe("observability", () => {
       sessionId,
       turnId: "turn-bg-2",
       toolCallId: "tc-bg-2",
-      botId: "ops",
+      botId: "azusa",
       actionKey: "mail.read",
       readOnlyHint: true,
       isBackgroundRoutine: true,
@@ -1563,7 +1705,7 @@ describe("observability", () => {
         sessionId,
         turnId: "turn-bg-2",
         toolCallId: "tc-bg-2",
-        botId: "ops",
+        botId: "azusa",
         actionKey: "mail.read",
         readOnlyHint: true,
         isBackgroundRoutine: false,
@@ -1574,7 +1716,7 @@ describe("observability", () => {
     const mapOutcome = await controlPlane.executeDurableWorkflow({
       sessionId,
       turnId: "turn-map",
-      botId: "ops",
+      botId: "azusa",
       steps: [
         {
           idempotencyKey: "map-step",
@@ -1591,7 +1733,7 @@ describe("observability", () => {
         .executeDurableWorkflow({
           sessionId,
           turnId: "turn-map",
-          botId: "ops",
+          botId: "azusa",
           steps: [
             {
               idempotencyKey: "map-step",
@@ -1613,7 +1755,7 @@ describe("observability", () => {
       controlPlane.executeDurableWorkflow({
         sessionId,
         turnId: "turn-map",
-        botId: "ops",
+        botId: "azusa",
         steps: [
           {
             idempotencyKey: "map-step",
@@ -1629,7 +1771,7 @@ describe("observability", () => {
     const completedCheck = await controlPlane.executeDurableWorkflow({
       sessionId,
       turnId: "turn-map",
-      botId: "ops",
+      botId: "azusa",
       steps: [
         {
           idempotencyKey: "map-step",
@@ -1642,7 +1784,7 @@ describe("observability", () => {
     const firstStepOutcome = await controlPlane.executeDurableWorkflow({
       sessionId,
       turnId: "turn-bind",
-      botId: "ops",
+      botId: "azusa",
       steps: [
         {
           idempotencyKey: "s1",
@@ -1659,7 +1801,7 @@ describe("observability", () => {
       sessionId,
       turnId: "turn-bind",
       toolCallId: "turn-bind:99",
-      botId: "ops",
+      botId: "azusa",
       actionKey: "mail.read",
       parameters: { id: 1 },
       readOnlyHint: true
@@ -1682,7 +1824,7 @@ describe("observability", () => {
       resumed.executeDurableWorkflow({
         sessionId,
         turnId: "turn-bind",
-        botId: "ops",
+        botId: "azusa",
         steps: [
           {
             idempotencyKey: "s1",

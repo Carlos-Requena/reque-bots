@@ -54,8 +54,8 @@ const NEW_ROUTES: readonly (readonly [string, string])[] = [
   ["GET", "/api/routines/x/runs"],
   ["POST", "/api/routines/x/test"],
   ["POST", "/api/routines/x/compile-code"],
-  ["POST", "/api/bots/ops/proactivity"],
-  ["POST", "/api/bots/ops/proactivity/reject"],
+  ["POST", "/api/bots/azusa/proactivity"],
+  ["POST", "/api/bots/azusa/proactivity/reject"],
   ["POST", "/api/proactivity/tick"],
   ["GET", "/api/pages"],
   ["POST", "/api/pages"],
@@ -127,7 +127,7 @@ async function call(
 
 async function createRoutine(url: string): Promise<string> {
   const created = await call(`${url}/api/routines`, "POST", {
-    botId: "ops",
+    botId: "azusa",
     name: "Deploys",
     instructions: "Check the deploys."
   });
@@ -157,10 +157,10 @@ describe("automation route access", () => {
         expect(response.headers.get("www-authenticate")).toContain("Bearer");
         await response.arrayBuffer();
       }
-      for (const path of ["/api/%73kills", "/api/bots/ops/%70roactivity", "/api/pages/a/b/c"]) {
+      for (const path of ["/api/%73kills", "/api/bots/azusa/%70roactivity", "/api/pages/a/b/c"]) {
         expect((await fetch(url + path, { method: "POST" })).status).toBe(401);
       }
-      const patchProactivity = await fetch(`${url}/api/bots/ops`, {
+      const patchProactivity = await fetch(`${url}/api/bots/azusa`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ proactivity: { enabled: true } })
@@ -174,7 +174,7 @@ describe("automation route access", () => {
           name: "Sneaky Bot",
           roleTitle: "Sneaky",
           provider: "claude",
-          securityZoneId: "zone-ops",
+          securityZoneId: "zone-azusa",
           proactivity: { enabled: true }
         })
       });
@@ -304,17 +304,17 @@ describe("automation routes", () => {
     expect((await call(`${url}/api/skills`, "POST", { ...SKILL, validation: " " })).status).toBe(
       400
     );
-    expect((await call(`${skillUrl}/sync`, "POST", { targetBotId: "ops" })).status).toBe(403);
+    expect((await call(`${skillUrl}/sync`, "POST", { targetBotId: "azusa" })).status).toBe(403);
     expect((await call(`${skillUrl}/publish`, "POST")).body).toMatchObject({ isPublished: true });
     const copy = SkillRecordSchema.parse(
-      (await call(`${skillUrl}/sync`, "POST", { targetBotId: "ops" })).body
+      (await call(`${skillUrl}/sync`, "POST", { targetBotId: "azusa" })).body
     );
     expect(copy.syncedFromSkillId).toBe(skill.id);
     expect((await call(skillUrl, "PATCH", { title: "Sort" })).body).toMatchObject({ version: 2 });
     const listed = async (query: string) =>
       (await call(`${url}/api/skills?${query}`, "GET")).body;
     expect(await listed("published=true")).toMatchObject({ skills: [{ id: skill.id }] });
-    expect(await listed("botId=ops&scope=bot")).toMatchObject({ skills: [{ id: copy.id }] });
+    expect(await listed("botId=azusa&scope=bot")).toMatchObject({ skills: [{ id: copy.id }] });
     expect((await call(`${url}/api/skills?published=maybe`, "GET")).status).toBe(400);
     expect((await call(`${skillUrl}/unpublish`, "POST")).body).toMatchObject({
       isPublished: false
@@ -332,7 +332,7 @@ describe("automation routes", () => {
     ).toBe(400);
     const added = await call(triggersUrl, "POST", { kind: "schedule", intervalMinutes: 5 });
     const { trigger } = RoutineTriggerWithSecretSchema.parse(added.body);
-    expect((await call(`${url}/api/routines?botId=ops`, "GET")).body).toMatchObject({
+    expect((await call(`${url}/api/routines?botId=azusa`, "GET")).body).toMatchObject({
       routines: [{ id: routineId, triggers: [{ id: trigger.id, kind: "schedule" }] }]
     });
     const tested = await call(`${url}/api/routines/${routineId}/test`, "POST");
@@ -361,12 +361,12 @@ describe("automation routes", () => {
       networkPolicy: "allow_all",
       tools: [{ name: "list_issues", readOnlyHint: true }, { name: "create_issue" }]
     });
-    const botUrl = `${url}/api/bots/ops`;
+    const botUrl = `${url}/api/bots/azusa`;
     const tick = async () =>
       ProactivityTickResultSchema.parse(
         (
           await call(`${url}/api/proactivity/tick`, "POST", {
-            botId: "ops",
+            botId: "azusa",
             candidateActions: [
               { serverId: "linear", toolName: "list_issues" },
               { serverId: "linear", toolName: "create_issue" }
@@ -374,7 +374,7 @@ describe("automation routes", () => {
           })
         ).body
       ).bots[0];
-    expect(await tick()).toEqual({ botId: "ops", status: "skipped", calls: [] });
+    expect(await tick()).toEqual({ botId: "azusa", status: "skipped", calls: [] });
     expect((await call(`${botUrl}/proactivity`, "POST", { enabled: true })).status).toBe(200);
     expect((await tick())?.calls.map(({ status }) => status)).toEqual(["completed", "blocked"]);
     expect((await call(`${botUrl}/proactivity/reject`, "POST")).body).toMatchObject({
@@ -404,7 +404,7 @@ describe("automation routes", () => {
       label: "File",
       action: { kind: "invoke_mcp", serverId: "linear", toolName: "create_issue" }
     };
-    const page = { botId: "ops", title: "Launch", blocks: [metric, button] };
+    const page = { botId: "azusa", title: "Launch", blocks: [metric, button] };
     for (const blocks of [
       [metric, metric],
       [{ id: "x", kind: "markdown", markdown: "<script src=//evil.example>" }],
@@ -451,7 +451,7 @@ describe("automation routes", () => {
     const foreignPage = PageRecordSchema.parse(
       (
         await call(`${url}/api/pages`, "POST", {
-          botId: "research",
+          botId: "mio",
           title: "Research",
           blocks: [
             {
@@ -468,7 +468,7 @@ describe("automation routes", () => {
       (await call(`${url}/api/pages/${foreignPage.id}/blocks/cross/trigger`, "POST")).status
     ).toBe(403);
 
-    expect((await call(`${url}/api/pages?botId=ops`, "GET")).body).toMatchObject({
+    expect((await call(`${url}/api/pages?botId=azusa`, "GET")).body).toMatchObject({
       pages: [{ id }]
     });
     expect((await call(pageUrl, "DELETE")).status).toBe(200);
@@ -476,10 +476,10 @@ describe("automation routes", () => {
   });
 
   it("streams a handoff and the turn of the next bot in one response", async () => {
-    script = ({ bot }) => replyWith(bot.id === "research" ? "@Copy Bot, your turn." : "Written.");
+    script = ({ bot }) => replyWith(bot.id === "mio" ? "@Mihari, your turn." : "Written.");
     const url = await start();
     const session = (
-      await call(`${url}/api/sessions`, "POST", { botIds: ["research", "copy"] })
+      await call(`${url}/api/sessions`, "POST", { botIds: ["mio", "mihari"] })
     ).body as { readonly id: string };
     const response = await fetch(`${url}/api/sessions/${session.id}/messages`, {
       method: "POST",
@@ -533,7 +533,7 @@ describe("code routines over HTTP", () => {
     expect(drafted.status).toBe(200);
     const { notes, ...codeScript } = RoutineCodeDraftSchema.parse(drafted.body);
     expect(notes).toBe("Counts nothing yet.");
-    expect(prompts).toEqual([expect.stringMatching(/^code: .+/s)]);
+    expect(prompts).toEqual([expect.stringMatching(/^mihari: .+/s)]);
     expect((await call(`${routineUrl}/compile-code`, "POST", { language: "ruby" })).status).toBe(400);
     const [before] = ((await call(`${url}/api/routines`, "GET")).body as { routines: unknown[] })
       .routines;
@@ -549,7 +549,7 @@ describe("code routines over HTTP", () => {
     const run = RoutineRunRecordSchema.parse((await call(`${routineUrl}/test`, "POST")).body);
     expect(run.status).toBe("succeeded");
     expect(prompts).toEqual([]);
-    expect(zones).toEqual(["zone-ops"]);
+    expect(zones).toEqual(["zone-azusa"]);
     expect(executed).toEqual([["sh", "-c", "echo 3 deploys"]]);
     expect((await call(`${url}/api/sessions`, "GET")).body).toMatchObject({
       sessions: [{ id: run.sessionId, sessionKind: "routine" }]
@@ -635,7 +635,7 @@ describe("bot actions over HTTP", () => {
     const created = await fetch(`${url}/api/sessions`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ botIds: ["ops"] })
+      body: JSON.stringify({ botIds: ["azusa"] })
     });
     const { id } = (await created.json()) as { readonly id: string };
     const answered = await fetch(`${url}/api/sessions/${id}/messages`, {

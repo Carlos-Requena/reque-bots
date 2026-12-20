@@ -68,16 +68,18 @@ const fakeTransport: EgressTransport = async ({ url, headers, body = "", address
 
 function open(options: Partial<DurableControlPlaneOptions> = {}): DurableControlPlane {
   const providers = new ProviderRegistry();
-  providers.register({
-    provider: "codex",
-    async checkHealth() {
-      return { provider: "codex", available: true, binaryOrSdk: "fake", detail: "fake" };
-    },
-    async *runTurn(request) {
-      prompts.push(request.prompt);
-      yield* replyChunks;
-    }
-  });
+  for (const provider of ["codex", "claude"] as const) {
+    providers.register({
+      provider,
+      async checkHealth() {
+        return { provider, available: true, binaryOrSdk: "fake", detail: "fake" };
+      },
+      async *runTurn(request) {
+        prompts.push(request.prompt);
+        yield* replyChunks;
+      }
+    });
+  }
   const controlPlane = new DurableControlPlane({
     databasePath,
     providers,
@@ -578,7 +580,7 @@ describe("MCP gateway", () => {
       sessionId,
       turnId: "turn-1",
       toolCallId: `call-${nextCall}`,
-      botId: "ops",
+      botId: "azusa",
       toolName,
       arguments: { title: "Fix" },
       ...extra
@@ -599,7 +601,7 @@ describe("MCP gateway", () => {
   beforeEach(() => {
     controlPlane = open();
     nextCall = 0;
-    sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     controlPlane.registerMcpServer(LINEAR);
   });
 
@@ -702,7 +704,7 @@ describe("MCP gateway", () => {
     await expectBlocked(request("drop_database"), "is not registered");
     const proactive = { isProactiveBackground: true };
     await expectBlocked(request("list_issues", proactive), "opt-in");
-    controlPlane.patchBot("ops", { proactivity: { enabled: true } });
+    controlPlane.patchBot("azusa", { proactivity: { enabled: true } });
     await controlPlane.invokeMcpTool("linear", request("list_issues", proactive));
     await expectBlocked(request("create_issue", proactive), "readOnlyHint");
 
@@ -843,7 +845,7 @@ describe("MCP gateway", () => {
           sessionId,
           turnId: "t",
           toolCallId: "forged",
-          botId: "ops",
+          botId: "azusa",
           actionKey,
           parameters: {}
         })
@@ -1166,7 +1168,7 @@ describe("MCP gateway", () => {
 });
 
 describe("JSON-RPC MCP transport", () => {
-  const callArguments = { toolName: "echo", arguments: { text: "hi" }, botId: "ops" };
+  const callArguments = { toolName: "echo", arguments: { text: "hi" }, botId: "azusa" };
 
   it("speaks Streamable HTTP with sessions, SSE answers, and trace headers", async () => {
     const seen: { readonly headers: IncomingHttpHeaders; readonly body: string }[] = [];
@@ -1209,7 +1211,7 @@ describe("JSON-RPC MCP transport", () => {
       allowedHosts: ["127.0.0.1"],
       tools: [{ name: "echo", readOnlyHint: true }]
     });
-    const { id: sessionId } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id: sessionId } = controlPlane.createSession({ botIds: ["azusa"] });
     const outcome = await controlPlane.invokeMcpTool("local", {
       ...callArguments,
       sessionId,
@@ -1270,7 +1272,7 @@ describe("JSON-RPC MCP transport", () => {
       tools: [{ name: "echo", readOnlyHint: true }],
       vaultSecretId
     });
-    const { id: sessionId } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id: sessionId } = controlPlane.createSession({ botIds: ["azusa"] });
     const outcome = controlPlane.invokeMcpTool("local", {
       ...callArguments,
       sessionId,
@@ -1384,7 +1386,7 @@ describe("JSON-RPC MCP transport", () => {
         { name: "die", readOnlyHint: true }
       ]
     });
-    const { id: sessionId } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id: sessionId } = controlPlane.createSession({ botIds: ["azusa"] });
     process.env["REQUENA_TEST_SECRET"] = SECRET;
     try {
       const call = { ...callArguments, sessionId, turnId: "t", toolCallId: "c1" };
@@ -1467,7 +1469,7 @@ describe("inference hooks", () => {
 
   beforeEach(() => {
     controlPlane = open();
-    sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
   });
 
   it("shows the signing secret once and signs what it sends", async () => {
@@ -1660,7 +1662,7 @@ describe("inference hooks", () => {
     const state = () => controlPlane.listInferenceHooks()[0];
     const sessions = Array.from(
       { length: 4 },
-      () => controlPlane.createSession({ botIds: ["ops"] }).id
+      () => controlPlane.createSession({ botIds: ["azusa"] }).id
     );
     const second = open();
     const send = async (plane: DurableControlPlane, id: string): Promise<string | undefined> => {
@@ -1892,9 +1894,7 @@ describe("schema migration", () => {
       version < 5
         ? { ...LEGACY_ZONES, custom: "Web" }
         : {
-            ...Object.fromEntries(
-              DEFAULT_SPECIALIST_FLEET.map((bot) => [bot.id, bot.securityZoneId])
-            ),
+            ...Object.fromEntries(Object.keys(LEGACY_ZONES).map((id) => [id, `zone-${id}`])),
             custom: "Web"
           }
     );
@@ -1954,7 +1954,7 @@ describe("schema migration", () => {
     });
   });
 
-  it("maps the alternative legacy names and seeds bots into existing zones", async () => {
+  it("maps the alternative legacy names and keeps a partial legacy fleet", async () => {
     createLegacyDatabase(4, { code: "Repo", ops: "Ops" });
     const controlPlane = open();
     expect(controlPlane.listBots().map((bot) => bot.securityZoneId)).toEqual([
@@ -1963,5 +1963,6 @@ describe("schema migration", () => {
     ]);
     const zoneIds = controlPlane.loadSandboxZones().map((zone) => zone.zoneId);
     expect(DEFAULT_SPECIALIST_FLEET.map((bot) => bot.securityZoneId)).toEqual(zoneIds);
+    expect(controlPlane.listBots().map((bot) => bot.id)).toEqual(["code", "ops"]);
   });
 });

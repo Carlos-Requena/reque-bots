@@ -194,10 +194,10 @@ function invoke(
 ): Promise<McpInvocationOutcome> {
   calls += 1;
   return plane.invokeMcpTool(serverId, {
-    sessionId: extra.sessionId ?? plane.createSession({ botIds: ["ops"] }).id,
+    sessionId: extra.sessionId ?? plane.createSession({ botIds: ["azusa"] }).id,
     turnId: `turn-${calls}`,
     toolCallId: `call-${calls}`,
-    botId: "ops",
+    botId: "azusa",
     toolName,
     arguments: { ...args },
     isProactiveBackground: extra.isProactiveBackground ?? false
@@ -738,13 +738,13 @@ describe("Google tools under the MCP gateway", () => {
   it("waits for the owner under an ask_first rule and runs an approved call once", async () => {
     const plane = open();
     await connect(plane);
-    const { id: sessionId } = plane.createSession({ botIds: ["ops"] });
+    const { id: sessionId } = plane.createSession({ botIds: ["azusa"] });
     plane.addApprovalRule({ kind: "ask_first", actionPattern: "mcp.google-direct-gmail.*" });
     const call = {
       sessionId,
       turnId: "turn-ask",
       toolCallId: "call-ask",
-      botId: "ops",
+      botId: "azusa",
       toolName: "gmail_list_messages",
       arguments: {},
       originatingUser: "owner"

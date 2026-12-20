@@ -97,9 +97,7 @@ function defineZone(zoneId: string, label: string): SandboxZoneSpec {
 }
 
 export const DEFAULT_SANDBOX_ZONES: readonly SandboxZoneSpec[] = Object.freeze([
-  defineZone("zone-research", "Research Bot"),
-  defineZone("zone-copy", "Copy Bot"),
-  defineZone("zone-code", "Code Bot"),
-  defineZone("zone-design", "Design Bot"),
-  defineZone("zone-ops", "Ops Bot")
+  defineZone("zone-azusa", "Azusa"),
+  defineZone("zone-mihari", "Mihari"),
+  defineZone("zone-mio", "Mio")
 ]);

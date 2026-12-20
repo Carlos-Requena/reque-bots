@@ -366,7 +366,14 @@ export const BotHandoffEventSchema = z
   .strict();
 export type BotHandoffEvent = z.infer<typeof BotHandoffEventSchema>;
 
-export const ToolActionKindSchema = z.enum(["mcp", "sandbox_exec", "page_update"]);
+export const ToolActionKindSchema = z.enum([
+  "mcp",
+  "sandbox_exec",
+  "page_update",
+  "mermaid",
+  "plan",
+  "choice"
+]);
 export type ToolActionKind = z.infer<typeof ToolActionKindSchema>;
 
 const ToolActionFields = {
@@ -381,8 +388,9 @@ const ToolActionFields = {
 /**
  * An action that a bot asked for in its reply has ended. `blocked` covers refusals and failures, and
  * `message` is the stored `tool` message, whose text is scrubbed and bounded. If the turn goes on,
- * the bot answers again with that message in view. Actions outside MCP use the server ids `sandbox`
- * and `pages`, and `kind` tells them apart from a real server of that name.
+ * the bot answers again with that message in view. Actions outside MCP use the server ids `sandbox`,
+ * `pages`, and `ui`, and `kind` tells them apart from a real server of that name. A `ui` result holds
+ * a `UiToolArtifact` as JSON after the first blank line of its message.
  */
 export const ToolResultEventSchema = z
   .object({
@@ -585,70 +593,54 @@ function defineSpecialist(profile: z.input<typeof BotProfileSchema>): BotProfile
 
 export const DEFAULT_SPECIALIST_FLEET: readonly BotProfile[] = Object.freeze([
   defineSpecialist({
-    id: "research",
-    name: "Research Bot",
-    roleTitle: "Research & analysis",
+    id: "azusa",
+    name: "Azusa",
+    roleTitle: "Main assistant · coordination, daily triage & voice",
     provider: "claude",
-    securityZoneId: "zone-research",
-    appearance: { accentGlowColor: "#69eabc" }
-  }),
-  defineSpecialist({
-    id: "copy",
-    name: "Copy Bot",
-    roleTitle: "Writing & editing",
-    provider: "antigravity",
-    securityZoneId: "zone-copy",
+    securityZoneId: "zone-azusa",
     appearance: {
+      furVariant: "light",
       wearingHat: true,
-      furVariant: "shadow",
-      hatColor: "#9474e9",
-      glassesColor: "#decaff",
-      robeColor: "#8e75dd",
-      scarfColor: "#ffae85",
-      accentGlowColor: "#b896ff"
+      hatColor: "#b82534",
+      scarfColor: "#a6323e",
+      glassesColor: "#945036",
+      robeColor: "#2c384b",
+      heartColor: "#282932",
+      accentGlowColor: "#fc859d"
     }
   }),
   defineSpecialist({
-    id: "code",
-    name: "Code Bot",
-    roleTitle: "Software development",
+    id: "mihari",
+    name: "Mihari",
+    roleTitle: "Tech, data, expenses & automations",
     provider: "codex",
-    securityZoneId: "zone-code",
+    securityZoneId: "zone-mihari",
     appearance: {
-      robeColor: "#568ff5",
-      glassesColor: "#4266bc",
-      scarfColor: "#67dce3",
-      accentGlowColor: "#74baff"
-    }
-  }),
-  defineSpecialist({
-    id: "design",
-    name: "Design Bot",
-    roleTitle: "Visual design",
-    provider: "codex",
-    modelHint: "gpt-6.3-astra",
-    securityZoneId: "zone-design",
-    appearance: {
+      furVariant: "light",
       wearingHat: true,
-      hatColor: "#ed819d",
-      robeColor: "#dd6c95",
-      glassesColor: "#bf477d",
-      scarfColor: "#ffb660",
-      accentGlowColor: "#ff9aba"
+      hatColor: "#f2b8c6",
+      scarfColor: "#eb7d8e",
+      glassesColor: "#d9823b",
+      robeColor: "#f6f7fb",
+      heartColor: "#6b5450",
+      accentGlowColor: "#c5a8e0"
     }
   }),
   defineSpecialist({
-    id: "ops",
-    name: "Ops Bot",
-    roleTitle: "Operations",
-    provider: "codex",
-    securityZoneId: "zone-ops",
+    id: "mio",
+    name: "Mio",
+    roleTitle: "Documents, research, study & writing",
+    provider: "claude",
+    securityZoneId: "zone-mio",
     appearance: {
-      furVariant: "shadow",
-      glassesColor: "#ffd083",
-      robeColor: "#de843e",
-      scarfColor: "#71d9b8",
-      accentGlowColor: "#ffb661"
+      furVariant: "light",
+      wearingHat: true,
+      hatColor: "#5a2a14",
+      scarfColor: "#7aa9d6",
+      glassesColor: "#53566b",
+      robeColor: "#2c384b",
+      heartColor: "#21232b",
+      accentGlowColor: "#88bdff"
     }
   })
 ]);

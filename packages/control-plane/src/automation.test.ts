@@ -109,6 +109,23 @@ function open(): DurableControlPlane {
   return controlPlane;
 }
 
+function addLegacyPeers(controlPlane: DurableControlPlane): void {
+  controlPlane.registerBot({
+    id: "copy",
+    name: "Copy Bot",
+    roleTitle: "Writing & editing",
+    provider: "antigravity",
+    securityZoneId: "zone-mio"
+  });
+  controlPlane.registerBot({
+    id: "design",
+    name: "Design Bot",
+    roleTitle: "Visual design",
+    provider: "codex",
+    securityZoneId: "zone-mihari"
+  });
+}
+
 function advance(ms: number): void {
   clock = new Date(clock.getTime() + ms);
 }
@@ -163,7 +180,7 @@ afterEach(async () => {
 describe("mentions", () => {
   const bots = [
     { id: "copy", name: "Copy Bot" },
-    { id: "code", name: "Code Bot" },
+    { id: "mihari", name: "Mihari" },
     { id: "b1", name: "Copy" },
     { id: "legal", name: "Legal (EU)" }
   ];
@@ -171,9 +188,9 @@ describe("mentions", () => {
   it.each([
     ["@copy", ["copy"]],
     ["Ask @COPY BOT, please", ["copy"]],
-    ["(@Code Bot) then @copy.", ["code", "copy"]],
+    ["(@Mihari) then @copy.", ["mihari", "copy"]],
     ["@legal (eu)!", ["legal"]],
-    ["@copybot @copy-2 @copy.com me@copy @ops @", []]
+    ["@copybot @copy-2 @copy.com me@copy @azusa @", []]
   ])("finds the bots of %j", (text, expected) => {
     expect(findMentions(text, bots)).toEqual(expected);
   });
@@ -185,13 +202,13 @@ describe("group chats", () => {
 
   it("holds 2-6 unique bots", () => {
     const controlPlane = open();
-    for (const id of ["extra-1", "extra-2"]) {
+    for (const id of ["extra-1", "extra-2", "extra-3", "extra-4"]) {
       controlPlane.registerBot({
         id,
         name: id,
         roleTitle: "Extra",
         provider: "codex",
-        securityZoneId: "zone-ops"
+        securityZoneId: "zone-azusa"
       });
     }
     const all = controlPlane.listBots().map((bot) => bot.id);
@@ -201,44 +218,46 @@ describe("group chats", () => {
     expect(controlPlane.createSession({ botIds: all.slice(0, 6) }).isGroupChat).toBe(true);
     expect(() => controlPlane.createSession({ botIds: all })).toThrow("at most 6 bots");
     expect(() => controlPlane.createSession({ botIds: [] })).toThrow("at least one bot");
-    expect(() => controlPlane.createSession({ botIds: ["ops", "ops"] })).toThrow("twice");
+    expect(() => controlPlane.createSession({ botIds: ["azusa", "azusa"] })).toThrow("twice");
   });
 
   it("routes a message to the mentioned member, then botId, then the first bot", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["research", "copy", "code"] });
+    addLegacyPeers(controlPlane);
+    const { id } = controlPlane.createSession({ botIds: ["mio", "copy", "mihari"] });
     const ask = async (content: string, botId?: string) =>
       speakers(
         await collect(
           controlPlane.sendMessage(id, { content, ...(botId === undefined ? {} : { botId }) })
         )
       );
-    expect(await ask("Hi")).toEqual(["research"]);
-    expect(await ask("Hi", "code")).toEqual(["code"]);
+    expect(await ask("Hi")).toEqual(["mio"]);
+    expect(await ask("Hi", "mihari")).toEqual(["mihari"]);
     expect(await ask("Hi @cOpY bOt")).toEqual(["copy"]);
-    expect(await ask("Hi @copy", "code")).toEqual(["copy"]);
-    expect(await ask("Hi @ops and @Design Bot", "code")).toEqual(["code"]);
+    expect(await ask("Hi @copy", "mihari")).toEqual(["copy"]);
+    expect(await ask("Hi @azusa and @Design Bot", "mihari")).toEqual(["mihari"]);
 
-    const direct = controlPlane.createSession({ botIds: ["research"] });
+    const direct = controlPlane.createSession({ botIds: ["mio"] });
     script = () => replyWith("Ask @Copy Bot.");
     const events = await collect(controlPlane.sendMessage(direct.id, { content: "@copy hi" }));
-    expect(speakers(events)).toEqual(["research"]);
+    expect(speakers(events)).toEqual(["mio"]);
     expect(events.at(-1)?.type).toBe("turn_completed");
   });
 
   it("hands off in the same stream, visibly, with each bot seeing only its own memory", async () => {
     const controlPlane = open();
+    addLegacyPeers(controlPlane);
     controlPlane.putAccountFact("language", { value: "Catalan" });
-    controlPlane.addBotMemory("research", { category: "rule", content: "RESEARCH-PRIVATE" });
+    controlPlane.addBotMemory("mio", { category: "rule", content: "RESEARCH-PRIVATE" });
     controlPlane.addBotMemory("copy", { category: "rule", content: "COPY-PRIVATE" });
     const knowledge = controlPlane.proposeKnowledge({
-      botId: "research",
+      botId: "mio",
       proposedBy: "ana",
       content: "TEAM-KNOWLEDGE"
     });
     controlPlane.reviewKnowledge(knowledge.id, { status: "approved" });
-    const { id } = controlPlane.createSession({ botIds: ["research", "copy"] });
-    script = replyByBot({ research: "Facts ready. @Copy Bot, write it.", copy: "Written." });
+    const { id } = controlPlane.createSession({ botIds: ["mio", "copy"] });
+    script = replyByBot({ mio: "Facts ready. @Copy Bot, write it.", copy: "Written." });
 
     const events = await collect(controlPlane.sendMessage(id, { content: "Launch", user: "ana" }));
     expect(events.map((event) => event.type)).toEqual([
@@ -255,14 +274,14 @@ describe("group chats", () => {
       type: "bot_handoff",
       sessionId: id,
       turnId: first?.turnId,
-      fromBotId: "research",
+      fromBotId: "mio",
       toBotId: "copy",
       depth: 1
     });
     expect(second?.turnId).not.toBe(first?.turnId);
     expect(second).toMatchObject({
       botId: "copy",
-      userMessage: { role: "handoff", authorBotId: "research" }
+      userMessage: { role: "handoff", authorBotId: "mio" }
     });
     expect(controlPlane.getSession(id).messages.map(({ role }) => role)).toEqual([
       "user",
@@ -271,7 +290,7 @@ describe("group chats", () => {
       "assistant"
     ]);
     expect(summaries(controlPlane, "bot_handoff")).toEqual([
-      "Bot 'research' handed the conversation to 'copy' (handoff 1 of 4)."
+      "Bot 'mio' handed the conversation to 'copy' (handoff 1 of 4)."
     ]);
 
     const [research = "", copy = ""] = turns.map((turn) => turn.prompt);
@@ -288,35 +307,37 @@ describe("group chats", () => {
 
   it("never ping-pongs, even when the user addressed the first bot", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["research", "copy"] });
-    script = replyByBot({ research: "Over to @copy", copy: "Back to @research" });
+    addLegacyPeers(controlPlane);
+    const { id } = controlPlane.createSession({ botIds: ["mio", "copy"] });
+    script = replyByBot({ mio: "Over to @copy", copy: "Back to @mio" });
     const ask = async (content: string) =>
       speakers(await collect(controlPlane.sendMessage(id, { content })));
-    expect(await ask("Go")).toEqual(["research", "copy"]);
-    expect(await ask("@research go")).toEqual(["research", "copy"]);
+    expect(await ask("Go")).toEqual(["mio", "copy"]);
+    expect(await ask("@mio go")).toEqual(["mio", "copy"]);
     expect(summaries(controlPlane, "bot_handoff").at(-1)).toBe(
-      "Stopped a handoff from bot 'copy' to 'research': that bot already spoke."
+      "Stopped a handoff from bot 'copy' to 'mio': that bot already spoke."
     );
-    expect(await ask("@research ask @copy, then @research sums up")).toEqual([
-      "research",
+    expect(await ask("@mio ask @copy, then @mio sums up")).toEqual([
+      "mio",
       "copy",
-      "research"
+      "mio"
     ]);
-    const insistent = "@research @copy ".repeat(10);
+    const insistent = "@mio @copy ".repeat(10);
     expect(await ask(insistent)).toHaveLength(MAX_HANDOFF_DEPTH + 1);
     expect(summaries(controlPlane, "bot_handoff").at(-1)).toContain("the limit is 4");
   });
 
   it("caps a chain of distinct bots at the depth limit and ignores self-mentions", async () => {
     const controlPlane = open();
+    addLegacyPeers(controlPlane);
     controlPlane.registerBot({
       id: "legal",
       name: "Legal Bot",
       roleTitle: "Contracts",
       provider: "codex",
-      securityZoneId: "zone-ops"
+      securityZoneId: "zone-azusa"
     });
-    const botIds = ["research", "copy", "code", "design", "ops", "legal"];
+    const botIds = ["mio", "copy", "mihari", "design", "azusa", "legal"];
     const { id } = controlPlane.createSession({ botIds });
     script = ({ bot }) =>
       replyWith(`I am @${bot.id}. Next: @${botIds[botIds.indexOf(bot.id) + 1] ?? bot.id}`);
@@ -329,15 +350,16 @@ describe("group chats", () => {
 
   it("stops the chain when a turn fails or the consumer leaves", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["research", "copy"] });
+    addLegacyPeers(controlPlane);
+    const { id } = controlPlane.createSession({ botIds: ["mio", "copy"] });
     script = async function* () {
       yield { type: "text_delta", text: "@copy" };
       yield { type: "error", message: "offline" };
     };
     expect(speakers(await collect(controlPlane.sendMessage(id, { content: "Go" })))).toEqual([
-      "research"
+      "mio"
     ]);
-    script = replyByBot({ research: "@copy" });
+    script = replyByBot({ mio: "@copy" });
     turns = [];
     for await (const event of controlPlane.sendMessage(id, { content: "Go" })) {
       if (event.type === "bot_handoff") {
@@ -352,12 +374,12 @@ describe("group chats", () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
     const skill = controlPlane.createSkill(TEAM_SKILL);
-    const { id: sessionId } = controlPlane.createSession({ botIds: ["ops", "code"] });
+    const { id: sessionId } = controlPlane.createSession({ botIds: ["azusa", "mihari"] });
     const outcome = await controlPlane.invokeMcpTool("linear", {
       sessionId,
       turnId: "t",
       toolCallId: "c",
-      botId: "ops",
+      botId: "azusa",
       toolName: "create_issue",
       skillId: skill.id
     });
@@ -380,7 +402,7 @@ describe("skills", () => {
       sessionId,
       turnId: "turn-1",
       toolCallId: `call-${nextCall}`,
-      botId: "ops",
+      botId: "azusa",
       toolName: "create_issue",
       ...extra
     };
@@ -404,7 +426,7 @@ describe("skills", () => {
   beforeEach(() => {
     controlPlane = open();
     nextCall = 0;
-    sessionId = controlPlane.createSession({ botIds: ["ops"] }).id;
+    sessionId = controlPlane.createSession({ botIds: ["azusa"] }).id;
     controlPlane.registerMcpServer(LINEAR);
   });
 
@@ -437,14 +459,14 @@ describe("skills", () => {
     const team = controlPlane.createSkill(TEAM_SKILL);
     const mine = controlPlane.createSkill({ ...CONTENT, scope: "private" });
     expect(() => controlPlane.publishSkill(mine.id)).toThrow("Only team skills");
-    expect(() => controlPlane.syncSkillFromCatalog(team.id, "ops")).toThrow("published");
+    expect(() => controlPlane.syncSkillFromCatalog(team.id, "azusa")).toThrow("published");
     expect(controlPlane.publishSkill(team.id).isPublished).toBe(true);
     expect(controlPlane.listSkills({ isPublished: true }).map(({ id }) => id)).toEqual([team.id]);
 
-    const copy = controlPlane.syncSkillFromCatalog(team.id, "ops");
+    const copy = controlPlane.syncSkillFromCatalog(team.id, "azusa");
     expect(copy).toMatchObject({
       scope: "bot",
-      botId: "ops",
+      botId: "azusa",
       syncedFromSkillId: team.id,
       syncedVersion: 1,
       contentHash: team.contentHash,
@@ -452,21 +474,21 @@ describe("skills", () => {
     });
     const edited = controlPlane.updateSkill(team.id, { deliveryFormat: "A table." });
     expect(controlPlane.getSkill(copy.id).contentHash).toBe(team.contentHash);
-    expect(controlPlane.syncSkillFromCatalog(team.id, "ops")).toMatchObject({
+    expect(controlPlane.syncSkillFromCatalog(team.id, "azusa")).toMatchObject({
       id: copy.id,
       syncedVersion: 2,
       version: 2,
       contentHash: edited.contentHash
     });
-    expect(controlPlane.syncSkillFromCatalog(team.id, "code").id).not.toBe(copy.id);
-    expect(controlPlane.listSkills({ scope: "bot", botId: "ops" })).toHaveLength(1);
+    expect(controlPlane.syncSkillFromCatalog(team.id, "mihari").id).not.toBe(copy.id);
+    expect(controlPlane.listSkills({ scope: "bot", botId: "azusa" })).toHaveLength(1);
 
     controlPlane.unpublishSkill(team.id);
-    expect(() => controlPlane.syncSkillFromCatalog(team.id, "ops")).toThrow("published");
+    expect(() => controlPlane.syncSkillFromCatalog(team.id, "azusa")).toThrow("published");
   });
 
   it("binds tool calls to the stored digest and refuses another bot's skill", async () => {
-    const skill = controlPlane.createSkill({ ...CONTENT, scope: "bot", botId: "ops" });
+    const skill = controlPlane.createSkill({ ...CONTENT, scope: "bot", botId: "azusa" });
     const approval = await requestApproval({ skillId: skill.id });
     expect(approval.parameters).toMatchObject({ target: { skillHash: skill.contentHash } });
     await expect(
@@ -476,9 +498,9 @@ describe("skills", () => {
     await expect(invoke({ skillId: skill.id, skillContent: "x" })).rejects.toMatchObject({
       code: "invalid"
     });
-    const group = controlPlane.createSession({ botIds: ["code"] });
+    const group = controlPlane.createSession({ botIds: ["mihari"] });
     await expect(
-      invoke({ skillId: skill.id, botId: "code", sessionId: group.id })
+      invoke({ skillId: skill.id, botId: "mihari", sessionId: group.id })
     ).rejects.toMatchObject({ code: "forbidden" });
     expect(toolCalls).toEqual([]);
   });
@@ -534,10 +556,10 @@ describe("skills", () => {
     expect(controlPlane.listApprovalRules()).toEqual([]);
 
     controlPlane.publishSkill(skill.id);
-    const copy = controlPlane.syncSkillFromCatalog(skill.id, "ops");
+    const copy = controlPlane.syncSkillFromCatalog(skill.id, "azusa");
     controlPlane.updateSkill(skill.id, { title: "Newer" });
     await grantForever(copy.id);
-    controlPlane.syncSkillFromCatalog(skill.id, "ops");
+    controlPlane.syncSkillFromCatalog(skill.id, "azusa");
     expect(controlPlane.listApprovalRules()).toEqual([]);
   });
 });
@@ -546,7 +568,7 @@ describe("routines", () => {
   let controlPlane: DurableControlPlane;
   let nextRoutine = 0;
 
-  function createRoutine(botId = "ops"): string {
+  function createRoutine(botId = "azusa"): string {
     nextRoutine += 1;
     return controlPlane.createRoutine({
       botId,
@@ -573,8 +595,12 @@ describe("routines", () => {
       createRoutine();
     }
     expect(() => createRoutine()).toThrow(expect.objectContaining({ code: "conflict" }));
-    expect(controlPlane.listRoutines("ops")).toHaveLength(50);
-    const [first, second, third] = [createRoutine("code"), createRoutine("code"), createRoutine("copy")];
+    expect(controlPlane.listRoutines("azusa")).toHaveLength(50);
+    const [first, second, third] = [
+      createRoutine("mihari"),
+      createRoutine("mihari"),
+      createRoutine("mio")
+    ];
 
     for (let index = 0; index < 8; index += 1) {
       controlPlane.addRoutineTrigger(first, { kind: "event", source: "github" });
@@ -621,7 +647,7 @@ describe("routines", () => {
   });
 
   it("keeps 20 runs of history while 200 per routine and 300 per account still trip", async () => {
-    const [busy, other, idle] = [createRoutine(), createRoutine("code"), createRoutine("copy")];
+    const [busy, other, idle] = [createRoutine(), createRoutine("mihari"), createRoutine("mio")];
     const secret = addWebhook(busy);
     for (let index = 0; index < MAX_ROUTINE_RUNS_PER_HOUR; index += 1) {
       expect((await controlPlane.testRoutine(busy)).status).toBe("succeeded");
@@ -768,17 +794,17 @@ describe("routines", () => {
   });
 
   it("runs with its skill, in its own session, and survives the loss of the skill", async () => {
-    const skill = controlPlane.createSkill({ ...CONTENT, scope: "bot", botId: "ops" });
+    const skill = controlPlane.createSkill({ ...CONTENT, scope: "bot", botId: "azusa" });
     expect(() =>
       controlPlane.createRoutine({
-        botId: "code",
+        botId: "mihari",
         name: "x",
         instructions: "x",
         skillId: skill.id
       })
     ).toThrow("another bot");
     const { id } = controlPlane.createRoutine({
-      botId: "ops",
+      botId: "azusa",
       name: "Morning",
       instructions: "Summarize.",
       skillId: skill.id
@@ -787,7 +813,7 @@ describe("routines", () => {
     expect(turns[0]?.prompt).toContain("Label, then assign.");
     expect(controlPlane.getSession(first.sessionId).session).toMatchObject({
       title: "Routine: Morning",
-      botIds: ["ops"]
+      botIds: ["azusa"]
     });
     expect(
       controlPlane.listActionRecordings().filter(({ eventKind }) => eventKind === "skill_activated")
@@ -817,7 +843,7 @@ describe("routines", () => {
   });
 
   it("cancels the running turn and the queued runs on close, even of a deleted routine", async () => {
-    const [closing, disabled] = [createRoutine(), createRoutine("code")];
+    const [closing, disabled] = [createRoutine(), createRoutine("mihari")];
     const secret = addWebhook(closing);
     script = waitForAbort;
     for (let index = 0; index < 3; index += 1) {
@@ -931,8 +957,8 @@ describe("NewCore 48 h proactivity acceptance", () => {
         boundDestination: LINEAR_DESTINATION
       });
     }
-    expect(controlPlane.setBotProactivity("ops", { enabled: true, reason: "Trial" })).toEqual({
-      botId: "ops",
+    expect(controlPlane.setBotProactivity("azusa", { enabled: true, reason: "Trial" })).toEqual({
+      botId: "azusa",
       enabled: true
     });
     const result = await controlPlane.runProactivityTick({
@@ -943,11 +969,11 @@ describe("NewCore 48 h proactivity acceptance", () => {
         calls.map(({ toolName, status }) => [botId, toolName, status])
       )
     ).toEqual([
-      ["ops", "list_issues", "completed"],
-      ["ops", "create_issue", "blocked"],
-      ["ops", "delete_issue", "blocked"]
+      ["azusa", "list_issues", "completed"],
+      ["azusa", "create_issue", "blocked"],
+      ["azusa", "delete_issue", "blocked"]
     ]);
-    expect(result.bots.filter(({ status }) => status === "skipped")).toHaveLength(4);
+    expect(result.bots.filter(({ status }) => status === "skipped")).toHaveLength(2);
     expect(toolCalls.map(({ toolName }) => toolName)).toEqual(["list_issues"]);
     expect(turns).toEqual([]);
     expect(controlPlane.listApprovals()).toEqual([]);
@@ -963,13 +989,13 @@ describe("NewCore 48 h proactivity acceptance", () => {
       true
     );
 
-    expect(controlPlane.rejectBotProactivity("ops", "Too noisy")).toEqual({
-      botId: "ops",
+    expect(controlPlane.rejectBotProactivity("azusa", "Too noisy")).toEqual({
+      botId: "azusa",
       enabled: false,
       rejectedAtIso: clock.toISOString()
     });
     expect(summaries(controlPlane, "proactivity_policy").at(-1)).toBe(
-      "The owner rejected proactivity for bot 'ops'. Reason: Too noisy"
+      "The owner rejected proactivity for bot 'azusa'. Reason: Too noisy"
     );
     const rejectedAtIso = clock.toISOString();
     const recorded = proactiveCalls().length;
@@ -978,7 +1004,7 @@ describe("NewCore 48 h proactivity acceptance", () => {
     controlPlane = open();
     expect(
       rawDatabase((database) =>
-        database.prepare("SELECT proactivity_rejected_at AS at FROM bots WHERE id = 'ops'").get()
+        database.prepare("SELECT proactivity_rejected_at AS at FROM bots WHERE id = 'azusa'").get()
       )
     ).toEqual({ at: rejectedAtIso });
     await tickHourly(controlPlane, 48);
@@ -986,22 +1012,22 @@ describe("NewCore 48 h proactivity acceptance", () => {
     expect(turns).toEqual([]);
     expect(proactiveCalls()).toHaveLength(recorded);
 
-    expect(() => controlPlane.patchBot("ops", { proactivity: { enabled: true } })).toThrow(
+    expect(() => controlPlane.patchBot("azusa", { proactivity: { enabled: true } })).toThrow(
       "rejected proactivity"
     );
-    expect(controlPlane.setBotProactivity("ops", { enabled: false }).rejectedAtIso).toBe(
+    expect(controlPlane.setBotProactivity("azusa", { enabled: false }).rejectedAtIso).toBe(
       rejectedAtIso
     );
-    expect(controlPlane.setBotProactivity("ops", { enabled: true }).rejectedAtIso).toBeUndefined();
+    expect(controlPlane.setBotProactivity("azusa", { enabled: true }).rejectedAtIso).toBeUndefined();
   });
 
   it("keeps ask_first and other failures visible per call", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
-    controlPlane.setBotProactivity("ops", { enabled: true });
+    controlPlane.setBotProactivity("azusa", { enabled: true });
     controlPlane.addApprovalRule({ kind: "ask_first", actionPattern: "mcp.linear.list_issues" });
     const { bots } = await controlPlane.runProactivityTick({
-      botId: "ops",
+      botId: "azusa",
       candidateActions: [
         { serverId: "linear", toolName: "list_issues" },
         { serverId: "ghost", toolName: "x" }
@@ -1009,7 +1035,7 @@ describe("NewCore 48 h proactivity acceptance", () => {
     });
     expect(bots).toMatchObject([
       {
-        botId: "ops",
+        botId: "azusa",
         calls: [
           { status: "approval_required", approvalId: controlPlane.listApprovals("pending")[0]?.id },
           { status: "blocked", reason: "Unknown MCP server: ghost" }
@@ -1032,7 +1058,7 @@ describe("pages", () => {
 
   const createPage = (controlPlane: DurableControlPlane, extra: readonly object[] = []) =>
     controlPlane.createPage({
-      botId: "ops",
+      botId: "azusa",
       title: "Launch",
       blocks: [...blocks, ...extra] as Parameters<DurableControlPlane["createPage"]>[0]["blocks"]
     });
@@ -1054,8 +1080,8 @@ describe("pages", () => {
 
     const second = open();
     expect(second.getPage(page.id)).toEqual(updated);
-    expect(second.listPages("ops")).toHaveLength(1);
-    expect(second.listPages("code")).toEqual([]);
+    expect(second.listPages("azusa")).toHaveLength(1);
+    expect(second.listPages("mihari")).toEqual([]);
     second.deletePage(page.id);
     expect(() => second.getPage(page.id)).toThrow("Unknown page");
     expect(summaries(second, "page_change")).toEqual([
@@ -1097,7 +1123,7 @@ describe("pages", () => {
   it("starts a routine from a button under the same quotas", async () => {
     const controlPlane = open();
     const { id: routineId } = controlPlane.createRoutine({
-      botId: "ops",
+      botId: "azusa",
       name: "Check",
       instructions: "Check."
     });
@@ -1156,7 +1182,7 @@ describe("pages", () => {
     await expect(again()).rejects.toThrow("single-use");
     expect(toolCalls).toMatchObject([{ toolName: "create_issue", arguments: { title: "Login" } }]);
 
-    const foreign = controlPlane.createSession({ botIds: ["code"] });
+    const foreign = controlPlane.createSession({ botIds: ["mihari"] });
     await expect(
       controlPlane.triggerPageAction(page.id, "file", { sessionId: foreign.id })
     ).rejects.toThrow("not in this session");

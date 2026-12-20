@@ -58,6 +58,20 @@ import { canonicalJson } from "./canonical.js";
 
 type Row = Record<string, SQLOutputValue>;
 
+const OWNER_DATA_TABLES = [
+  "sessions",
+  "checkpoints",
+  "approvals",
+  "approval_rules",
+  "account_memory",
+  "bot_memory",
+  "team_knowledge",
+  "skills",
+  "routines",
+  "pages",
+  "inference_hooks"
+] as const;
+
 const INITIAL_SCHEMA_SQL = `
 CREATE TABLE bots (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1085,6 +1099,16 @@ export class SqliteStore {
     return this.rows("SELECT * FROM bots ORDER BY seq").map(toBot);
   }
 
+  deleteBot(id: string): boolean {
+    return this.run("DELETE FROM bots WHERE id = ?", id) > 0;
+  }
+
+  hasOwnerData(): boolean {
+    return OWNER_DATA_TABLES.some(
+      (table) => this.row(`SELECT 1 AS found FROM ${table} LIMIT 1`) !== undefined
+    );
+  }
+
   insertSession(session: SessionRecord): void {
     this.run(
       `INSERT INTO sessions (id, session_kind, bot_ids_json, is_group_chat, title, active_tokens,
@@ -1534,6 +1558,10 @@ export class SqliteStore {
 
   listSandboxZones(): readonly SandboxZoneSpec[] {
     return this.rows("SELECT * FROM sandbox_zones ORDER BY rowid").map(toSandboxZone);
+  }
+
+  deleteSandboxZone(zoneId: string): boolean {
+    return this.run("DELETE FROM sandbox_zones WHERE zone_id = ?", zoneId) > 0;
   }
 
   insertMcpServer(server: McpServerRecord): void {

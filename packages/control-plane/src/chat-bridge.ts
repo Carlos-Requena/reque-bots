@@ -6,6 +6,7 @@ import {
   classifyMcpTool,
   CommentOnPageBlockRequestSchema,
   isInertPageText,
+  isUiToolAction,
   MAX_TOOL_ROUNDS,
   McpApprovalParametersSchema,
   type BotAction,
@@ -19,7 +20,11 @@ import {
   type PendingApprovalRecord,
   type PolicyEvaluationResult,
   type ToolActionDescriptor,
-  type ToolActionKind
+  type ToolActionKind,
+  type UiToolAction,
+  type UiToolArtifact,
+  UiToolArtifactSchema,
+  validateMermaidSource
 } from "@requena-bots/shared";
 import { canonicalJson } from "./canonical.js";
 import { SANDBOX_UNAVAILABLE, type SandboxExecutor } from "./code-mode.js";
@@ -135,6 +140,14 @@ const MAX_DESCRIPTION_BYTES = 160;
 const MCP_FAILED = "The MCP server could not complete this call.";
 const ACTION_FAILED = "This action failed inside the daemon.";
 const COMMAND_REFUSED = "The sandbox refused this command. Commands cannot carry credentials.";
+const UI_SERVER_ID = "ui";
+const UI_TOOL_NOTE =
+  "Shown to the owner in the chat. Do not send this action again: finish your reply, or wait for the owner's answer.";
+const UI_ACTION_ENTRIES = [
+  '- [ui, read] {"kind":"mermaid","title":"<optional>","code":"flowchart TD\\n  A --> B"} Shows a Mermaid diagram. No HTML, links, click callbacks, or %%{ directives.',
+  '- [ui, read] {"kind":"plan","planId":"default","title":"<title>","steps":[{"id":"1","label":"<step>","status":"pending"}]} Shows or updates a step plan. Status: pending, in_progress, completed, or blocked.',
+  '- [ui, read] {"kind":"choice","question":"<question>","options":[{"key":"A","label":"<option>"},{"key":"B","label":"<option>"}]} Asks the owner to pick one of 2-8 options (keys A-H or 1-8, "allowMultiple":true for several). Then wait for the answer.'
+] as const;
 
 function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -161,6 +174,21 @@ export function parseBotAction(reply: string): ParsedBotAction {
     }
   }
   return { kind: blocks.length === 0 ? "none" : "invalid" };
+}
+
+function presentUiTool(action: UiToolAction): UiToolArtifact {
+  if (action.kind !== "mermaid") {
+    return parseInput(UiToolArtifactSchema, { ...action, note: UI_TOOL_NOTE });
+  }
+  const validation = validateMermaidSource(action.code);
+  if (!validation.ok) {
+    throw new ControlPlaneError("invalid", validation.reason);
+  }
+  return parseInput(UiToolArtifactSchema, {
+    ...action,
+    diagramType: validation.diagramType,
+    note: UI_TOOL_NOTE
+  });
 }
 
 function describeCommand(
@@ -218,16 +246,22 @@ function describeMcpResult(result: Readonly<Record<string, unknown>>): string {
  * that approval. This is how an approved action runs: the bot sends it again in a later turn. An
  * approval can be used for 30 minutes after the owner allowed it.
  *
- * `describeActions` lists what a bot may ask for right now, or returns undefined if there is nothing.
+ * - `mermaid`, `plan`, and `choice` only show inert content in the chat. They need no approval, but
+ *   `pre_tool` hooks still see them as read tools of the server `ui`. Their result is the JSON of a
+ *   `UiToolArtifact`.
+ *
+ * `describeActions` lists what a bot may ask for right now.
  */
 export class ChatActionBridge {
   constructor(private readonly deps: ChatActionBridgeDeps) {}
 
-  describeActions(bot: BotProfile): string | undefined {
-    const entries = [...this.describeSandbox(bot), ...this.describePages(bot), ...this.describeMcp()];
-    if (entries.length === 0) {
-      return undefined;
-    }
+  describeActions(bot: BotProfile): string {
+    const entries = [
+      ...this.describeSandbox(bot),
+      ...this.describePages(bot),
+      ...UI_ACTION_ENTRIES,
+      ...this.describeMcp()
+    ];
     let remaining = MANIFEST_BUDGET_TOKENS;
     const included = entries.filter((entry) => {
       remaining -= estimateTokens(entry);
@@ -249,9 +283,11 @@ export class ChatActionBridge {
       identity = this.findOpenApproval(scope, action) ?? identity;
       const result = await this.dispatch(scope, action, identity);
       const target = this.describeTarget(action, identity);
-      return result.status === "completed"
-        ? { ...target, ...result, text: sanitizeShellExcerpt(result.text) }
-        : { ...target, ...result };
+      if (result.status !== "completed") {
+        return { ...target, ...result };
+      }
+      const text = isUiToolAction(action) ? result.text : sanitizeShellExcerpt(result.text);
+      return { ...target, ...result, text };
     } catch (error) {
       const target = this.describeTarget(action, identity);
       const text = this.describeRefusal(action.kind, error);
@@ -280,6 +316,10 @@ export class ChatActionBridge {
         return this.runCommand(scope, action, identity);
       case "page_update":
         return this.updatePage(scope, action, identity);
+      case "mermaid":
+      case "plan":
+      case "choice":
+        return this.renderUiTool(scope, action, identity);
     }
   }
 
@@ -292,6 +332,10 @@ export class ChatActionBridge {
         return { kind, serverId: "sandbox", toolName: "exec", toolCallId };
       case "page_update":
         return { kind, serverId: "pages", toolName: "update", toolCallId };
+      case "mermaid":
+      case "plan":
+      case "choice":
+        return { kind, serverId: UI_SERVER_ID, toolName: kind, toolCallId };
     }
   }
 
@@ -299,6 +343,9 @@ export class ChatActionBridge {
     scope: BotActionScope,
     action: BotAction
   ): PendingApprovalRecord | undefined {
+    if (isUiToolAction(action)) {
+      return undefined;
+    }
     const { store, now } = this.deps.context;
     const { bot, sessionId, user } = scope;
     let actionKey: string;
@@ -382,7 +429,7 @@ export class ChatActionBridge {
       return authorization;
     }
     const { correlation } = authorization;
-    await this.checkToolHooks(scope, correlation, "exec", effect.toolClass, { argv });
+    await this.checkToolHooks(scope, correlation, "sandbox", "exec", effect.toolClass, { argv });
     this.spend(authorization, effect);
 
     const startedAt = performance.now();
@@ -543,7 +590,9 @@ export class ChatActionBridge {
       return authorization;
     }
     const { correlation } = authorization;
-    await this.checkToolHooks(scope, correlation, "update", effect.toolClass, { ...action });
+    await this.checkToolHooks(scope, correlation, "pages", "update", effect.toolClass, {
+      ...action
+    });
     const page = context.store.transaction(() => {
       if (!isSameEffect(this.describePageUpdate(bot, action), effect)) {
         throw new ControlPlaneError("conflict", "The block changed in the meantime. Ask again.");
@@ -563,14 +612,30 @@ export class ChatActionBridge {
     };
   }
 
+  private async renderUiTool(
+    scope: BotActionScope,
+    action: UiToolAction,
+    { toolCallId }: ActionIdentity
+  ): Promise<EffectResult> {
+    const correlation = { conversationId: scope.sessionId, turnId: scope.turnId, toolCallId };
+    const artifact = presentUiTool(action);
+    await this.checkToolHooks(scope, correlation, UI_SERVER_ID, action.kind, "read", { ...action });
+    this.deps.context.audit(
+      "tool_call",
+      correlation,
+      `Bot '${scope.bot.id}' showed a ${action.kind} in the chat.`
+    );
+    return { status: "completed", toolClass: "read", text: JSON.stringify(artifact) };
+  }
+
   private async checkToolHooks(
     { bot }: BotActionScope,
     correlation: CorrelationInput,
-    name: "exec" | "update",
+    serverId: string,
+    name: string,
     toolClass: McpToolClass,
     toolArguments: Readonly<Record<string, unknown>>
   ): Promise<void> {
-    const serverId = name === "exec" ? "sandbox" : "pages";
     const verdict = await this.deps.hooks.run(
       { stage: "pre_tool", tool: { serverId, name, toolClass, arguments: toolArguments } },
       { botId: bot.id, correlation }

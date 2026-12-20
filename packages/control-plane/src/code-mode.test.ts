@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import { SandboxZoneError } from "@requena-bots/sandbox";
 import {
+  BotProfileSchema,
   MAX_ROUTINE_RUNS_PER_HOUR,
   MAX_SHELL_EXCERPT_BYTES,
   type CreateRoutineRequest,
@@ -19,7 +20,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { canonicalJson } from "./canonical.js";
 import { splitFencedBlocks } from "./fences.js";
-import { DurableControlPlane, hashCodeScript, type SandboxExecutor } from "./index.js";
+import {
+  DurableControlPlane,
+  hashCodeScript,
+  SqliteStore,
+  type SandboxExecutor
+} from "./index.js";
 import { MIGRATIONS } from "./sqlite-store.js";
 
 const SCRIPT: RoutineCodeScriptInput = { language: "node", source: "console.log('3 deploys')" };
@@ -80,7 +86,7 @@ function createCodeRoutine(
   extra: Partial<CreateRoutineRequest> = {}
 ) {
   return controlPlane.createRoutine({
-    botId: "ops",
+    botId: "azusa",
     name: "Deploys",
     instructions: "Count the deploys.",
     executionMode: "code",
@@ -150,7 +156,7 @@ describe("code routines", () => {
 
   it("needs a script in code mode, and keeps one as a draft in llm mode", () => {
     const controlPlane = open();
-    const base = { botId: "ops", name: "x", instructions: "x" };
+    const base = { botId: "azusa", name: "x", instructions: "x" };
     expect(() => controlPlane.createRoutine({ ...base, executionMode: "code" })).toThrow(
       "needs a codeScript"
     );
@@ -187,8 +193,8 @@ describe("code routines", () => {
     expect(turns).toEqual([]);
     expect(commands).toEqual([
       {
-        botId: "ops",
-        zoneId: "zone-ops",
+        botId: "azusa",
+        zoneId: "zone-azusa",
         command: { argv: [...argv, SCRIPT.source], timeoutSeconds: 300 }
       }
     ]);
@@ -303,7 +309,7 @@ describe("code routines", () => {
     });
     const { webhookSecret } = controlPlane.addRoutineTrigger(routineId, { kind: "webhook" });
     const page = controlPlane.createPage({
-      botId: "ops",
+      botId: "azusa",
       title: "Ops",
       blocks: [
         { id: "go", kind: "action_button", label: "Go", action: { kind: "run_routine", routineId } }
@@ -466,7 +472,7 @@ describe("code routines", () => {
 
   it("fails a queued llm run once its routine runs a script", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createRoutine({ botId: "ops", name: "x", instructions: "x" });
+    const { id } = controlPlane.createRoutine({ botId: "azusa", name: "x", instructions: "x" });
     const first = controlPlane.testRoutine(id);
     const second = controlPlane.testRoutine(id);
     controlPlane.updateRoutine(id, { executionMode: "code", codeScript: SCRIPT });
@@ -488,11 +494,11 @@ describe("code routines", () => {
 });
 
 describe("compile to code", () => {
-  it("drafts a script with the code bot and changes nothing", async () => {
+  it("drafts a script with Mihari and changes nothing", async () => {
     const controlPlane = open();
     const skill = controlPlane.createSkill({
       scope: "bot",
-      botId: "ops",
+      botId: "azusa",
       title: "Deploy digest",
       whenToApply: "Daily.",
       inputsAndAccess: "The log.",
@@ -502,7 +508,7 @@ describe("compile to code", () => {
       approvalActions: "None."
     });
     const routine = controlPlane.createRoutine({
-      botId: "ops",
+      botId: "azusa",
       name: "Deploys",
       instructions: "Count the deploys.",
       skillId: skill.id
@@ -515,7 +521,7 @@ describe("compile to code", () => {
       scriptHash: hashCodeScript({ language: "python", source: "print(3)" }),
       notes: "Here it is.\n\n\nAssumes a local log."
     });
-    expect(turns.map(({ bot }) => bot.id)).toEqual(["code"]);
+    expect(turns.map(({ bot }) => bot.id)).toEqual(["mihari"]);
     for (const expected of ["Count the deploys.", "Count lines.", "Python 3"]) {
       expect(turns[0]?.prompt).toContain(expected);
     }
@@ -534,7 +540,7 @@ describe("compile to code", () => {
     const sentinel = "SENTINEL-7f3a91";
     const skill = controlPlane.createSkill({
       scope: "bot",
-      botId: "ops",
+      botId: "azusa",
       title: `Title ${sentinel}`,
       whenToApply: sentinel,
       inputsAndAccess: sentinel,
@@ -544,7 +550,7 @@ describe("compile to code", () => {
       approvalActions: sentinel
     });
     const routine = controlPlane.createRoutine({
-      botId: "ops",
+      botId: "azusa",
       name: `Name ${sentinel}`,
       instructions: `Count ${sentinel}.`,
       skillId: skill.id
@@ -580,7 +586,7 @@ describe("compile to code", () => {
 
   it("reports a reply without a usable script, and unknown routines", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createRoutine({ botId: "ops", name: "x", instructions: "x" });
+    const { id } = controlPlane.createRoutine({ botId: "azusa", name: "x", instructions: "x" });
     for (const text of ["I cannot do that.", "```node\n\n```", `\`\`\`\n${"x".repeat(32_769)}\n\`\`\``]) {
       reply = () => text;
       await expect(controlPlane.compileRoutineCode(id)).rejects.toMatchObject({
@@ -590,6 +596,60 @@ describe("compile to code", () => {
     await expect(controlPlane.compileRoutineCode("ghost")).rejects.toMatchObject({
       code: "not_found"
     });
+  });
+});
+
+describe("compile to code on a kept fleet", () => {
+  function seedBots(...ids: readonly string[]): void {
+    const store = new SqliteStore(databasePath);
+    for (const id of ids) {
+      store.insertBot(
+        BotProfileSchema.parse({
+          id,
+          name: id,
+          roleTitle: "Kept bot",
+          provider: "codex",
+          securityZoneId: `zone-${id}`
+        })
+      );
+    }
+    store.close();
+  }
+
+  it("drafts with the legacy code bot until Mihari exists", async () => {
+    seedBots("code", "solo");
+    const controlPlane = open();
+    const routine = controlPlane.createRoutine({
+      botId: "solo",
+      name: "Deploys",
+      instructions: "Count the deploys."
+    });
+    reply = () => "```sh\necho 3\n```";
+    await controlPlane.compileRoutineCode(routine.id, { language: "sh" });
+    controlPlane.registerBot({
+      id: "mihari",
+      name: "Mihari",
+      roleTitle: "Tech",
+      provider: "codex",
+      securityZoneId: "zone-mihari"
+    });
+    await controlPlane.compileRoutineCode(routine.id, { language: "sh" });
+    expect(turns.map(({ bot }) => bot.id)).toEqual(["code", "mihari"]);
+  });
+
+  it("refuses to draft when neither Mihari nor the code bot exists", async () => {
+    seedBots("solo");
+    const controlPlane = open();
+    const routine = controlPlane.createRoutine({
+      botId: "solo",
+      name: "Deploys",
+      instructions: "Count the deploys."
+    });
+    await expect(controlPlane.compileRoutineCode(routine.id)).rejects.toMatchObject({
+      code: "not_found",
+      message: "Unknown bot: mihari"
+    });
+    expect(turns).toEqual([]);
   });
 });
 
@@ -619,12 +679,12 @@ describe("schema v7", () => {
         PRAGMA user_version = 6;
         INSERT INTO bots (id, name, role_title, provider, security_zone_id, appearance_json,
           auto_compact_at_tokens, proactivity_rejected_at)
-          VALUES ('ops', 'Ops Bot', 'Role', 'codex', 'zone-ops', '{}', 57000, '${at}');
+          VALUES ('azusa', 'Azusa', 'Role', 'codex', 'zone-azusa', '{}', 57000, '${at}');
         INSERT INTO routines (id, bot_id, name, instructions, enabled, created_at_iso, updated_at_iso)
-          VALUES ('r1', 'ops', 'Old', 'Check.', 1, '${at}', '${at}');`);
+          VALUES ('r1', 'azusa', 'Old', 'Check.', 1, '${at}', '${at}');`);
       const insert = database.prepare(
         `INSERT INTO sessions (id, bot_ids_json, is_group_chat, title, active_tokens,
-           compaction_count, created_at, updated_at) VALUES (?, '["ops"]', 0, ?, 0, 0, '${at}', '${at}')`
+           compaction_count, created_at, updated_at) VALUES (?, '["azusa"]', 0, ?, 0, 0, '${at}', '${at}')`
       );
       const link = database.prepare("INSERT INTO automation_sessions VALUES (?, ?, ?)");
       for (const kind of ["chat", "routine", "proactivity", "page"]) {
@@ -648,24 +708,24 @@ describe("schema v7", () => {
     expect(
       controlPlane.updateRoutine("r1", { executionMode: "code", codeScript: SCRIPT })
     ).toMatchObject({ executionMode: "code" });
-    expect(controlPlane.getBot("ops").proactivity.rejectedAtIso).toBe("2026-12-16T00:00:00.000Z");
+    expect(controlPlane.getBot("azusa").proactivity.rejectedAtIso).toBe("2026-12-16T00:00:00.000Z");
   });
 
   it("tells clients about a rejection of proactivity until a new opt-in", async () => {
     const first = open();
-    first.rejectBotProactivity("ops");
+    first.rejectBotProactivity("azusa");
     await first.close();
     const controlPlane = open();
-    expect(controlPlane.listBots().find(({ id }) => id === "ops")?.proactivity).toMatchObject({
+    expect(controlPlane.listBots().find(({ id }) => id === "azusa")?.proactivity).toMatchObject({
       enabled: false,
       rejectedAtIso: clock.toISOString()
     });
-    const patched = controlPlane.patchBot("ops", { roleTitle: "Runs things" });
+    const patched = controlPlane.patchBot("azusa", { roleTitle: "Runs things" });
     expect(patched.proactivity.rejectedAtIso).toBe(clock.toISOString());
-    controlPlane.setBotProactivity("ops", { enabled: true });
-    expect(controlPlane.getBot("ops").proactivity).not.toHaveProperty("rejectedAtIso");
+    controlPlane.setBotProactivity("azusa", { enabled: true });
+    expect(controlPlane.getBot("azusa").proactivity).not.toHaveProperty("rejectedAtIso");
     const forged = controlPlane.registerBot({
-      ...controlPlane.getBot("code"),
+      ...controlPlane.getBot("mihari"),
       id: "copycat",
       proactivity: { rejectedAtIso: clock.toISOString() }
     });

@@ -5,22 +5,43 @@ import {
   BotProfileSchema,
   CreateSessionRequestSchema,
   DaemonSseEventSchema,
+  DEFAULT_SANDBOX_ZONES,
   DEFAULT_SPECIALIST_FLEET,
   IsoTimestampSchema,
   SendMessageRequestSchema
 } from "./index.js";
 
 describe("default specialist fleet", () => {
-  it("contains the five validated presets with opt-in proactivity off", () => {
+  it("contains the three character agents with their own zones and opt-in proactivity off", () => {
     expect(
-      DEFAULT_SPECIALIST_FLEET.map(({ id, provider, modelHint }) => [id, provider, modelHint])
+      DEFAULT_SPECIALIST_FLEET.map(({ id, name, provider, securityZoneId, modelHint }) => [
+        id,
+        name,
+        provider,
+        securityZoneId,
+        modelHint
+      ])
     ).toEqual([
-      ["research", "claude", undefined],
-      ["copy", "antigravity", undefined],
-      ["code", "codex", undefined],
-      ["design", "codex", "gpt-6.3-astra"],
-      ["ops", "codex", undefined]
+      ["azusa", "Azusa", "claude", "zone-azusa", undefined],
+      ["mihari", "Mihari", "codex", "zone-mihari", undefined],
+      ["mio", "Mio", "claude", "zone-mio", undefined]
     ]);
+    expect(DEFAULT_SPECIALIST_FLEET.map(({ securityZoneId }) => securityZoneId)).toEqual(
+      DEFAULT_SANDBOX_ZONES.map(({ zoneId }) => zoneId)
+    );
+    expect(DEFAULT_SANDBOX_ZONES.every(({ networkPolicy }) => networkPolicy === "deny_all")).toBe(
+      true
+    );
+    expect(DEFAULT_SPECIALIST_FLEET[0]?.appearance).toEqual({
+      furVariant: "light",
+      wearingHat: true,
+      hatColor: "#b82534",
+      scarfColor: "#a6323e",
+      glassesColor: "#945036",
+      robeColor: "#2c384b",
+      heartColor: "#282932",
+      accentGlowColor: "#fc859d"
+    });
     for (const bot of DEFAULT_SPECIALIST_FLEET) {
       expect(BotProfileSchema.parse(bot)).toEqual(bot);
       expect(bot.proactivity.enabled).toBe(false);

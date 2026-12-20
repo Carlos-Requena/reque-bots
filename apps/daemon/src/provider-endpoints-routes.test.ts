@@ -120,7 +120,7 @@ describe("Provider endpoint daemon routes", () => {
     });
     expect(createRes.status).toBe(401);
 
-    const patchBotRes = await fetch(`${url}/api/bots/code`, {
+    const patchBotRes = await fetch(`${url}/api/bots/mihari`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ fallbackChain: [{ provider: "claude" }] })
@@ -207,7 +207,7 @@ describe("Provider endpoint daemon routes", () => {
     expect(probe.ok).toBe(true);
     expect(probe.discoveredModels).toEqual(["gpt-4.1", "gpt-4.1-mini"]);
 
-    const patchRes = await fetch(`${url}/api/bots/code`, {
+    const patchRes = await fetch(`${url}/api/bots/mihari`, {
       method: "PATCH",
       headers: authHeaders,
       body: JSON.stringify({ fallbackChain: [{ endpointId: endpoint.id }] })
@@ -217,7 +217,7 @@ describe("Provider endpoint daemon routes", () => {
     const sessionRes = await fetch(`${url}/api/sessions`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ botIds: ["code"] })
+      body: JSON.stringify({ botIds: ["mihari"] })
     });
     const session = (await sessionRes.json()) as { id: string };
 
@@ -295,7 +295,7 @@ describe("Provider endpoint daemon routes", () => {
     ).json()) as { id: string };
     expect(
       (
-        await fetch(`${firstAddr.url}/api/bots/code`, {
+        await fetch(`${firstAddr.url}/api/bots/mihari`, {
           method: "PATCH",
           headers: authHeaders,
           body: JSON.stringify({ providerEndpointId: ep.id, modelHint: "gpt-4.1-mini" })
@@ -317,7 +317,7 @@ describe("Provider endpoint daemon routes", () => {
 
     expect(
       (
-        await fetch(`${secondAddr.url}/api/bots/code`, {
+        await fetch(`${secondAddr.url}/api/bots/mihari`, {
           method: "PATCH",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ provider: "claude" })
@@ -327,7 +327,7 @@ describe("Provider endpoint daemon routes", () => {
 
     expect(
       (
-        await fetch(`${secondAddr.url}/api/bots/code`, {
+        await fetch(`${secondAddr.url}/api/bots/mihari`, {
           method: "PATCH",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ modelHint: "expensive-model" })
@@ -339,7 +339,7 @@ describe("Provider endpoint daemon routes", () => {
       await fetch(`${secondAddr.url}/api/sessions`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ botIds: ["code"] })
+        body: JSON.stringify({ botIds: ["mihari"] })
       })
     ).json()) as { id: string };
     const msgRes = await fetch(`${secondAddr.url}/api/sessions/${session.id}/messages`, {

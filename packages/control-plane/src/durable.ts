@@ -154,6 +154,7 @@ import {
 } from "./integrations.js";
 import { GoogleConnector } from "./google-connector.js";
 import { GoogleMcpTransport } from "./google-tools.js";
+import { isUntouchedLegacyFleet, isUntouchedLegacyZone } from "./legacy-fleet.js";
 import { McpGateway, type IssuedCapability, type McpCallIdentity } from "./mcp-gateway.js";
 import { SdkMcpTransport, type McpTransport } from "./mcp-transport.js";
 import {
@@ -299,7 +300,8 @@ const CHAT_TURN_STEP_INDEX = 0;
 const MAX_COMPACTION_ATTEMPTS = 3;
 const GATEWAY_ACTION_RE = /^\s*mcp\./i;
 const CHAT_ACTION_RE = /^\s*(?:sandbox|page)\./i;
-const CODE_BOT_ID = "code";
+const CODE_BOT_ID = "mihari";
+const LEGACY_CODE_BOT_ID = "code";
 const HELD_PROVIDER_FAILURE = "Provider execution failed under active response policy.";
 
 const GEN_AI_PROVIDER_NAME: Readonly<Record<SubscriptionProvider, string>> = {
@@ -550,14 +552,33 @@ export class DurableControlPlane {
 
   private seedDefaultFleet(): void {
     this.store.transaction(() => {
-      if (this.store.listBots().length > 0) {
+      const bots = this.store.listBots();
+      if (bots.length === 0) {
+        this.insertDefaultFleet();
+        this.auditControlPlane("bot_lifecycle", "Seeded the default specialist fleet.");
         return;
       }
-      for (const bot of DEFAULT_SPECIALIST_FLEET) {
-        this.store.insertBot(bot);
+      if (!isUntouchedLegacyFleet(bots) || this.store.hasOwnerData()) {
+        return;
       }
-      this.auditControlPlane("bot_lifecycle", "Seeded the default specialist fleet.");
+      for (const bot of bots) {
+        this.store.deleteBot(bot.id);
+      }
+      for (const zone of this.store.listSandboxZones().filter(isUntouchedLegacyZone)) {
+        this.store.deleteSandboxZone(zone.zoneId);
+      }
+      this.insertDefaultFleet();
+      this.auditControlPlane(
+        "bot_lifecycle",
+        "Migrated untouched legacy default fleet to Azusa, Mihari, and Mio."
+      );
     });
+  }
+
+  private insertDefaultFleet(): void {
+    for (const bot of DEFAULT_SPECIALIST_FLEET) {
+      this.store.insertBot(bot);
+    }
   }
 
   private failInterruptedTurns(): void {
@@ -1699,7 +1720,10 @@ export class DurableControlPlane {
   ): Promise<RoutineCodeDraft> {
     const { language } = parseInput(CompileRoutineCodeRequestSchema, input);
     const routine = this.getRoutine(id);
-    const bot = this.getBot(CODE_BOT_ID);
+    const bot =
+      this.store.getBot(CODE_BOT_ID) ??
+      this.store.getBot(LEGACY_CODE_BOT_ID) ??
+      this.getBot(CODE_BOT_ID);
     const skill =
       routine.skillId === undefined
         ? undefined

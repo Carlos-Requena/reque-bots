@@ -184,13 +184,13 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
       expect(installed.discovery?.truncated).toBe(false);
       expect(JSON.stringify(installed)).not.toContain(GITHUB_PAT);
 
-      const session = controlPlane.createSession({ botIds: ["ops"] });
+      const session = controlPlane.createSession({ botIds: ["azusa"] });
       for (const toolName of ["post_status", "clear_log", "find_and_replace", "list_branches"]) {
         const outcome = await controlPlane.invokeMcpTool("github", {
           sessionId: session.id,
           turnId: "t1",
           toolCallId: `c-${toolName}`,
-          botId: "ops",
+          botId: "azusa",
           toolName
         });
         expect(outcome.status).toBe("approval_required");
@@ -200,7 +200,7 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
         sessionId: session.id,
         turnId: "t1",
         toolCallId: "c-starter-read",
-        botId: "ops",
+        botId: "azusa",
         toolName: "list_issues"
       });
       expect(existingRead.status).toBe("completed");
@@ -320,13 +320,13 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
         allowedHosts: ["mcp.example.com"],
         tools: [{ name: "read_data", readOnlyHint: true }]
       });
-      const session = controlPlane.createSession({ botIds: ["ops"] });
+      const session = controlPlane.createSession({ botIds: ["azusa"] });
 
       const ok = await controlPlane.invokeMcpTool("srv", {
         sessionId: session.id,
         turnId: "t1",
         toolCallId: "c1",
-        botId: "ops",
+        botId: "azusa",
         toolName: "read_data"
       });
       expect(ok.status).toBe("completed");
@@ -350,7 +350,7 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
             sessionId: session.id,
             turnId: "t2",
             toolCallId: `cf-${index}`,
-            botId: "ops",
+            botId: "azusa",
             toolName: "read_data"
           })
         ).rejects.toThrow();
@@ -366,7 +366,7 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
         sessionId: session.id,
         turnId: "t3",
         toolCallId: "c-proto",
-        botId: "ops",
+        botId: "azusa",
         toolName: "read_data"
       });
       expect(toolResult.status).toBe("completed");
@@ -668,12 +668,12 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
       expect(discovered.discoveredTools.map((t) => t.name)).toContain("ping_status");
       expect(discovered.truncated).toBe(false);
 
-      const session = controlPlane.createSession({ botIds: ["ops"] });
+      const session = controlPlane.createSession({ botIds: ["azusa"] });
       const callOutcome = await controlPlane.invokeMcpTool("sdk-live", {
         sessionId: session.id,
         turnId: "t-sdk",
         toolCallId: "c-sdk",
-        botId: "ops",
+        botId: "azusa",
         toolName: "ping_status"
       });
       expect(callOutcome.status).toBe("completed");
@@ -784,7 +784,7 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
         allowedHosts: ["mcp.example.com"],
         tools: [{ name: "read_data", readOnlyHint: true }]
       });
-      const session = controlPlane.createSession({ botIds: ["ops"] });
+      const session = controlPlane.createSession({ botIds: ["azusa"] });
 
       for (const nextMode of ["json_200", "text_200", "open_sse"] as const) {
         notifMode = nextMode;
@@ -793,7 +793,7 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
           sessionId: session.id,
           turnId: `t-${nextMode}`,
           toolCallId: `c-${nextMode}`,
-          botId: "ops",
+          botId: "azusa",
           toolName: "read_data"
         });
         expect(outcome.status).toBe("completed");
@@ -810,7 +810,7 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
           sessionId: session.id,
           turnId: "t-init-fail",
           toolCallId: "c-init-fail",
-          botId: "ops",
+          botId: "azusa",
           toolName: "read_data"
         })
       ).rejects.toThrow("invalid JSON");
@@ -869,14 +869,14 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
         allowedHosts: ["mcp.example.com"],
         tools: [{ name: "read_data", readOnlyHint: true }]
       });
-      const session = controlPlane.createSession({ botIds: ["ops"] });
+      const session = controlPlane.createSession({ botIds: ["azusa"] });
       const sseStart = performance.now();
       await expect(
         controlPlane.invokeMcpTool("open-sse-wrong-id", {
           sessionId: session.id,
           turnId: "t-wid",
           toolCallId: "c-wid-sse",
-          botId: "ops",
+          botId: "azusa",
           toolName: "read_data"
         })
       ).rejects.toThrow("answered another request");
@@ -911,7 +911,7 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
           sessionId: session.id,
           turnId: "t-wid",
           toolCallId: "c-wid-stdio",
-          botId: "ops",
+          botId: "azusa",
           toolName: "read_data"
         })
       ).rejects.toThrow("answered another request");
@@ -949,7 +949,7 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
           sessionId: session.id,
           turnId: "t-orphan",
           toolCallId: "c-orphan",
-          botId: "ops",
+          botId: "azusa",
           toolName: "read_data"
         })
       ).rejects.toThrow();

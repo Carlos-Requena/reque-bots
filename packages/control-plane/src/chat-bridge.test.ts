@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
   ChatStreamEventSchema,
+  parseUiToolArtifact,
   type BotAction,
   type ChatStreamEvent,
   type CreateMcpServerRequest,
@@ -149,7 +150,7 @@ describe("parseBotAction", () => {
     for (const broken of [
       { kind: "shell", argv: ["id"] },
       { ...COMMAND, env: { A: "b" } },
-      { ...COMMAND, zoneId: "zone-code" },
+      { ...COMMAND, zoneId: "zone-mihari" },
       { ...COMMAND, argv: [] },
       { ...WRITE, originatingUser: "owner" }
     ]) {
@@ -166,7 +167,7 @@ describe("MCP actions in a chat", () => {
   it("runs a read tool and answers again with its scrubbed result in view", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     toolResult = () => ({
       content: [{ type: "text", text: "ENG-1 Login bug, api_key=hunter2hunter2" }]
     });
@@ -207,7 +208,7 @@ describe("MCP actions in a chat", () => {
   it("pauses a write for the owner, then runs the same action once it is allowed", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     replies = [ask(WRITE)];
     const asked = await send(controlPlane, id);
     expect(types(asked)).toEqual([
@@ -246,20 +247,20 @@ describe("MCP actions in a chat", () => {
   it("never reuses an approval of another bot, user, or session, or an old one", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
-    const { id } = controlPlane.createSession({ botIds: ["ops", "code"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa", "mihari"] });
     const askAs = async (request: Partial<SendMessageRequest>, sessionId = id) => {
       replies = [ask(WRITE)];
       return pending(await send(controlPlane, sessionId, request)).approval;
     };
-    const approval = await askAs({ botId: "ops", user: "ana" });
+    const approval = await askAs({ botId: "azusa", user: "ana" });
     controlPlane.decideApproval(approval.id, "allow_once", "ana");
     const others: PendingApprovalRecord[] = [
-      await askAs({ botId: "code", user: "ana" }),
-      await askAs({ botId: "ops", user: "ben" }),
-      await askAs({ user: "ana" }, controlPlane.createSession({ botIds: ["ops"] }).id)
+      await askAs({ botId: "mihari", user: "ana" }),
+      await askAs({ botId: "azusa", user: "ben" }),
+      await askAs({ user: "ana" }, controlPlane.createSession({ botIds: ["azusa"] }).id)
     ];
     clock = new Date(clock.getTime() + 30 * 60_000);
-    others.push(await askAs({ botId: "ops", user: "ana" }));
+    others.push(await askAs({ botId: "azusa", user: "ana" }));
     expect(new Set([approval, ...others].map((record) => record.id)).size).toBe(5);
     expect(toolCalls).toEqual([]);
   });
@@ -267,7 +268,7 @@ describe("MCP actions in a chat", () => {
   it("reports refusals and upstream failures without their details", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     toolResult = () => {
       throw new Error("ECONNRESET /Users/owner/.ssh sk_live_abcdefghijklmnop");
     };
@@ -287,7 +288,7 @@ describe("limits of a turn", () => {
   it("runs at most three actions and one per reply", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     replies = Array.from({ length: 6 }, () => `${ask(READ)}\n${ask(READ)}`);
     const events = await send(controlPlane, id);
     expect(results(events)).toHaveLength(3);
@@ -309,7 +310,7 @@ describe("limits of a turn", () => {
   it("ignores an invalid action and actions that are switched off", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     replies = [ask({ kind: "shell", command: "id" })];
     expect(types(await send(controlPlane, id))).toEqual([
       "turn_started",
@@ -334,9 +335,9 @@ describe("limits of a turn", () => {
   it("never acts or sends a tool event unless the message accepts tool events", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     const block = { id: "users", kind: "metric", label: "Users", value: "42" } as const;
-    const page = controlPlane.createPage({ botId: "ops", title: "Ops", blocks: [block] });
+    const page = controlPlane.createPage({ botId: "azusa", title: "Ops", blocks: [block] });
     const update = { kind: "page_update", pageId: page.id, blockId: "users", comment: "Hi" };
     for (const request of [{ content: "Go" }, { content: "Go", acceptToolEvents: false }]) {
       for (const action of [READ, WRITE, COMMAND, update, { kind: "shell" }]) {
@@ -357,7 +358,7 @@ describe("limits of a turn", () => {
   it("does not run the action of a turn that was cancelled", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     replies = [ask(READ)];
     for await (const event of controlPlane.sendMessage(id, {
       content: "Go",
@@ -379,7 +380,7 @@ describe("limits of a turn", () => {
       stage: "post_response",
       endpointUrl: "https://hooks.example.com/"
     });
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     hookAnswer = (body) =>
       JSON.stringify(body).includes("requena-action")
         ? { decision: "block", reason: "No actions." }
@@ -403,15 +404,15 @@ describe("limits of a turn", () => {
 describe("sandbox commands in a chat", () => {
   it("always asks first, then runs the exact command once in the zone of the bot", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     replies = [ask(COMMAND)];
     const { approval, ...event } = pending(await send(controlPlane, id));
     expect(event).toMatchObject({ kind: "sandbox_exec", toolClass: "destructive" });
     expect(approval).toMatchObject({
       status: "pending",
       actionKey: "sandbox.exec",
-      botId: "ops",
-      parameters: { argv: ["ls", "-la"], timeoutSeconds: 60, zoneId: "zone-ops" }
+      botId: "azusa",
+      parameters: { argv: ["ls", "-la"], timeoutSeconds: 60, zoneId: "zone-azusa" }
     });
     expect(commands).toEqual([]);
     expect(controlPlane.isGovernedApproval(approval.id)).toBe(true);
@@ -428,7 +429,7 @@ describe("sandbox commands in a chat", () => {
     expect(result?.message.content).toContain("Exit code: 1");
     expect(result?.message.content).not.toContain("abcdef123456");
     expect(commands).toEqual([
-      { botId: "ops", zoneId: "zone-ops", command: { argv: ["ls", "-la"], timeoutSeconds: 60 } }
+      { botId: "azusa", zoneId: "zone-azusa", command: { argv: ["ls", "-la"], timeoutSeconds: 60 } }
     ]);
     replies = [ask(COMMAND)];
     pending(await send(controlPlane, id));
@@ -437,7 +438,7 @@ describe("sandbox commands in a chat", () => {
 
   it("refuses every standing grant, and no wildcard rule lets a command through", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     replies = [ask(COMMAND)];
     const { approval } = pending(await send(controlPlane, id));
     const forbidden = expect.objectContaining({
@@ -476,45 +477,45 @@ describe("sandbox commands in a chat", () => {
 
   it("asks again for another bot, zone, session, or command, and keeps bots in their zones", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["ops", "code"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa", "mihari"] });
     const askFor = async (botId: string, action: object = COMMAND, sessionId = id) => {
       replies = [ask(action)];
       return pending(await send(controlPlane, sessionId, { botId })).approval;
     };
-    const granted = await askFor("ops");
+    const granted = await askFor("azusa");
     controlPlane.decideApproval(granted.id, "allow_once", "owner");
     const others = [
-      await askFor("code"),
-      await askFor("ops", { ...COMMAND, argv: ["ls", "-l"] }),
-      await askFor("ops", { ...COMMAND, timeoutSeconds: 61 }),
-      await askFor("ops", COMMAND, controlPlane.createSession({ botIds: ["ops"] }).id)
+      await askFor("mihari"),
+      await askFor("azusa", { ...COMMAND, argv: ["ls", "-l"] }),
+      await askFor("azusa", { ...COMMAND, timeoutSeconds: 61 }),
+      await askFor("azusa", COMMAND, controlPlane.createSession({ botIds: ["azusa"] }).id)
     ];
     const moveOps = (zoneId: string) => {
       const database = new DatabaseSync(join(directory, "state.sqlite"));
-      database.prepare("UPDATE bots SET security_zone_id = ? WHERE id = 'ops'").run(zoneId);
+      database.prepare("UPDATE bots SET security_zone_id = ? WHERE id = 'azusa'").run(zoneId);
       database.close();
     };
-    moveOps("zone-research");
-    others.push(await askFor("ops"));
-    expect(others.at(-1)?.parameters).toMatchObject({ zoneId: "zone-research" });
+    moveOps("zone-mio");
+    others.push(await askFor("azusa"));
+    expect(others.at(-1)?.parameters).toMatchObject({ zoneId: "zone-mio" });
     expect(new Set([granted, ...others].map((approval) => approval.id)).size).toBe(6);
     expect(commands).toEqual([]);
 
-    moveOps("zone-ops");
+    moveOps("zone-azusa");
     controlPlane.decideApproval(others[0]?.id ?? "", "allow_once", "owner");
-    for (const botId of ["ops", "code"]) {
+    for (const botId of ["azusa", "mihari"]) {
       replies = [ask(COMMAND)];
       expect(results(await send(controlPlane, id, { botId }))).toHaveLength(1);
     }
     expect(commands.map(({ botId, zoneId }) => [botId, zoneId])).toEqual([
-      ["ops", "zone-ops"],
-      ["code", "zone-code"]
+      ["azusa", "zone-azusa"],
+      ["mihari", "zone-mihari"]
     ]);
   });
 
   it("does not let anyone else request the approval of a chat action", () => {
     const controlPlane = open();
-    const { id: sessionId } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id: sessionId } = controlPlane.createSession({ botIds: ["azusa"] });
     for (const actionKey of [
       "sandbox.exec",
       " Sandbox.EXEC ",
@@ -527,7 +528,7 @@ describe("sandbox commands in a chat", () => {
           sessionId,
           turnId: "t",
           toolCallId: "c",
-          botId: "ops",
+          botId: "azusa",
           actionKey
         })
       ).toThrow("Only a bot in a chat");
@@ -536,7 +537,7 @@ describe("sandbox commands in a chat", () => {
 
   it("obeys pre_tool hooks without spending the approval", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     replies = [ask(COMMAND)];
     const { approval } = pending(await send(controlPlane, id));
     controlPlane.decideApproval(approval.id, "allow_once", "owner");
@@ -557,7 +558,7 @@ describe("sandbox commands in a chat", () => {
 
   it("spends an approval once even when two daemons race for it", async () => {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     replies = [ask(COMMAND)];
     const { approval } = pending(await send(controlPlane, id));
     controlPlane.decideApproval(approval.id, "allow_once", "owner");
@@ -570,11 +571,11 @@ describe("sandbox commands in a chat", () => {
       const rival = new SqliteStore(join(directory, "state.sqlite"));
       const binding = {
         approvalId: approval.id,
-        botId: "ops",
+        botId: "azusa",
         toolCallId: approval.toolCallId,
         actionKey: approval.actionKey,
         paramsHash: "",
-        targetHost: "zone-ops",
+        targetHost: "zone-azusa",
         targetPath: "/",
         httpMethod: "EXEC",
         skillHash: ""
@@ -592,7 +593,7 @@ describe("sandbox commands in a chat", () => {
 
   it("is blocked without a sandbox, with a safe message", async () => {
     const controlPlane = open({ withSandbox: false });
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     replies = [ask(COMMAND)];
     const [result] = results(await send(controlPlane, id));
     expect(result).toMatchObject({ status: "blocked", serverId: "sandbox", toolName: "exec" });
@@ -614,8 +615,8 @@ describe("page updates in a chat", () => {
 
   function openWithPage(blocks: CreatePageRequest["blocks"] = [block, button]) {
     const controlPlane = open();
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
-    const page = controlPlane.createPage({ botId: "ops", title: "Ops", blocks });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const page = controlPlane.createPage({ botId: "azusa", title: "Ops", blocks });
     const update = (blockId: string, updatedBlock?: object, comment = "Recounted.") => ({
       kind: "page_update",
       pageId: page.id,
@@ -662,7 +663,7 @@ describe("page updates in a chat", () => {
     expect(controlPlane.getPage(page.id)).toMatchObject({
       version: 2,
       blocks: [{ value: "43" }, button],
-      comments: [{ author: "Ops Bot", comment: "Recounted.", replacedBlock: true }]
+      comments: [{ author: "Azusa", comment: "Recounted.", replacedBlock: true }]
     });
     expect(pending(await request(change)).approval.id).not.toBe(approval.id);
     expect(controlPlane.getPage(page.id).version).toBe(2);
@@ -791,7 +792,7 @@ describe("page updates in a chat", () => {
 
   it("refuses foreign pages and unsafe text without asking the owner", async () => {
     const { controlPlane, page, update, request } = openWithPage();
-    const foreign = controlPlane.createPage({ botId: "code", title: "Code", blocks: [block] });
+    const foreign = controlPlane.createPage({ botId: "mihari", title: "Code", blocks: [block] });
     const valid = update("users", { ...block, value: "43" });
     for (const unsafe of [
       { ...valid, pageId: foreign.id },
@@ -825,9 +826,9 @@ describe("available actions", () => {
       networkPolicy: "deny_all",
       allowedHosts: []
     });
-    const own = controlPlane.createPage({ botId: "ops", title: "Ops", blocks: [] });
-    const foreign = controlPlane.createPage({ botId: "code", title: "Code", blocks: [] });
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const own = controlPlane.createPage({ botId: "azusa", title: "Ops", blocks: [] });
+    const foreign = controlPlane.createPage({ botId: "mihari", title: "Code", blocks: [] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     await send(controlPlane, id);
     const prompt = turns[0]?.prompt ?? "";
     expect(prompt).toContain("<available_actions>");
@@ -850,9 +851,170 @@ describe("available actions", () => {
         description: "d".repeat(4000)
       }))
     });
-    const { id } = controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     await send(controlPlane, id);
     expect(turns[0]?.prompt.length).toBeLessThan(16_000);
     expect(turns[0]?.prompt).toMatch(/\(\d+ more actions omitted\)/);
+  });
+});
+
+describe("UI actions in a chat", () => {
+  const MERMAID = { kind: "mermaid", title: "Flow", code: "flowchart TD\n  A[Plan] --> B[Ship]" };
+  const PLAN = {
+    kind: "plan",
+    title: "Taxes",
+    steps: [
+      { id: "1", label: "Collect receipts", status: "completed", ownerBotId: "mihari" },
+      { id: "2", label: "Fill the form", status: "in_progress" }
+    ]
+  };
+  const CHOICE = {
+    kind: "choice",
+    choiceId: "day",
+    question: "Which day works?",
+    options: [
+      { key: "A", label: "Monday" },
+      { key: "B", label: "Tuesday", description: "After lunch" }
+    ]
+  };
+
+  it("shows a diagram, a plan, and a choice at once, as read tools with stored JSON", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    replies = [ask(MERMAID), ask(PLAN), ask(CHOICE), "Pick a day."];
+    const events = await send(controlPlane, id);
+    expect(types(events)).toEqual([
+      "turn_started",
+      "text_delta",
+      "tool_result",
+      "text_delta",
+      "tool_result",
+      "text_delta",
+      "tool_result",
+      "text_delta",
+      "turn_completed"
+    ]);
+    const shown = results(events);
+    expect(shown).toMatchObject(
+      ["mermaid", "plan", "choice"].map((kind) => ({
+        kind,
+        serverId: "ui",
+        toolName: kind,
+        status: "completed",
+        toolClass: "read",
+        message: { role: "tool" }
+      }))
+    );
+    const artifacts = shown.map(({ message }) => parseUiToolArtifact(message.content));
+    expect(artifacts).toEqual([
+      {
+        ...MERMAID,
+        diagramType: "flowchart",
+        note: expect.stringContaining("Do not send this action again")
+      },
+      { ...PLAN, planId: "default", note: expect.any(String) },
+      { ...CHOICE, allowMultiple: false, note: expect.any(String) }
+    ]);
+    const stored = controlPlane.getSession(id).messages.filter(({ role }) => role === "tool");
+    expect(stored.map(({ content }) => parseUiToolArtifact(content)?.kind)).toEqual([
+      "mermaid",
+      "plan",
+      "choice"
+    ]);
+    expect(controlPlane.listApprovals()).toEqual([]);
+    expect([toolCalls, commands]).toEqual([[], []]);
+    expect(turns[1]?.prompt).toContain('"diagramType":"flowchart"');
+    const audited = controlPlane.listAudit().filter(({ eventType }) => eventType === "tool_call");
+    expect(audited.map(({ summary }) => summary)).toEqual([
+      "Bot 'azusa' showed a mermaid in the chat.",
+      "Bot 'azusa' showed a plan in the chat.",
+      "Bot 'azusa' showed a choice in the chat."
+    ]);
+    expect(audited.map(({ correlation }) => correlation.toolCallId)).toEqual(
+      shown.map(({ toolCallId }) => toolCallId)
+    );
+    expect(audited.every(({ correlation }) => correlation.conversationId === id)).toBe(true);
+  });
+
+  it("lets pre_tool hooks see and block a UI action", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    controlPlane.createInferenceHook({
+      name: "guard",
+      stage: "pre_tool",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    const seen: unknown[] = [];
+    hookAnswer = (body) => {
+      seen.push(body["event"]);
+      return { decision: "block", reason: "No diagrams today." };
+    };
+    replies = [ask(MERMAID), "Understood."];
+    const [result] = results(await send(controlPlane, id));
+    expect(result).toMatchObject({ kind: "mermaid", serverId: "ui", status: "blocked" });
+    expect(result?.message.content).toContain("No diagrams today.");
+    expect(parseUiToolArtifact(result?.message.content ?? "")).toBeNull();
+    expect(seen).toMatchObject([
+      {
+        stage: "pre_tool",
+        tool: {
+          serverId: "ui",
+          name: "mermaid",
+          toolClass: "read",
+          arguments: { code: MERMAID.code }
+        }
+      }
+    ]);
+
+    hookAnswer = () => ({ decision: "allow" });
+    replies = [ask(MERMAID), "Here it is."];
+    expect(results(await send(controlPlane, id))).toMatchObject([{ status: "completed" }]);
+  });
+
+  it("ignores unsafe or malformed UI actions without storing anything", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    for (const action of [
+      { ...MERMAID, code: "%%{init: {'securityLevel':'loose'}}%%\nflowchart TD\n  A --> B" },
+      { ...MERMAID, code: 'flowchart TD\n  A --> B\n  click A href "https://evil.example"' },
+      { ...PLAN, steps: [PLAN.steps[0], PLAN.steps[0]] },
+      { ...CHOICE, options: [CHOICE.options[0], CHOICE.options[0]] },
+      { ...CHOICE, question: "<b>Pick</b>" }
+    ]) {
+      replies = [ask(action)];
+      expect(types(await send(controlPlane, id)), JSON.stringify(action)).toEqual([
+        "turn_started",
+        "text_delta",
+        "status",
+        "turn_completed"
+      ]);
+    }
+    expect(roles(controlPlane, id)).not.toContain("tool");
+  });
+
+  it("never shows a UI action unless the message accepts tool events", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    for (const action of [MERMAID, PLAN, CHOICE]) {
+      replies = [ask(action)];
+      const events: ChatStreamEvent[] = [];
+      for await (const event of controlPlane.sendMessage(id, { content: "Go" })) {
+        events.push(event);
+      }
+      expect(types(events)).toEqual(["turn_started", "text_delta", "turn_completed"]);
+      expect(turns.at(-1)?.prompt).not.toContain("<available_actions>");
+    }
+    expect(roles(controlPlane, id)).not.toContain("tool");
+  });
+
+  it("lists the UI actions for every bot, even without a sandbox or servers", async () => {
+    const controlPlane = open({ withSandbox: false });
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    await send(controlPlane, id);
+    const prompt = turns[0]?.prompt ?? "";
+    for (const kind of ["mermaid", "plan", "choice"]) {
+      expect(prompt).toContain(`- [ui, read] {"kind":"${kind}"`);
+    }
+    expect(prompt).not.toContain('"kind":"sandbox_exec"');
   });
 });

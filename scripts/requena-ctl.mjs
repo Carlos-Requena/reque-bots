@@ -260,7 +260,7 @@ async function runVerify(flags) {
     const syncedSkill = await fetchJson(`${daemonUrl}/api/skills/${teamSkill.id}/sync`, {
       method: "POST",
       headers: jsonAuthedHeaders,
-      body: JSON.stringify({ targetBotId: "ops" })
+      body: JSON.stringify({ targetBotId: "azusa" })
     });
     evidence.steps.skills = {
       teamSkillId: teamSkill.id,
@@ -272,7 +272,7 @@ async function runVerify(flags) {
       method: "POST",
       headers: jsonAuthedHeaders,
       body: JSON.stringify({
-        botId: "ops",
+        botId: "azusa",
         name: "Verify Digest",
         instructions: "Summarize latest status.",
         skillId: syncedSkill.id
@@ -349,7 +349,7 @@ async function runVerify(flags) {
       method: "POST",
       headers: jsonAuthedHeaders,
       body: JSON.stringify({
-        botId: "ops",
+        botId: "azusa",
         candidateActions: [{ serverId: "verify-mcp", toolName: "list_items" }]
       })
     });
@@ -362,7 +362,7 @@ async function runVerify(flags) {
       method: "POST",
       headers: jsonAuthedHeaders,
       body: JSON.stringify({
-        botId: "ops",
+        botId: "azusa",
         title: "Unsafe",
         blocks: [{ id: "b1", kind: "markdown", markdown: "<script>alert(1)</script>" }]
       })
@@ -374,7 +374,7 @@ async function runVerify(flags) {
       method: "POST",
       headers: jsonAuthedHeaders,
       body: JSON.stringify({
-        botId: "ops",
+        botId: "azusa",
         title: "Ops Dashboard",
         summary: "Live local metrics.",
         blocks: [{ id: "m1", kind: "metric", label: "Health", value: "OK" }]
@@ -397,7 +397,7 @@ async function runVerify(flags) {
     const sessionRes = await fetchJson(`${daemonUrl}/api/sessions`, {
       method: "POST",
       headers: jsonAuthedHeaders,
-      body: JSON.stringify({ botIds: ["research", "copy"], title: "Verify E2E Group" })
+      body: JSON.stringify({ botIds: ["mio", "mihari"], title: "Verify E2E Group" })
     });
     const session = sessionRes.session ?? sessionRes;
     if (session.sessionKind !== "chat") {
@@ -414,7 +414,7 @@ async function runVerify(flags) {
       headers: jsonAuthedHeaders,
       body: JSON.stringify({ value: "Carlos" })
     });
-    await fetchJson(`${daemonUrl}/api/memory/bots/research`, {
+    await fetchJson(`${daemonUrl}/api/memory/bots/mio`, {
       method: "POST",
       headers: jsonAuthedHeaders,
       body: JSON.stringify({ category: "rule", content: "Always cite verified measurements." })
@@ -432,7 +432,7 @@ async function runVerify(flags) {
         sessionId: session.id,
         turnId: "verify-turn-1",
         toolCallId: "verify-tool-1",
-        botId: "copy",
+        botId: "mihari",
         actionKey: "files.write",
         parameters: { path: "./launch.md" },
         readOnlyHint: false

@@ -203,7 +203,7 @@ describe("bots and health", () => {
 describe("sessions and streaming", () => {
   it("streams server-sent events and persists the turn", async () => {
     const url = await start();
-    const id = await createSession(url, ["research"]);
+    const id = await createSession(url, ["mio"]);
     const events = await sendMessage(url, id, "Hola");
     expect(events.map((event) => event.type)).toEqual([
       "turn_started",
@@ -223,7 +223,7 @@ describe("sessions and streaming", () => {
 
   it("delivers the first delta before the turn finishes", async () => {
     const url = await start();
-    const id = await createSession(url, ["research"]);
+    const id = await createSession(url, ["mio"]);
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -249,7 +249,7 @@ describe("sessions and streaming", () => {
 
   it("auto-compacts over HTTP, compacts on demand, and resets", async () => {
     const url = await start();
-    const id = await createSession(url, ["code"]);
+    const id = await createSession(url, ["mihari"]);
     await sendMessage(url, id, "word ".repeat(40_000));
     const events = await sendMessage(url, id, "word ".repeat(10_000));
     const compaction = events.find((event) => event.type === "compaction_triggered");
@@ -275,7 +275,7 @@ describe("sessions and streaming", () => {
     expect(missing.status).toBe(404);
     expect(missing.headers.get("content-type")).toContain("application/json");
 
-    const id = await createSession(url, ["code"]);
+    const id = await createSession(url, ["mihari"]);
     expect((await send(`${url}/api/sessions/${id}/messages`, "POST", { content: " " })).status).toBe(
       400
     );
@@ -290,7 +290,7 @@ describe("sessions and streaming", () => {
 
   it("finishes and persists a turn whose client disconnected", async () => {
     const url = await start();
-    const id = await createSession(url, ["code"]);
+    const id = await createSession(url, ["mihari"]);
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -323,7 +323,7 @@ describe("sessions and streaming", () => {
 
   it("detaches a stalled SSE client once its queue overflows and still persists the turn", async () => {
     const url = await start({ maxSseQueueBytes: 256 * 1024 });
-    const id = await createSession(url, ["code"]);
+    const id = await createSession(url, ["mihari"]);
     const chunk = "x".repeat(64 * 1024);
     let produced = 0;
     script = async function* () {
@@ -358,7 +358,7 @@ describe("sessions and streaming", () => {
 
   it("delivers every event in order to a slow client that catches up", async () => {
     const url = await start();
-    const id = await createSession(url, ["code"]);
+    const id = await createSession(url, ["mihari"]);
     script = async function* () {
       for (let index = 0; index < 40; index += 1) {
         yield { type: "text_delta", text: `${index}:${"y".repeat(64 * 1024)}` };
@@ -383,7 +383,7 @@ describe("sessions and streaming", () => {
 
   it("cancels running turns on shutdown and keeps state for the next start", async () => {
     const url = await start();
-    const id = await createSession(url, ["code"]);
+    const id = await createSession(url, ["mihari"]);
     script = async function* (request) {
       yield { type: "text_delta", text: "working" };
       await new Promise<void>((resolve) => {
@@ -411,7 +411,7 @@ describe("memory, approvals, rules, and exports", () => {
     ).toMatchObject({ key: "home/city", value: "Valencia" });
     expect(
       (
-        await send(`${url}/api/memory/bots/ops`, "POST", {
+        await send(`${url}/api/memory/bots/azusa`, "POST", {
           category: "rule",
           content: "Ask before deploys"
         })
@@ -419,7 +419,7 @@ describe("memory, approvals, rules, and exports", () => {
     ).toBe(201);
     const proposal = await readJson(
       await send(`${url}/api/memory/knowledge`, "POST", {
-        botId: "ops",
+        botId: "azusa",
         proposedBy: "ana",
         content: "Deploys on Tuesday"
       })
@@ -432,12 +432,12 @@ describe("memory, approvals, rules, and exports", () => {
     });
     expect((await send(review, "POST", { status: "rejected" })).status).toBe(409);
 
-    expect(await readJson(await fetch(`${url}/api/memory?botId=ops`))).toMatchObject({
+    expect(await readJson(await fetch(`${url}/api/memory?botId=azusa`))).toMatchObject({
       account: [{ key: "home/city" }],
       bots: [{ content: "Ask before deploys" }],
       knowledge: [{ status: "approved" }]
     });
-    expect(await readJson(await fetch(`${url}/api/memory?botId=code`))).toMatchObject({ bots: [] });
+    expect(await readJson(await fetch(`${url}/api/memory?botId=mihari`))).toMatchObject({ bots: [] });
     expect(await readJson(await fetch(`${url}/api/memory/knowledge`))).toMatchObject({
       knowledge: [{ id }]
     });
@@ -446,12 +446,12 @@ describe("memory, approvals, rules, and exports", () => {
   it("creates and decides approvals, then honors the stored rule", async () => {
     const auth = { authorization: `Bearer ${TOKEN}` };
     const url = await start({ bearerToken: TOKEN });
-    const sessionId = await createSession(url, ["ops"], auth);
+    const sessionId = await createSession(url, ["azusa"], auth);
     const call = {
       sessionId,
       turnId: "=1+1",
       toolCallId: "tool",
-      botId: "ops",
+      botId: "azusa",
       actionKey: "mail.send"
     };
     const requested = await send(`${url}/api/approvals`, "POST", call, auth);
@@ -505,10 +505,10 @@ describe("memory, approvals, rules, and exports", () => {
   it("answers an approval retry with the same record and a conflicting one with 409", async () => {
     const url = await start();
     const call = {
-      sessionId: await createSession(url, ["ops"]),
+      sessionId: await createSession(url, ["azusa"]),
       turnId: "t",
       toolCallId: "c",
-      botId: "ops",
+      botId: "azusa",
       actionKey: "mail.send",
       parameters: { to: "ana", cc: ["bo"] }
     };
@@ -535,13 +535,13 @@ describe("memory, approvals, rules, and exports", () => {
 
   it("blocks permanent grants and other users in group chats", async () => {
     const url = await start();
-    const sessionId = await createSession(url, ["ops", "code"]);
+    const sessionId = await createSession(url, ["azusa", "mihari"]);
     const { approval } = (await readJson(
       await send(`${url}/api/approvals`, "POST", {
         sessionId,
         turnId: "t",
         toolCallId: "c",
-        botId: "ops",
+        botId: "azusa",
         actionKey: "mail.send",
         originatingUser: "carlos"
       })
@@ -674,7 +674,7 @@ describe("network security", () => {
     const protectedRoutes = [
       ["GET", "/api/bots"],
       ["POST", "/api/bots"],
-      ["PATCH", "/api/bots/ops"],
+      ["PATCH", "/api/bots/azusa"],
       ["GET", "/api/sessions"],
       ["POST", "/api/sessions/x/messages"],
       ["GET", "/api/memory"],
@@ -708,7 +708,7 @@ describe("network security", () => {
 
   it("answers CORS for trusted origins and rejects foreign ones before any side effect", async () => {
     const url = await start();
-    const preflight = await send(`${url}/api/bots/ops`, "OPTIONS", undefined, {
+    const preflight = await send(`${url}/api/bots/azusa`, "OPTIONS", undefined, {
       origin: "tauri://localhost",
       "access-control-request-method": "PATCH"
     });
@@ -717,7 +717,7 @@ describe("network security", () => {
     expect(preflight.headers.get("access-control-allow-methods")).toContain("PATCH");
 
     for (const origin of ["https://evil.example", "null", "http://192.168.1.5:5173"]) {
-      const response = await send(`${url}/api/sessions`, "POST", { botIds: ["ops"] }, { origin });
+      const response = await send(`${url}/api/sessions`, "POST", { botIds: ["azusa"] }, { origin });
       expect(response.status).toBe(403);
       expect(response.headers.get("access-control-allow-origin")).toBeNull();
     }
@@ -789,7 +789,7 @@ describe("request handling", () => {
       fetch(`${url}/api/sessions`, { method: "POST", headers: { "Content-Type": type }, body });
     expect((await post("{")).status).toBe(400);
     expect((await post("[]")).status).toBe(400);
-    expect((await post('{"botIds":["ops"]}', "text/plain")).status).toBe(415);
+    expect((await post('{"botIds":["azusa"]}', "text/plain")).status).toBe(415);
     const oversized = await post(JSON.stringify({ title: "x".repeat(5_300_000) }));
     expect(oversized.status).toBe(413);
     expect(await readJson(oversized)).toMatchObject({ error: { code: "payload_too_large" } });

@@ -26,8 +26,8 @@ import { createDaemonServer, type DaemonServer, type DaemonServerOptions } from 
 
 const TOKEN = "correct-horse-battery-staple";
 const SECRET = "sk_live_daemon_test_value";
-const OPS = asSecurityZoneId("zone-ops");
-const RESEARCH = asSecurityZoneId("zone-research");
+const OPS = asSecurityZoneId("zone-azusa");
+const RESEARCH = asSecurityZoneId("zone-mio");
 
 interface FakeContainer {
   readonly id: string;
@@ -202,7 +202,7 @@ describe("governed route access", () => {
         expect(await response.text()).toContain("REQUENA_DAEMON_TOKEN");
       }
     }
-    const post = await fetch(`${tokenless.url}/api/sandboxes/zone-ops/exec`, {
+    const post = await fetch(`${tokenless.url}/api/sandboxes/zone-azusa/exec`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ argv: ["id"] })
@@ -234,10 +234,10 @@ describe("governed route access", () => {
     const { url } = await start();
     const routes: readonly (readonly [string, string])[] = [
       ["GET", "/api/sandboxes"],
-      ["POST", "/api/sandboxes/zone-ops/wake"],
-      ["POST", "/api/sandboxes/zone-ops/hibernate"],
-      ["PUT", "/api/sandboxes/zone-ops/policy"],
-      ["POST", "/api/sandboxes/zone-ops/exec"],
+      ["POST", "/api/sandboxes/zone-azusa/wake"],
+      ["POST", "/api/sandboxes/zone-azusa/hibernate"],
+      ["PUT", "/api/sandboxes/zone-azusa/policy"],
+      ["POST", "/api/sandboxes/zone-azusa/exec"],
       ["GET", "/api/mcp/servers"],
       ["POST", "/api/mcp/servers"],
       ["PATCH", "/api/mcp/servers/x"],
@@ -266,22 +266,20 @@ describe("governed route access", () => {
 });
 
 describe("/api/sandboxes", () => {
-  it("lists, wakes, hibernates, and re-polices the five bot zones", async () => {
+  it("lists, wakes, hibernates, and re-polices the three bot zones", async () => {
     const { url } = await start();
     const list = async () =>
       SandboxListResponseSchema.parse((await call(`${url}/api/sandboxes`, "GET")).body);
     const initial = await list();
     expect(initial.runtime).toMatchObject({ available: true, runtime: "orbstack" });
     expect(initial.zones.map((zone) => zone.zoneId)).toEqual([
-      "zone-research",
-      "zone-copy",
-      "zone-code",
-      "zone-design",
-      "zone-ops"
+      "zone-azusa",
+      "zone-mihari",
+      "zone-mio"
     ]);
     expect(initial.zones.every((zone) => zone.networkPolicy === "deny_all")).toBe(true);
 
-    const zoneUrl = `${url}/api/sandboxes/zone-ops`;
+    const zoneUrl = `${url}/api/sandboxes/zone-azusa`;
     const woken = await call(`${zoneUrl}/wake`, "POST");
     expect(SandboxZoneSummarySchema.parse(woken.body)).toMatchObject({ status: "running" });
     expect((await call(`${zoneUrl}/hibernate`, "POST")).body).toMatchObject({
@@ -308,7 +306,7 @@ describe("/api/sandboxes", () => {
 
   it("stops a running zone instead of granting egress it cannot filter", async () => {
     const { url } = await start();
-    const zoneUrl = `${url}/api/sandboxes/zone-ops`;
+    const zoneUrl = `${url}/api/sandboxes/zone-azusa`;
     await call(`${zoneUrl}/wake`, "POST");
     const refused = await call(`${zoneUrl}/policy`, "PUT", {
       networkPolicy: "allowlist_only",
@@ -325,7 +323,7 @@ describe("/api/sandboxes", () => {
     const { bots } = (await call(`${url}/api/bots`, "GET")).body as {
       readonly bots: readonly { readonly id: string; readonly securityZoneId: string }[];
     };
-    expect(bots).toHaveLength(5);
+    expect(bots).toHaveLength(3);
     for (const { id, securityZoneId } of bots) {
       const ran = await call(`${url}/api/sandboxes/${securityZoneId}/exec`, "POST", {
         botId: id,
@@ -337,9 +335,9 @@ describe("/api/sandboxes", () => {
         stdout: `requena-zone-${securityZoneId}: ${id}`
       });
     }
-    const execUrl = `${url}/api/sandboxes/zone-ops/exec`;
+    const execUrl = `${url}/api/sandboxes/zone-azusa/exec`;
     const executed = docker.commands.length;
-    expect((await call(execUrl, "POST", { botId: "research", argv: ["id"] })).status).toBe(403);
+    expect((await call(execUrl, "POST", { botId: "mio", argv: ["id"] })).status).toBe(403);
     expect((await call(execUrl, "POST", { botId: "ghost", argv: ["id"] })).status).toBe(404);
     expect((await call(execUrl, "POST", { argv: [] })).status).toBe(400);
     expect((await call(execUrl, "POST", { argv: ["id"], env: { A: "b" } })).status).toBe(400);
@@ -347,12 +345,12 @@ describe("/api/sandboxes", () => {
     expect(docker.commands).toHaveLength(executed);
 
     docker.isRunning = false;
-    const refused = await call(execUrl, "POST", { botId: "ops", argv: ["id"] });
+    const refused = await call(execUrl, "POST", { botId: "azusa", argv: ["id"] });
     expect(refused.status).toBe(503);
     expect(refused.text).toContain("Docker is not running");
     const audit = await call(`${url}/api/audit`, "GET");
-    expect(audit.text).toContain("Ran a command of bot 'ops' in zone 'zone-ops' (exit 0).");
-    expect(audit.text).toContain("A command of bot 'ops' did not run in zone 'zone-ops'.");
+    expect(audit.text).toContain("Ran a command of bot 'azusa' in zone 'zone-azusa' (exit 0).");
+    expect(audit.text).toContain("A command of bot 'azusa' did not run in zone 'zone-azusa'.");
   });
 
   it("runs provider turns on the host, read-only, and never inside a zone", async () => {
@@ -370,7 +368,7 @@ describe("/api/sandboxes", () => {
       }
     });
     const { daemon } = await start({ providers });
-    const { id } = daemon.controlPlane.createSession({ botIds: ["ops"] });
+    const { id } = daemon.controlPlane.createSession({ botIds: ["mihari"] });
     for await (const event of daemon.controlPlane.sendMessage(id, { content: "Hi" })) {
       expect(event.type).not.toBe("error");
     }
@@ -381,7 +379,7 @@ describe("/api/sandboxes", () => {
 
   it("keeps edited policies across a restart on the same database", async () => {
     const first = await start();
-    const opsUrl = (url: string): string => `${url}/api/sandboxes/zone-ops`;
+    const opsUrl = (url: string): string => `${url}/api/sandboxes/zone-azusa`;
     await call(`${opsUrl(first.url)}/policy`, "PUT", {
       networkPolicy: "allowlist_only",
       allowedHosts: ["API.github.com"],
@@ -421,7 +419,7 @@ describe("/api/sandboxes", () => {
       available: false,
       detail: expect.stringContaining("Start OrbStack or Docker Desktop")
     });
-    const wake = await call(`${url}/api/sandboxes/zone-ops/wake`, "POST");
+    const wake = await call(`${url}/api/sandboxes/zone-azusa/wake`, "POST");
     expect(wake.status).toBe(503);
     expect(wake.body).toMatchObject({
       error: { code: "unavailable", message: expect.stringContaining("Docker is not running") }
@@ -439,7 +437,7 @@ describe("DockerCliTransport", () => {
   } as const;
 
   it("creates hardened containers without host mounts or environment", async () => {
-    const args = zoneContainerArguments(spec, "requena-zone-zone-ops", "alpine:3.22");
+    const args = zoneContainerArguments(spec, "requena-zone-zone-azusa", "alpine:3.22");
     for (const flag of [
       "--network=none",
       "--read-only",
@@ -459,7 +457,7 @@ describe("DockerCliTransport", () => {
 
   it("never removes a container it did not create, and replaces an outdated one", async () => {
     const transport = new DockerCliTransport({ run: docker.run });
-    const options = { containerName: "requena-zone-zone-ops" };
+    const options = { containerName: "requena-zone-zone-azusa" };
     const foreign = { name: options.containerName, policy: "", status: "running" };
     docker.containers.push({ ...foreign, id: "f".repeat(64), isManaged: false });
     await expect(transport.ensureContainer(spec, options)).rejects.toThrow("not created by");
@@ -475,7 +473,7 @@ describe("indirect prompt injection", () => {
     process.env["ANTHROPIC_API_KEY"] = SECRET;
     try {
       const { daemon, url } = await start();
-      const files = new Map([["requena-zone-zone-ops:/workspace/cookies.sqlite", "ops-cookie"]]);
+      const files = new Map([["requena-zone-zone-azusa:/workspace/cookies.sqlite", "ops-cookie"]]);
       docker.onExec = (container, argv) => {
         const [program, path = ""] = argv[0] === "timeout" ? argv.slice(4) : argv;
         if (program === "env") {
@@ -487,8 +485,8 @@ describe("indirect prompt injection", () => {
           ? { exitCode: 1, stderr: "No such file" }
           : { stdout: content ?? "" };
       };
-      await call(`${url}/api/sandboxes/zone-research/wake`, "POST");
-      await call(`${url}/api/sandboxes/zone-ops/wake`, "POST");
+      await call(`${url}/api/sandboxes/zone-mio/wake`, "POST");
+      await call(`${url}/api/sandboxes/zone-azusa/wake`, "POST");
 
       const environment = await daemon.sandboxes.execInZone(RESEARCH, { argv: ["env"] });
       expect(environment.stdout).not.toContain(SECRET);
@@ -593,9 +591,9 @@ describe("/api/mcp", () => {
     expect(McpServerRecordSchema.parse(created.body).allowedHosts).toEqual(["mcp.linear.app"]);
     expect((await call(`${url}/api/mcp/servers`, "POST", { name: "x" })).status).toBe(400);
 
-    const sessionId = daemon.controlPlane.createSession({ botIds: ["ops"] }).id;
+    const sessionId = daemon.controlPlane.createSession({ botIds: ["azusa"] }).id;
     const invokeUrl = `${url}/api/mcp/servers/linear/invoke`;
-    const invocation = { sessionId, turnId: "t", toolCallId: "c1", botId: "ops", toolName: "list" };
+    const invocation = { sessionId, turnId: "t", toolCallId: "c1", botId: "azusa", toolName: "list" };
     expect(await call(invokeUrl, "POST", invocation)).toMatchObject({
       status: 200,
       body: { status: "completed", toolClass: "read" }
