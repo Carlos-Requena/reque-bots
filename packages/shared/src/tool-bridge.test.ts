@@ -24,7 +24,9 @@ describe("validateMermaidSource", () => {
       "classDiagram"
     ],
     ["flowchart LR\n  A <--> B\n  B <-- C\n  C --> D", "flowchart"],
-    ["erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE : contains", "erDiagram"]
+    ["erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE : contains", "erDiagram"],
+    ["classDiagram\n  class Api\n  <<service>> Api\n  <<interface>> Store\n  Store <|-- Api", "classDiagram"],
+    ["flowchart TD\nA --> B; B --> C", "flowchart"]
   ])("accepts %#", (code, diagramType) => {
     expect(validateMermaidSource(`\n  ${code}\n`)).toEqual({ ok: true, diagramType });
   });
@@ -64,6 +66,13 @@ describe("validateMermaidSource", () => {
     ["a tab-split javascript link", "flowchart TD\n  A[java&tab;script:x] --> B"],
     ["a double-encoded colon", "flowchart TD\n  A[javascript&amp;#58;x] --> B"],
     ["an encoded click on a new line", "flowchart TD\n  A --> B&newline;click A cb"],
+    ["a click after a semicolon", "flowchart TD\nA --> B; click A myCallback"],
+    ["an encoded click after a semicolon", "flowchart TD\nA --> B&#59; click A myCallback"],
+    ["a br tag", "flowchart TD\nA[Line 1<br>Line 2]"],
+    ["a self-closing br tag", "flowchart TD\nA[<br/>]"],
+    ["a bold tag", "flowchart TD\nA[<b>Bold</b>]"],
+    ["a paragraph tag", "flowchart TD\nA[<p>text</p>]"],
+    ["a script tag inside double brackets", "classDiagram\n  <<script>> Shape"],
     ["an unknown header", "flowchartz TD\n  A --> B"],
     ["text before the header", "Here is the diagram:\nflowchart TD\n  A --> B"],
     ["only comments", "%% nothing here"]

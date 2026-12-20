@@ -79,12 +79,13 @@ const MERMAID_REFUSALS: readonly (readonly [RegExp, string])[] = [
     "HTML tags are not allowed."
   ],
   [/<[a-z][a-z0-9:_-]*\s+[^>]*>/i, "HTML tags with attributes are not allowed."],
+  [/(?<!<)<\/?[a-z][a-z0-9:_-]*(?:\s|\/|>)/i, "HTML tags are not allowed."],
   [/\bon[a-z]+\s*=/i, "Inline event handlers are not allowed."],
   [
     /\b(?:javascript|vbscript|livescript|file|blob)\s*:|\bdata\s*:/i,
     "Script, file, and data URLs are not allowed."
   ],
-  [/(?:^|\n)\s*click\s+/i, "Click directives are not allowed."]
+  [/(?:^|[\n;])\s*click\s+/i, "Click directives are not allowed."]
 ];
 
 const NAMED_ESCAPES: Readonly<Record<string, string>> = {

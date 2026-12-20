@@ -296,6 +296,9 @@ export class McpGateway {
     serverId: string,
     input: DiscoverMcpToolsRequest = {}
   ): Promise<McpDiscoveryResult> {
+    if (serverId === UI_SERVER_ID) {
+      throw new ControlPlaneError("forbidden", UI_SERVER_RESERVED);
+    }
     const { apply } = parseInput(DiscoverMcpToolsRequestSchema, input);
     const listTools = this.deps.transport.listTools;
     if (listTools === undefined) {

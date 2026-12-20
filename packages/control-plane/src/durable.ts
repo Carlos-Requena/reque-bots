@@ -29,6 +29,7 @@ import {
   describeRefusedAllowPattern,
   evaluateApprovalRules,
   isApprovalActionAllowed,
+  isUiToolAction,
   MAX_HANDOFF_DEPTH,
   MAX_TOOL_ROUNDS,
   McpApprovalParametersSchema,
@@ -313,6 +314,11 @@ const GEN_AI_PROVIDER_NAME: Readonly<Record<SubscriptionProvider, string>> = {
   claude: "anthropic",
   antigravity: "gcp.gemini"
 };
+
+function withRedactedContent(message: MessageRecord): MessageRecord {
+  const content = redactSecrets(message.content);
+  return { ...message, content, estimatedTokens: estimateTokens(content) };
+}
 
 function replayedEvaluation(approval: PendingApprovalRecord): PolicyEvaluationResult {
   switch (approval.status) {
@@ -2019,7 +2025,8 @@ export class DurableControlPlane {
         return answer.text;
       }
 
-      this.appendMessage(reply, () =>
+      const stored = isUiToolAction(parsed.action) ? withRedactedContent(reply) : reply;
+      this.appendMessage(stored, () =>
         this.auditTurn(turn, `Bot '${turn.bot.id}' asked for an action (${parsed.action.kind}).`)
       );
       if (turn.controller.signal.aborted) {
@@ -2032,7 +2039,7 @@ export class DurableControlPlane {
       );
       const result = this.reportAction(turn, outcome);
       if (result === undefined) {
-        await this.completeTurn(turn, reply, usage, false, answer.auditTarget);
+        await this.completeTurn(turn, stored, usage, false, answer.auditTarget);
         return undefined;
       }
       currentMessageId = result.id;

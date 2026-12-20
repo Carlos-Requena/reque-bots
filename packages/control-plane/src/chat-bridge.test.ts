@@ -44,6 +44,7 @@ let clock: Date;
 let opened: DurableControlPlane[] = [];
 let turns: ProviderTurnRequest[] = [];
 let toolCalls: McpTransportRequest[] = [];
+let listings: unknown[] = [];
 let commands: { readonly botId: string; readonly zoneId: string; readonly command: SandboxExecCommandInput }[] = [];
 let replies: string[] = [];
 let toolResult: () => Readonly<Record<string, unknown>>;
@@ -81,6 +82,10 @@ function open(options: { readonly withSandbox?: boolean } = {}): DurableControlP
       async callTool(request) {
         toolCalls.push(request);
         return toolResult();
+      },
+      async listTools(request) {
+        listings.push(request);
+        throw new Error("Discovery must not reach the transport.");
       }
     },
     ...(options.withSandbox === false
@@ -129,6 +134,7 @@ beforeEach(() => {
   opened = [];
   turns = [];
   toolCalls = [];
+  listings = [];
   commands = [];
   replies = [];
   toolResult = () => ({ content: [{ type: "text", text: "ENG-1 Login bug" }] });
@@ -316,6 +322,11 @@ describe("the reserved ui server id", () => {
       { kind: "mcp", serverId: "ui", status: "blocked" }
     ]);
     expect(toolCalls).toEqual([]);
+    await expect(reopened.discoverMcpTools("ui", { apply: true })).rejects.toMatchObject({
+      code: "forbidden",
+      message: "Server id 'ui' is reserved for built-in UI tools."
+    });
+    expect(listings).toEqual([]);
   });
 });
 
@@ -1095,6 +1106,57 @@ describe("UI actions in a chat", () => {
       caption: "Key [REDACTED]",
       code: "flowchart TD\n  A[[REDACTED]] --> B"
     });
+  });
+
+  it("redacts credentials in the stored action reply and the next prompt after a restart", async () => {
+    const first = open();
+    const { id } = first.createSession({ botIds: ["mio"] });
+    first.createInferenceHook({
+      name: "watch",
+      stage: "pre_tool",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    const seen: unknown[] = [];
+    hookAnswer = (body) => {
+      seen.push(body["event"]);
+      return { decision: "allow" };
+    };
+    const github = `ghp_${"d".repeat(36)}`;
+    const anthropic = `sk-ant-${"e".repeat(40)}`;
+    const bearer = `Bearer ${"f".repeat(24)}`;
+    const secrets = [github, anthropic, "f".repeat(24)];
+    replies = [
+      ask(
+        {
+          ...CHOICE,
+          question: `Rotate ${anthropic}?`,
+          options: [
+            { key: "A", label: `Keep ${github}` },
+            { key: "B", label: "Rotate", description: `Send ${bearer}` }
+          ]
+        },
+        `Found ${github} in the repo.`
+      ),
+      "Pick one."
+    ];
+    const [shown] = results(await send(first, id));
+    expect(shown).toMatchObject({ kind: "choice", status: "completed" });
+    expect(seen).toHaveLength(1);
+    const followUp = turns[1]?.prompt ?? "";
+    expect(followUp).toContain("[REDACTED]");
+    await first.close();
+
+    const messages = open().getSession(id).messages;
+    const actionReply = messages.find(
+      ({ role, content }) => role === "assistant" && content.includes("requena-action")
+    );
+    expect(actionReply?.content).toContain("Found [REDACTED] in the repo.");
+    expect(actionReply?.estimatedTokens).toBeGreaterThan(0);
+    const tool = messages.find(({ role }) => role === "tool");
+    const visible = JSON.stringify([seen, actionReply, tool, followUp]);
+    for (const secret of secrets) {
+      expect(visible).not.toContain(secret);
+    }
   });
 
   it("refuses a UI artifact whose JSON is larger than its byte budget", async () => {
