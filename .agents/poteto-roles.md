@@ -11,7 +11,7 @@ Adapted from `pstack` (Poteto / SpaceXSI) to leverage local subscriptions across
 | **Core Harness, Backend & Security** | `claudeAgent` | `claude-opus-5-5` (`effort: "medium"` default; `"high"` for security gates, sandbox & hard architecture) | Implements `control-plane`, `providers`, `sandbox`, `daemon`, durable persistence, and security gates. *(Use `claude-sonnet-5-5` only at `effort: "medium"` for routine backend tasks.)* |
 | **Verification & Swarm Workers** | `antigravity` or `codex` | `gemini-helium` (`thought_level: "high"`) / `gpt-6.2-sol` (`medium`); `gemini-4-neon` (`thought_level: "high"`) for visual UI/3D checks | End-to-end verification runs, parallel package checks, and test-driven validation. |
 | **Fast Triage / Focused Helpers** | `claudeAgent` or `codex` | `claude-haiku-5-5` (≤100K ctx) / `gpt-6-luna` | Read-only repo exploration, test fixtures, and trivial scoped refactors (never final verification). |
-| **Cross-Provider Auditor (`/interrogate`)** | **Always different from author** | If author = Antigravity -> Claude or Codex; if author = Codex -> Claude or Antigravity; if author = Claude -> Codex or Antigravity | Adversarial review focused on executable proof before marking any milestone complete. |
+| **Cross-Provider Auditor (`/interrogate`)** | **Always different from author** | If author = Antigravity -> Claude or Codex; if author = Codex -> Claude or Antigravity; if author = Claude -> Codex or Antigravity. **Audit effort cap:** `claude-opus-5-5` at `effort: "medium"`, `gemini-4-neon` at `thought_level: "high"`, `gpt-6.2-sol` at `reasoningEffort: "medium"` (never high/xhigh for Opus or xhigh for Neon audits). | Adversarial review focused on executable proof before marking any milestone complete. |
 
 ## Escalation Rules
 
