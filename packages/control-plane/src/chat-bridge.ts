@@ -35,7 +35,7 @@ import { ControlPlaneError, parseInput } from "./errors.js";
 import { splitFencedBlocks } from "./fences.js";
 import type { InferenceHookEngine } from "./hooks.js";
 import { UI_SERVER_ID } from "./mcp-gateway.js";
-import { redactSecrets, sanitizeShellExcerpt } from "./observability.js";
+import { isSecretKey, REDACTED, redactSecrets, sanitizeShellExcerpt } from "./observability.js";
 import { requireUsableSkill } from "./skills.js";
 import { estimateTokens, truncateUtf8 } from "./text.js";
 import type { ApprovalRequestOutcome } from "./workflow.js";
@@ -182,6 +182,10 @@ export const MAX_UI_ARTIFACT_BYTES = 24 * 1024;
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*?)[ \t]*$/;
 
+function isChoiceKeyValue(key: string, value: unknown): boolean {
+  return key === "key" && typeof value === "string" && /^[A-H1-8]$/.test(value);
+}
+
 function redactStrings(value: unknown): unknown {
   if (typeof value === "string") {
     return redactSecrets(value);
@@ -194,11 +198,7 @@ function redactStrings(value: unknown): unknown {
       Object.entries(value).map(([key, entry]) => {
         const safeKey = redactSecrets(key);
         const safeEntry =
-          typeof entry === "string" && redactSecrets(`${key}=${entry}`) !== `${key}=${entry}`
-            ? redactSecrets(entry) === entry
-              ? "[REDACTED]"
-              : redactSecrets(entry)
-            : redactStrings(entry);
+          !isChoiceKeyValue(key, entry) && isSecretKey(key) ? REDACTED : redactStrings(entry);
         return [safeKey, safeEntry];
       })
     );

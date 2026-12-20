@@ -1241,13 +1241,19 @@ describe("UI actions in a chat", () => {
     const keySecret = `ghp_${"k".repeat(36)}`;
     const bearerKeyToken = "v".repeat(24);
     const passwordValue = "super-secret-pass-99";
+    const mixedPasswordPrefix = "opaque-pass-prefix";
+    const cookieValue = "sid=opaque-cookie-7788";
+    const nonChoiceKeyValue = "opaque-signing-key-value";
     replies = [
       [
         ask(CHOICE),
         `\`\`\`requena-action\n${JSON.stringify({
           [keySecret]: "ignored",
           [`Bearer\n${bearerKeyToken}`]: "ignored",
-          api_key: passwordValue
+          api_key: passwordValue,
+          password: `${mixedPasswordPrefix} ${keySecret}`,
+          cookie: cookieValue,
+          key: nonChoiceKeyValue
         })}\n\`\`\``
       ].join("\n\n"),
       "Done."
@@ -1259,7 +1265,14 @@ describe("UI actions in a chat", () => {
 
     const messages = open().getSession(id).messages;
     const visible = JSON.stringify([messages, followUp]);
-    for (const secret of [keySecret, bearerKeyToken, passwordValue]) {
+    for (const secret of [
+      keySecret,
+      bearerKeyToken,
+      passwordValue,
+      mixedPasswordPrefix,
+      cookieValue,
+      nonChoiceKeyValue
+    ]) {
       expect(visible).not.toContain(secret);
     }
     expect(visible).toContain("[REDACTED]");
