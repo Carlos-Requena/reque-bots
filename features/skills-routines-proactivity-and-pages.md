@@ -20,6 +20,10 @@
 - **NewCore Proactivity Guarantee**: off by default; disabled bots execute zero tool/MCP/provider calls across 48h ticks; opted-in bots are technically restricted to `readOnlyHint: true` tools only; explicit rejection persists in SQLite (`proactivity_rejected_at`) and generic `/api/bots` routes require governed Bearer auth to touch proactivity.
 - **Interactive Pages**: local-only declarative blocks (`markdown`, `metric`, `table`, `action_button`) rejecting HTML, images, scripts, control-char URL obfuscations, and remote URLs; surgical block-level comments/edits; page buttons can only run routines belonging to the page's own bot and never bypass MCP approvals.
 
+## Finding pages
+
+Open **Panels** from the [sidebar or phone tabs](client-and-avatars.md). Select a tile to open the full-screen editor. **Pin to Today** saves the page ID on this device for the current daemon. Preview uses a separate set of pins.
+
 ## Verification
 - Unit/integration suites: `packages/shared/src/automation.test.ts`, `packages/control-plane/src/automation.test.ts`, `packages/control-plane/src/code-mode.test.ts`, `apps/daemon/src/scheduler.test.ts`, `apps/daemon/src/automation-routes.test.ts`.
 - End-to-end verification: `pnpm verify:e2e -- --json`.

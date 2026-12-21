@@ -30,14 +30,13 @@ function Surface({
         mobile
         studio={false}
         open={vi.fn()}
-        back={vi.fn()}
         domain="localhost"
       />
     );
   }
   if (panel === "chat")
     return (
-      <Chat workspace={workspace} mobile studio={false} open={vi.fn()} back={vi.fn()} domain="localhost" />
+      <Chat workspace={workspace} mobile studio={false} open={vi.fn()} domain="localhost" />
     );
   if (panel === "settings")
     return (
@@ -98,7 +97,7 @@ describe("workspace controls", () => {
     for (const style of avatarStyles) expect(markup).toContain(`class="mark ${style}"`);
     expect(markup).toContain('aria-label="2D avatar"');
     expect(markup).toMatch(/data-character="azusa(-sleepy)?"/);
-    expect(markup).toContain("Avatar Debug");
+    expect(markup).not.toContain("Avatar Debug");
     expect(markup).toContain('data-variant="dock"');
     expect(markup).not.toMatch(/3D model|Load local|Preview lip sync/);
     const picker = markup.match(/Character<select.*?<\/select>/)?.[0] ?? "";
@@ -116,17 +115,25 @@ describe("workspace controls", () => {
     const bean = html.match(/class="mark bean-grin"[\s\S]*?<\/svg>/)?.[0] ?? "";
     expect(bean).toContain("#3b7ff4");
   });
-  it("shows Stop, tokens, the Studio control and both active marks in mobile chat", () => {
+  it("shows Stop, the switcher and live PiP in mobile chat without the token meter", () => {
     const markup = render("chat");
-    expect(markup).toContain("Stop</button>");
+    expect(markup).toContain('aria-label="Stop"');
     expect(markup).not.toContain('title="Send message"');
-    expect(markup).toContain("18.4K");
-    expect(markup).toContain('title="Studio"');
+    expect(markup).not.toContain("18.4K");
+    expect(markup).toContain('title="Bots &amp; Rooms"');
+    expect(markup).toContain('aria-label="Collapse avatar"');
+    expect(markup).toContain('aria-label="Settings"');
     expect(markup.match(/class="mark character-portrait" data-character="azusa(-sleepy)?" data-mood="thinking"/g)).toHaveLength(2);
   });
   it("leaves retry available during an active turn", () => {
     const markup = render("settings");
     expect(markup).toContain("Retry connection");
+    expect(markup).toContain("iPhone Share Sheet");
+    expect(markup).toContain("4 files · 10 MiB each · 16 MiB total");
+    expect(markup).toContain("encoded JSON request within 24 MiB");
+    expect(markup).toContain("/api/inbox");
+    expect(markup).toContain("Copy JSON Payload");
+    expect(markup).toContain("<summary>Advanced</summary>");
     expect(markup).not.toContain("disabled");
   });
 });

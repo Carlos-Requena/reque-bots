@@ -18,6 +18,9 @@ class ElementStub extends EventTarget {
   readonly children: ElementStub[] = [];
   readonly attributes = new Map<string, string>();
   textContent = "";
+  set nodeValue(value: string) {
+    this.textContent = value;
+  }
   checked = false;
   type = "";
   readonly options: ElementStub[] = [];
@@ -64,7 +67,8 @@ class ElementStub extends EventTarget {
 
 function mount(
   responses: Map<string, unknown>,
-  override?: (path: string, method: string, body?: string) => Response | undefined
+  override?: (path: string, method: string, body?: string) => Response | undefined,
+  mobile = false
 ) {
   vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
     const path = url.split("/api/")[1] ?? "";
@@ -95,7 +99,7 @@ function mount(
       document: doc,
       HTMLIFrameElement: ElementStub,
       matchMedia: (query: string) =>
-        Object.assign(new EventTarget(), { matches: query === "(min-width: 1180px)" }),
+        Object.assign(new EventTarget(), { matches: mobile ? query.startsWith("(max-width: 760px)") : query === "(min-width: 1180px)" }),
       setInterval,
       setTimeout
     })
@@ -117,7 +121,13 @@ function mount(
       container.dispatchEvent(Object.defineProperty(new Event(type), "target", { value: target }));
     });
   }
-  return { root, get, click: (label: string) => dispatch(get("button", label), "click"), dispatch };
+  function named(label: string) {
+    const element = container.find((node) =>
+      node.attributes.get("aria-label") === label || node.attributes.get("title") === label);
+    if (!element) throw new Error("Missing control " + label);
+    return element;
+  }
+  return { root, get, named, click: (label: string) => dispatch(get("button", label), "click"), dispatch };
 }
 
 it("keeps the mounted Hooks drawer and its one-time secret through a live group handoff", async () => {
@@ -159,12 +169,13 @@ it("keeps the mounted Hooks drawer and its one-time secret through a live group 
         providerOutputTokens: 2
       });
     });
-    await click("Plugins & Security");
+    await click("Settings");
+    await dispatch(get("summary", "Advanced"), "click");
     await click("Hooks");
     await click("Rotate secret");
     await click("Confirm rotate secret");
     const drawer = get("dialog");
-    const studio = get("form", "2D avatar");
+    const dock = get("aside", "Customize");
     const secret = get("code", rotation.signingSecret);
     await act(async () => {
       await emit({
@@ -179,7 +190,8 @@ it("keeps the mounted Hooks drawer and its one-time secret through a live group 
     expect(get("small", "Azusa → Mihari · Handoff 1")).toBeDefined();
     expect(get("dialog") === drawer).toBe(true);
     expect(drawer.text).toContain(azusa.name);
-    expect(get("form", "2D avatar") === studio).toBe(true);
+    expect(get("aside", "Customize") === dock).toBe(true);
+    expect(dock.text).toContain("Mihari");
     expect(get("code", rotation.signingSecret) === secret).toBe(true);
     await click("Stop");
     expect(get("small", "Stopped listening").text).toContain("the daemon may still finish");
@@ -188,6 +200,13 @@ it("keeps the mounted Hooks drawer and its one-time secret through a live group 
     vi.unstubAllGlobals();
   }
 });
+
+function noPausedTurn() {
+  return Response.json(
+    { error: { code: "conflict", message: "No paused turn is waiting for this approval." } },
+    { status: 409 }
+  );
+}
 
 it("clears a stale inline decision and shows the daemon failure without retrying the page action", async () => {
   const api = previewControls();
@@ -204,11 +223,12 @@ it("clears a stale inline decision and shows the daemon failure without retrying
   );
   const { root, click, get } = mount(
     new Map<string, unknown>([
-      ["pages?botId=azusa", { pages: [await api.page("azusa")] }],
+      ["pages", { pages: [await api.page("azusa")] }],
       ["routines?botId=azusa", { routines: [] }]
     ]),
     (path) => {
       if (path === "pages/azusa/blocks/news/trigger") return trigger();
+      if (path.endsWith("/approvals/sample/resume")) return noPausedTurn();
       if (path === "approvals/sample/decide")
         return Response.json(
           { error: { code: "conflict", message: "Approval already decided." } },
@@ -218,7 +238,8 @@ it("clears a stale inline decision and shows the daemon failure without retrying
   );
   try {
     await act(async () => root.render(<App />));
-    await click("Pages");
+    await click("Panels");
+    await click("Launch report");
     await click("Check headlines");
     await click("Allow once");
     expect(get("dialog").text).toContain("Approval already decided.");
@@ -259,7 +280,8 @@ it("closes a saved hook editor and retains the secret when the list reload fails
   );
   try {
     await act(async () => root.render(<App />));
-    await click("Plugins & Security");
+    await click("Settings");
+    await dispatch(get("summary", "Advanced"), "click");
     await click("Hooks");
     await click("Create hook");
     const editor = get("form", "HTTPS endpoint");
@@ -280,7 +302,7 @@ it("opens Settings with focus on the drawer and leaves Close in tab order", asyn
   const { root, click, get } = mount(new Map());
   try {
     await act(async () => root.render(<App />));
-    await click("Owner");
+    await click("Settings");
     const drawer = get("dialog");
     const close = drawer.find((node) => node.attributes.get("title") === "Close");
     expect(close).toBeDefined();
@@ -339,10 +361,18 @@ it("shows tool results and one-time approval decisions inline during a chat", as
   ];
   const responses = new Map<string, unknown>([
     ["sessions", { sessions: [session] }],
-    ["sessions/" + session.id, { session, messages: [], activeMessageIds: [] }],
-    ["approvals/" + approval.id + "/decide", { ...approval, status: "allow_once" }]
+    ["sessions/" + session.id, { session, messages: [], activeMessageIds: [] }]
   ]);
-  const { root, click, dispatch, get } = mount(responses, (path) => {
+  const resumed = new TransformStream<Uint8Array>();
+  const writer = resumed.writable.getWriter();
+  const emit = (event: unknown) =>
+    writer.write(new TextEncoder().encode("data: " + JSON.stringify(event) + "\n\n"));
+  const { root, click, dispatch, get, named } = mount(responses, (path, method, body) => {
+    if (path === "sessions/" + session.id + "/approvals/sample/resume") {
+      expect(method).toBe("POST");
+      expect(JSON.parse(body ?? "")).toEqual({ action: "allow_once" });
+      return new Response(resumed.readable, { headers: { "Content-Type": "text/event-stream" } });
+    }
     if (path === "sessions/" + session.id + "/messages")
       return new Response(stream.map((event) => "data: " + JSON.stringify(event) + "\n\n").join(""), {
         headers: { "Content-Type": "text/event-stream" }
@@ -360,7 +390,24 @@ it("shows tool results and one-time approval decisions inline during a chat", as
     );
     expect(standing).toBeUndefined();
     await click("Allow once");
-    expect(get("small", "Allowed once").text).toContain("retry in this chat");
+    expect(named("Stop")).toBeDefined();
+    await act(async () => {
+      await emit({ ...target, type: "tool_result", toolCallId: "pending", status: "completed",
+        message: { ...localMessage(session.id, "Action ran"), turnId: "turn", role: "tool" } });
+      await emit({ type: "text_delta", turnId: "turn", text: "Continuing" });
+    });
+    expect(get("main").text).toContain("Continuing");
+    expect(get("main").text).not.toContain("Needs your OK");
+    await act(async () => {
+      await emit({ type: "turn_completed", sessionId: session.id, turnId: "turn", activeTokens: 72,
+        providerInputTokens: 30, providerOutputTokens: 7,
+        message: { ...localMessage(session.id, "All done", azusa.id), turnId: "turn" } });
+      await writer.close();
+    });
+    expect(get("main").text).toContain("All done");
+    expect(get("main").text).toContain("Action ran");
+    expect(get("main").text.match(/Check/g)).toHaveLength(1);
+    expect(get("main").text).not.toMatch(/Continuing|ask the bot to retry/i);
     expect(get("main").text).not.toContain("Needs your OK");
   } finally {
     await act(async () => root.unmount());
@@ -387,6 +434,7 @@ it("preserves unsaved Ralsei edits when switching to another character before sa
   });
   try {
     await act(async () => root.render(<App />));
+    await click("Customize");
     const studio = get("form", "2D avatar");
     const ralsei = studio.find((element) => element.attributes.get("title") === "Ralsei-Bot");
     if (!ralsei) throw new Error("Missing Ralsei option");
@@ -476,11 +524,12 @@ it("reschedules automatic portraits at both boundaries and cancels on manual sel
 });
 
 it("changes sidebar and chat portraits immediately when Studio changes the character", async () => {
-  const { root, get, dispatch } = mount(new Map());
+  const { root, get, dispatch, click } = mount(new Map());
   const setItem = vi.fn();
   vi.stubGlobal("localStorage", { getItem: () => null, setItem });
   try {
     await act(async () => root.render(<App />));
+    await click("Customize");
     const picker = get("select", "Azusa (Day / Night)");
     Object.assign(picker, { nodeName: "SELECT", value: "mio" });
     await dispatch(picker, "change");
@@ -564,4 +613,180 @@ it("updates the diagram on theme change and keeps zoom, source and export functi
     vi.unstubAllGlobals();
   }
   expect(disconnect).toHaveBeenCalled();
+});
+
+it.each(["deny", "allow_once"] as const)("routes %s from Today for an approval without a paused turn", async (action) => {
+  const { approval, thread } = sampleConversation();
+  const calls: string[] = [];
+  const { root, click, get } = mount(new Map<string, unknown>([
+    ["sessions", { sessions: [thread.session] }],
+    ["sessions/" + thread.session.id, { session: thread.session, messages: [], activeMessageIds: [] }]
+  ]), (path, method, body) => {
+    if (path === "approvals?status=pending") return Response.json({ approvals: [approval] });
+    if (method === "POST") {
+      calls.push(path + " " + String(Reflect.get(JSON.parse(body ?? "{}"), "action")));
+      if (path.endsWith("/resume")) return noPausedTurn();
+      return Response.json({ ...approval, status: action });
+    }
+  }, true);
+  try {
+    await act(async () => root.render(<App />));
+    await click("Today");
+    expect(get("main").text).toContain("Pending approvals");
+    await click(action === "deny" ? "Deny" : "Allow once");
+    expect(calls).toEqual([
+      ...(action === "deny" ? [] : ["sessions/" + thread.session.id + "/approvals/sample/resume allow_once"]),
+      "approvals/sample/decide " + action
+    ]);
+    expect(get("main").text).not.toContain("Pending approvals");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([401, 403, 409])("keeps a failed resume pending without sending a second decision on %i", async (status) => {
+  const { approval } = sampleConversation();
+  const posts: string[] = [];
+  const { root, click, get } = mount(new Map(), (path, method) => {
+    if (path === "approvals?status=pending") return Response.json({ approvals: [approval] });
+    if (method === "POST") {
+      posts.push(path);
+      return Response.json({ error: { code: "conflict", message: "Session busy." } }, { status });
+    }
+  }, true);
+  try {
+    await act(async () => root.render(<App />));
+    await click("Today");
+    await click("Allow once");
+    expect(posts).toEqual(["sessions/" + approval.sessionId + "/approvals/sample/resume"]);
+    expect(get("main").text).toContain("Needs your OK");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("lands in mobile Chat, switches bot and room, saves PiP and reopens a pinned panel on Today", async () => {
+  const { session } = previewGroup();
+  const page = await previewControls().page("azusa");
+  const { root, get, named, dispatch, click } = mount(new Map<string, unknown>([
+    ["sessions", { sessions: [session] }],
+    ["sessions/" + session.id, { session, messages: [], activeMessageIds: [] }],
+    ["pages", { pages: [page] }],
+    ["routines?botId=azusa", { routines: [] }]
+  ]), undefined, true);
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value)
+  });
+  try {
+    await act(async () => root.render(<App />));
+    expect(get("nav").text).toBe("ChatTodayPanels");
+    expect(get("button", "Chat").attributes.get("aria-current")).toBe("page");
+    expect(named("Bots & Rooms").text).toContain("Azusa");
+    await dispatch(named("Collapse avatar"), "click");
+    expect(storage.get("requena.chat.pipCollapsed")).toBe("true");
+    await dispatch(named("Bots & Rooms"), "click");
+    expect(get("dialog").text).toMatch(/New bot.*Mihari.*Mio.*New group/);
+    await click("Mihari");
+    expect(named("Bots & Rooms").text).toContain("Mihari");
+    await dispatch(named("Bots & Rooms"), "click");
+    await click(session.title);
+    expect(named("Bots & Rooms").text).toContain(session.title);
+    await click("Panels");
+    expect(get("main").text).toContain("5 blocks");
+    await dispatch(named("Pin to Today"), "click");
+    await click("Today");
+    expect(get("main").text).not.toContain("Pending approvals");
+    expect(get("main").text).toMatch(/Active agents.*Pinned panels.*Launch report/);
+    await click("Launch report");
+    expect(get("dialog").text).toContain("Check headlines");
+    await dispatch(named("Close panel"), "click");
+    await click("Chat");
+    await dispatch(named("Expand avatar"), "click");
+    expect(storage.get("requena.chat.pipCollapsed")).toBe("false");
+    await dispatch(named("Settings"), "click");
+    const advanced = get("details", "Advanced");
+    expect(advanced.attributes.has("open")).toBe(false);
+    for (const label of ["Computer", "Hooks", "Team scope", "Vault", "Audit log", "Context window", "Avatar Debug"])
+      expect(advanced.text).toContain(label);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("previews and removes files, then sends an attachment-only draft and renders its download", async () => {
+  const { thread: { session } } = sampleConversation();
+  const uploaded: unknown[] = [];
+  const attachment = { id: "a", mimeType: "application/pdf", name: "notes.pdf", sha256: "a".repeat(64), sizeBytes: 3 };
+  const { root, get, named, dispatch } = mount(new Map<string, unknown>([
+    ["sessions", { sessions: [session] }],
+    ["sessions/" + session.id, { session, messages: [], activeMessageIds: [] }]
+  ]), (path, _method, body) => {
+    if (path === "bots") return Response.json({ bots: [{ ...azusa, providerEndpointId: "local" }] });
+    if (!path.endsWith("/messages")) return;
+    uploaded.push(JSON.parse(body ?? ""));
+    const base = { sessionId: session.id, turnId: "turn", activeTokens: 100 };
+    const events = [
+      { ...base, type: "turn_started", botId: "azusa",
+        userMessage: { ...localMessage(session.id, "Shared an attachment."), turnId: base.turnId, attachments: [attachment] } },
+      { ...base, type: "turn_completed", providerInputTokens: 10, providerOutputTokens: 2,
+        message: localMessage(session.id, "Received", "azusa") }
+    ];
+    return new Response(events.map((e) => "data: " + JSON.stringify(e) + "\n\n").join(""),
+      { headers: { "Content-Type": "text/event-stream" } });
+  }, true);
+  try {
+    await act(async () => root.render(<App />));
+    expect(named("Dictate message")).toBeDefined();
+    await dispatch(named("Add to chat"), "click");
+    expect(get("button", "New chat")).toBeDefined();
+    const input = named("Choose attachments");
+    Object.assign(input, { nodeName: "INPUT", type: "file", files: [
+      new File(["abc"], "notes.pdf", { type: "application/pdf" }),
+      new File(["img"], "photo.jpg", { type: "image/jpeg" })
+    ] });
+    await dispatch(input, "change");
+    expect(named("Remove photo.jpg").find((node) => node.tagName === "img")).toBeDefined();
+    expect(named("Remove notes.pdf").text).toContain("3 B");
+    await dispatch(named("Remove photo.jpg"), "click");
+    expect(named("Send message").attributes.has("disabled")).toBe(false);
+    await dispatch(get("form"), "submit");
+    expect(uploaded).toMatchObject([{ content: "", attachments: [
+      { name: "notes.pdf", dataBase64: "YWJj", mimeType: "application/pdf" }
+    ] }]);
+    expect(named("Download notes.pdf")).toBeDefined();
+    expect(named("Dictate message")).toBeDefined();
+    expect(get("main").text).toContain("Received");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("copies the connected Shortcut endpoint and payload without the authorization header", async () => {
+  const body = { botId: "azusa", source: "ios_shortcut", text: "Shared input" };
+  const writeText = vi.fn(async () => undefined);
+  const { root, click, get } = mount(new Map([["inbox/shortcut-template", {
+    name: "Capture", endpoint: "/api/inbox", method: "POST", headers: { Authorization: "Bearer private" }, body,
+    limits: { maxAttachments: 4, maxAttachmentBytes: 10485760, maxTotalAttachmentBytes: 16777216, maxRequestBodyBytes: 25165824 }
+  }]]));
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  try {
+    await act(async () => root.render(<App />));
+    await click("Settings");
+    expect(get("ol").children).toHaveLength(4);
+    expect(get("dialog").text).toContain("16 MiB total");
+    expect(get("ol").text).toContain("24 MiB");
+    await click("Copy Endpoint");
+    await click("Copy JSON Payload");
+    expect(writeText.mock.calls).toEqual([["http://127.0.0.1:4781/api/inbox"], [JSON.stringify(body, null, 2)]]);
+    expect(get("dialog").text).not.toContain("Bearer private");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });

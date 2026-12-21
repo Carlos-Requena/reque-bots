@@ -40,6 +40,12 @@ export function conversation(session: SessionRecord, messages: MessageRecord[] =
   };
 }
 
+export function resumeConversation(current: Conversation, approval: PendingApprovalRecord): Conversation {
+  const requests = new Map(current.requests);
+  requests.delete(approval.id);
+  return { ...current, requests, speaker: approval.botId, delta: "", status: "", notice: "", error: "" };
+}
+
 export function applyEvent(current: Conversation, event: ChatStreamEvent): Conversation {
   const { session, messages } = current;
   switch (event.type) {

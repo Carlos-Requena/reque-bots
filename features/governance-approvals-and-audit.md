@@ -15,9 +15,10 @@
 
 ## How to get to it (user POV)
 
-1. Open a thread with a pending `"Needs your OK"` approval card (or open `Approvals` in the inspector).
+1. Find **Needs your OK** in Chat, Today or Settings → General → Advanced → Approvals.
 2. Inspect exact action parameters and choose `Allow once` or `Deny` (`Always allow` is available in 1:1 chats only).
-3. Open `Audit log` and click `Export CSV` to save the sanitized audit trail.
+3. Allowing a paused chat action starts a [client stream](client-and-avatars.md) on the same turn. Stop disconnects the stream and cancels the resumed action. Deny sends a decision without starting a stream.
+4. Open Settings → General → Advanced → **Audit log** and click `Export CSV` to save the sanitized audit trail.
 
 ## Driving it with requena-ctl
 

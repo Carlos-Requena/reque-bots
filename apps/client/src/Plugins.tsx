@@ -96,7 +96,7 @@ function SecretEditor({ run, id }: { run: Actions["run"]; id?: string }) {
   );
 }
 
-function Vault(props: ToolProps) {
+export function Vault(props: ToolProps) {
   return (
     <Resource {...props} load={(api) => api.vaultSecrets()}>
       {(items, { run }) => (
@@ -132,7 +132,7 @@ function Vault(props: ToolProps) {
   );
 }
 
-function Hooks(props: ToolProps) {
+export function Hooks(props: ToolProps) {
   return (
     <Resource {...props} load={(api) => api.hooks()}>
       {(items, { run, reveal }) => (
