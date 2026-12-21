@@ -3,9 +3,11 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, Settings, Phone, UserRound, Squ
 import {
   ApprovalUserActionSchema,
   MAX_MESSAGE_CHARS,
+  type ApprovalUserAction,
   type MessageRecord,
   type PendingApprovalRecord
 } from "@requena-bots/shared";
+import { Selection } from "./BatchActionBar.js";
 import { AddMenu, ChatFile, FilePreview } from "./ChatFiles.js";
 import { Companion } from "./Companion.js";
 import { BotMark } from "./Avatar.js";
@@ -18,48 +20,54 @@ import {
 } from "./ChatBlocks.js";
 export { toolInfo, ToolResult } from "./ChatBlocks.js";
 
-const labels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
-export function Approval({ record, workspace: w, today }: {
-  record: PendingApprovalRecord; workspace: Workspace; today?: boolean;
+export const approvalLabels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
+export function Approval({ record, workspace: w, queue }: {
+  record: PendingApprovalRecord; workspace: Workspace; queue?: { action: ApprovalUserAction | undefined; toggle: (action: ApprovalUserAction) => void };
 }) {
-  const resume = today && !record.isBackgroundRoutine && !record.isProactiveBackground &&
+  const resume = queue && !record.isBackgroundRoutine && !record.isProactiveBackground &&
     w.sessions.some((session) => session.id === record.sessionId && session.sessionKind === "chat");
   const request = w.current?.requests.get(record.id);
   const name = w.bots.find((b) => b.id === record.botId)?.name ?? record.botId;
   return (
-    <article className="card approval">
-      <div className="row wrap">
-        <small>{request ? request.serverId + " · " + request.toolName : name}</small>
-        <span className="badge warn" role="status">
-          {w.decidingId === record.id ? "Saving decision…" : "Needs your OK"}
-        </span>
+    <article className={queue ? "queue-row" : "card approval"}>
+      <div>
+        {!queue && <div className="row wrap">
+          <small>{request ? request.serverId + " · " + request.toolName : name}</small>
+          <span className="badge warn" role="status">
+            {w.decidingId === record.id ? "Saving decision…" : "Needs your OK"}
+          </span>
+        </div>}
+        <h3>{w.api ? record.actionKey : record.reason}</h3>
+        <p>
+          {name} · {w.api ? record.reason : "Launch brief · launch.md"}
+        </p>
+        {w.api && (
+          <details open={!queue}>
+            <summary>Request details</summary>
+            <small>
+              {record.originatingUser} · {record.isGroupChat ? "Group chat" : "Direct chat"} ·{" "}
+              {record.sessionId}
+            </small>
+            <pre>{JSON.stringify(record.parameters, null, 2)}</pre>
+            {record.expiresAtIso && <small>Expires {new Date(record.expiresAtIso).toLocaleString()}</small>}
+          </details>
+        )}
+        {resume && <small>Allowing resumes this chat.</small>}
       </div>
-      <h3>{w.api ? record.actionKey : record.reason}</h3>
-      <p>
-        {name} · {w.api ? record.reason : "Launch brief · launch.md"}
-      </p>
-      {w.api && (
-        <details open>
-          <summary>Request details</summary>
-          <small>
-            {record.originatingUser} · {record.isGroupChat ? "Group chat" : "Direct chat"} ·{" "}
-            {record.sessionId}
-          </small>
-          <pre>{JSON.stringify(record.parameters, null, 2)}</pre>
-          {record.expiresAtIso && <small>Expires {new Date(record.expiresAtIso).toLocaleString()}</small>}
-        </details>
-      )}
-      <div className="choices">
+      <div className={queue ? "queue-buttons" : "choices"}>
         {ApprovalUserActionSchema.options
           .filter((action) => action !== "always_allow" || canDecide(record, action))
-          .map((action) => (
+          .map((action) => queue ? (
+            <Selection key={action} label={approvalLabels[action]} selected={queue.action === action}
+              disabled={w.deciding || w.busy || !canDecide(record, action)} toggle={() => queue.toggle(action)} />
+          ) : (
             <button
               key={action}
               className={action === "allow_once" ? "primary" : "pill"}
               disabled={w.deciding || w.busy || !canDecide(record, action)}
               onClick={() => w.decide(record, action).catch((error: unknown) => w.setError(describe(error)))}
             >
-              {action === "allow_once" && resume ? "Allow once & resume" : labels[action]}
+              {approvalLabels[action]}
             </button>
           ))}
       </div>

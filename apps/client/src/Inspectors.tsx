@@ -39,9 +39,8 @@ export function Settings({ workspace: w, connection, remember, connect, theme, s
   const [token, setToken] = useState(connection.paired ? "" : connection.token);
   const [save, setSave] = useState(remember);
   const [error, setError] = useState("");
-  return (
-    <div className="stack connection-settings">
-      <Tabs active={tab} items={tabs} select={select} />
+  const content = (
+    <div className="stack settings-content">
       {tab !== "General" && w.connecting ? (
         <small role="status">Connecting…</small>
       ) : tab === "Automations" ? (
@@ -162,6 +161,12 @@ export function Settings({ workspace: w, connection, remember, connect, theme, s
           {!w.api && <small>Connect to view provider health. Preview messages stay on this device.</small>}
         </>
       )}
+    </div>
+  );
+  return (
+    <div className="stack connection-settings">
+      <Tabs active={tab} items={tabs} select={select} />
+      {content}
     </div>
   );
 }

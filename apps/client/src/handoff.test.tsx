@@ -232,7 +232,7 @@ it("clears a stale inline decision and shows the daemon failure without retrying
       outcome: { status: "approval_required", approval, toolClass: "write" }
     })
   );
-  const { root, click, get } = mount(
+  const { root, click, get, named, dispatch } = mount(
     new Map<string, unknown>([
       ["pages", { pages: [await api.page("azusa")] }],
       ["routines?botId=azusa", { routines: [] }]
@@ -251,11 +251,11 @@ it("clears a stale inline decision and shows the daemon failure without retrying
     await act(async () => root.render(<App />));
     await click("Panels");
     await click("Launch report");
-    await click("Check headlines");
+    await dispatch(named("Run Check headlines"), "click");
     await click("Allow once");
     expect(get("dialog").text).toContain("Approval already decided.");
     expect(get("dialog").text).not.toContain("Allow once");
-    expect(get("button", "Check headlines").attributes.has("disabled")).toBe(false);
+    expect(named("Run Check headlines").attributes.has("disabled")).toBe(false);
     expect(trigger).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
@@ -661,13 +661,16 @@ it.each(["deny", "allow_once"] as const)("routes %s from Today for an approval w
   try {
     await act(async () => root.render(<App />));
     await click("Today");
-    expect(get("main").text).toContain("Pending approvals");
+    expect(get("main").text).toContain("Needs your OK");
     await click(action === "deny" ? "Deny" : "Allow once");
+    expect(calls).toEqual([]);
+    expect(get("main").text).toContain("1 selected");
+    await click("Send");
     expect(calls).toEqual([
       ...(action === "deny" ? [] : ["sessions/" + thread.session.id + "/approvals/sample/resume allow_once"]),
       "approvals/sample/decide " + action
     ]);
-    expect(get("main").text).not.toContain("Pending approvals");
+    expect(get("main").text).not.toContain("1 selected");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
@@ -764,6 +767,8 @@ it.each([401, 403, 409])("keeps a failed resume pending without sending a second
     await act(async () => root.render(<App />));
     await click("Today");
     await click("Allow once");
+    expect(posts).toEqual([]);
+    await click("Send");
     expect(posts).toEqual(["sessions/" + approval.sessionId + "/approvals/sample/resume"]);
     expect(get("main").text).toContain("Needs your OK");
   } finally {
@@ -779,6 +784,9 @@ it.each([true, false])("renders the companion when storage reads throw SecurityE
   try {
     await act(async () => root.render(<App />));
     expect(getItem).toHaveBeenCalledWith("requena.chat.pipCollapsed");
+    const portrait = (mobile ? get("main") : get("aside", "Customize"))
+      .find((n) => n.attributes.get("class") === "portrait-frame");
+    expect(portrait?.find((n) => n.tagName === "img")?.attributes.get("src")).toMatch(/^\/avatars\/azusa(-sleepy)?\/icon.png$/);
     if (mobile) expect(named("Collapse avatar").attributes.get("aria-expanded")).toBe("true");
     else expect(get("aside", "Customize")).toBeDefined();
   } finally {
@@ -814,7 +822,7 @@ it("lands in mobile Chat, switches bot and room, saves PiP and reopens a pinned 
   });
   try {
     await act(async () => root.render(<App />));
-    expect(get("nav").text).toBe("ChatTodayPanels");
+    expect(get("nav").text).toBe("ChatToday2Panels");
     expect(get("button", "Chat").attributes.get("aria-current")).toBe("page");
     expect(named("Bots & Rooms").text).toContain("Azusa");
     await dispatch(named("Collapse avatar"), "click");
@@ -1200,7 +1208,7 @@ it("opens a chat page, renders all chart types, switches tabs, ticks an item and
     const dialog = get("dialog");
     expect(dialog.text).toMatch(/Linked.*headlines.*0\/1.*Jacket.*Rain.*Walk/);
     for (const kind of ["line", "bar", "donut"]) expect(get("title", kind + " chart")).toBeDefined();
-    for (const tag of ["polyline", "rect", "circle"]) expect(get(tag)).toBeDefined();
+    for (const tag of ["path", "rect", "circle"]) expect(get(tag)).toBeDefined();
     expect(dialog.text).toContain("North12 km");
     await click("Tue");
     expect(dialog.text).toContain("TrainPlatform7");
@@ -1266,9 +1274,11 @@ it("drives Today from the snapshot, marks findings read, denies a request and up
     await act(async () => root.render(<App />));
     expect(get("button", "Today").text).toBe("Today5");
     await click("Today");
-    expect(get("main").text).toMatch(/Pending approvals.*Notifications.*Web Watch.*Routine.*Finding.*Memory proposal.*Evening check-in/s);
+    expect(get("main").text).toMatch(/Needs your OK.*Notifications.*Web Watch.*Routine.*Finding.*Memory proposal.*Evening check-in/s);
     await click("Deny");
-    expect(get("main").text).not.toContain("Pending approvals");
+    expect(posted).not.toHaveBeenCalled();
+    await click("Send");
+    expect(get("main").text).toContain("All clear.");
     await click("Mark read");
     expect(get("button", "Today").text).toBe("Today4");
     await click("Mark all read");
@@ -1546,6 +1556,140 @@ it("only sends system alerts for new findings after permission and stops on opt-
     today.recentNotifications.unshift({ ...item, id: "later" });
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(alert).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("queues panel actions, renders a governed pause and exposes chart values on focus", async () => {
+  const demo = previewControls();
+  const page = await demo.page("needs-you");
+  const result = await demo.triggerBlock(page.id, "digest");
+  const { approval } = sampleConversation();
+  const sent: string[] = [];
+  const { root, click, get, dispatch, named } = mount(new Map<string, unknown>([
+    ["pages", { pages: [page] }], ["routines?botId=azusa", { routines: [] }]
+  ]), (path, method) => {
+    if (method !== "POST") return;
+    sent.push(path);
+    if (path.endsWith("/digest/trigger")) return Response.json(result);
+    return Response.json({
+      kind: "invoke_mcp", sessionId: approval.sessionId, toolCallId: approval.toolCallId, turnId: approval.turnId,
+      outcome: { status: "approval_required", approval, toolClass: "write" }
+    });
+  });
+  try {
+    await act(async () => root.render(<App />));
+    await click("Panels");
+    await click("Needs you");
+    const dialog = get("dialog");
+    const monday = named("Mon, Replies 14, Questions 8");
+    await dispatch(monday, "focusin");
+    expect(dialog.find((node) => node.attributes.get("role") === "tooltip")?.text).toBe("MonReplies14Questions8");
+    await dispatch(monday, "focusout");
+    expect(dialog.countRole("tooltip")).toBe(0);
+    const slice = named("Shipping, 39, 44%");
+    await dispatch(slice, "focusin");
+    expect(dialog.text).toContain("3944%Shipping");
+    await dispatch(slice, "focusout");
+    expect(dialog.text).toContain("88Total");
+    const choose = async (label: string) => {
+      const button = get("article", label).find((n) => n.tagName === "button" && n.text === "Select");
+      if (!button) throw new Error("Missing selection for " + label);
+      await dispatch(button, "click");
+    };
+    await choose("Check headlines");
+    await click("Options");
+    expect(get("aside", "1 selected").text).toContain("Private note");
+    await dispatch(named("Clear selection"), "click");
+    await choose("Prepare digest");
+    await choose("Check headlines");
+    expect(sent).toEqual([]);
+    expect(dialog.text).toContain("2 selected");
+    await click("Send");
+    expect(sent).toEqual(["pages/needs-you/blocks/digest/trigger", "pages/needs-you/blocks/news/trigger"]);
+    expect(dialog.text).toMatch(/Started.*Approval required.*Allow once/s);
+    expect(dialog.text).not.toContain("2 selected");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("fills a sparse UTC week and sends only the final allowed decision per Today row", async () => {
+  const today = await previewToday(previewControls());
+  today.generatedAtIso = "2026-12-21T00:04:00.000Z";
+  today.activitySeries = [{ label: "2026-12-20", sent: 12, received: 7 }];
+  today.activeRoutineCount = 0;
+  today.pinnedPages = [];
+  today.activeChecklists = [];
+  today.openChecklistCount = 8;
+  today.doneChecklistCount = 2;
+  const { approval } = sampleConversation();
+  today.pendingApprovals = [{ ...approval, isGroupChat: true }, { ...approval, id: "second", isGroupChat: true }];
+  const sent: string[] = [];
+  const { root, click, get, named, dispatch } = mount(new Map([["today", today]]), (path, method, body) => {
+    if (method !== "POST") return;
+    sent.push(path + " " + body);
+    return Response.json({ ...approval, status: "deny" });
+  });
+  try {
+    await act(async () => root.render(<App />));
+    await click("Today");
+    const main = get("main");
+    expect(main.text).toContain("Open items82 of 10 done");
+    expect(main.text).toContain("Active routines0");
+    expect(main.find((n) => n.tagName === "button" && n.text === "Always allow")).toBeUndefined();
+    const activity = get("figure", "Activity (7 days)");
+    expect(activity.countRole("img")).toBe(7);
+    expect(named("Sun, Agent messages 12, Your messages 7")).toBeDefined();
+    expect(named("Mon, Agent messages 0, Your messages 0")).toBeDefined();
+    await click("Allow once");
+    await click("Deny");
+    expect(main.text).toContain("1 selected");
+    const other = main.find((n) => n.tagName === "button" && n.text === "Deny" && n.attributes.get("aria-pressed") === "false");
+    if (!other) throw new Error("Missing second decision");
+    await dispatch(other, "click");
+    expect(main.text).toContain("2 selected");
+    expect(sent).toEqual([]);
+    await click("Send");
+    expect(sent).toEqual(['approvals/sample/decide {"action":"deny","user":"owner"}', 'approvals/second/decide {"action":"deny","user":"owner"}']);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps failed panel actions queued without resending a successful row on retry", async () => {
+  const demo = previewControls();
+  const page = await demo.page("azusa");
+  const digest = await demo.triggerBlock(page.id, "run");
+  const headlines = await demo.triggerBlock(page.id, "news");
+  const posts: string[] = [];
+  const { root, click, get, dispatch } = mount(new Map<string, unknown>([
+    ["pages", { pages: [page] }], ["routines?botId=azusa", { routines: [] }]
+  ]), (path, method) => {
+    if (method !== "POST") return;
+    posts.push(path);
+    if (posts.length === 2) return Response.json({ error: { code: "conflict", message: "Try again." } }, { status: 409 });
+    return Response.json(path.includes("/run/") ? digest : headlines);
+  });
+  try {
+    await act(async () => root.render(<App />));
+    await click("Panels");
+    await click("Launch report");
+    await click("Select");
+    const next = get("dialog").find((n) => n.tagName === "button" && n.text === "Select");
+    if (!next) throw new Error("Missing second action");
+    await dispatch(next, "click");
+    await click("Send");
+    expect(get("dialog").text).toMatch(/Try again.*1 selected/);
+    await click("Send");
+    expect(posts).toEqual(["pages/azusa/blocks/run/trigger", "pages/azusa/blocks/news/trigger",
+      "pages/azusa/blocks/news/trigger"]);
+    expect(get("dialog").text).toContain("Completed");
+    expect(get("dialog").text).not.toContain("1 selected");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

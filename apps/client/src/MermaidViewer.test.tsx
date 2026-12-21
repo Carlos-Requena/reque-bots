@@ -11,6 +11,7 @@ describe("MermaidViewer", () => {
     for (const text of ["Release", "Flowchart", "Diagram", "Source", "100%", "Fit", "Copy", "Export SVG", "Expand", "Friday"])
       expect(html).toContain(text);
     expect(html).toContain("Drawing diagram");
+    expect(html).toMatch(/diagram-bar.*diagram-heading.*diagram-tools.*diagram-canvas.*diagram-zoom/s);
   });
   it("displays rejected source as inert text", () => {
     const html = renderToStaticMarkup(<MermaidViewer code={code + "\n<script>alert(1)</script>"} />);

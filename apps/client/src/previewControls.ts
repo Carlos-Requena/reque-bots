@@ -42,9 +42,22 @@ async function previewRoutine(input: S.RoutineRecord) {
 
 export async function previewToday(controls: Controls): Promise<S.TodaySnapshot> {
   const pages = await controls.pages();
+  const time = Date.now();
+  const recentNotifications = (["routine", "web_watch", "proactive", "routine", "web_watch", "routine"] as const)
+    .map((kind, i) => ({
+      id: "preview-" + i, kind, title: ["Weekly report ready", "Shipping dates changed", "New questions about battery life",
+        "Press digest ready", "FAQ updated", "Release checklist ready"][i] ?? kind,
+      body: "Launch report", read: i >= 2, createdAtIso: new Date(time - i * 3600000).toISOString()
+    }));
   return {
-    generatedAtIso: new Date().toISOString(), unreadNotifications: 0,
-    pendingApprovals: [], recentNotifications: [], activeWatches: [],
+    generatedAtIso: new Date(time).toISOString(), unreadNotifications: 2,
+    pendingApprovals: [], recentNotifications, activeWatches: [],
+    activeRoutineCount: fleet.length, nextRoutineAtIso: new Date(time + 3600000).toISOString(),
+    activitySeries: [12, 24, 18, 35, 28, 42, 32].map((sent, i) => ({
+      label: new Date(time - (6 - i) * 86400000).toISOString().slice(0, 10),
+      sent, received: [8, 11, 17, 13, 20, 26, 16][i] ?? 0
+    })),
+    notificationBreakdown: [{ kind: "routine", count: 3 }, { kind: "web_watch", count: 2 }, { kind: "proactive", count: 1 }],
     pinnedPages: pages.filter((page) => page.pinnedToToday),
     activeChecklists: pages.flatMap((page) => page.blocks.flatMap((block) =>
       block.kind === "checklist" && block.items.length && (page.pinnedToToday || block.items.some((i) => !i.done))
@@ -202,6 +215,36 @@ export function previewControls(): Controls {
       ]
     }))
   );
+  const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  pages.save(S.PageRecordSchema.parse({
+    ...dates(), id: "needs-you", botId: "azusa", title: "Needs you", icon: "chart",
+    pinnedToToday: true, version: 3, lastRefreshedAtIso: now(), comments: [],
+    summary: "Two launch tasks are ready for review. Shipping and battery life lead the customer questions.",
+    blocks: [
+      { id: "waiting", kind: "metric", label: "Waiting for you", value: "2", delta: "Ready for review", tone: "warning" },
+      { id: "replies", kind: "metric", label: "Replies", value: "142", delta: "+18% this week", tone: "positive" },
+      { id: "open", kind: "metric", label: "Open items", value: "2", delta: "2 of 4 done" },
+      { id: "response", kind: "metric", label: "Response time", value: "24m", delta: "8m faster", tone: "positive" },
+      { kind: "action_button", id: "digest", label: "Prepare digest", description: "Summarize the three biggest launch updates.",
+        action: { kind: "run_routine", routineId: "azusa" } },
+      { kind: "action_button", id: "news", label: "Check headlines", description: "Review the latest press coverage.",
+        action: { kind: "invoke_mcp", serverId: "briefs", toolName: "headlines" } },
+      { kind: "checklist", id: "week", title: "Done this week", items: [
+        { id: "copy", text: "Review the landing page", done: true },
+        { id: "brief", text: "Draft the launch brief", done: true },
+        { id: "faq", text: "Update shipping FAQs", done: false },
+        { id: "schedule", text: "Confirm the release schedule", done: false }
+      ] },
+      { id: "trend", kind: "chart", title: "Conversations", chartType: "combo",
+        primaryLabel: "Replies", secondaryLabel: "Questions",
+        series: [14, 22, 16, 27, 20, 18, 25].map((value, i) => ({ label: weekdays[i], value })),
+        secondarySeries: [8, 10, 15, 13, 17, 9, 16].map((value, i) => ({ label: weekdays[i], value })) },
+      { id: "topics", kind: "chart", title: "Questions by topic", chartType: "donut",
+        series: [{ label: "Shipping", value: 39 }, { label: "Battery", value: 26 },
+          { label: "Pricing", value: 14 }, { label: "Other", value: 9 }] },
+      { id: "notes", kind: "markdown", title: "Notes", markdown: "Add delivery dates to the FAQ before Friday’s announcement." }
+    ]
+  }));
   const history: S.RoutineRunRecord[] = [];
   function run(routineId: string, origin: S.RoutineRunOrigin) {
     const result: S.RoutineRunRecord = {
@@ -425,7 +468,7 @@ export function previewControls(): Controls {
         ]
       };
     },
-    pages: async (botId) => (await pages.list()).filter((p) => !botId || p.botId === botId),
+    pages: async (botId) => (await pages.list()).reverse().filter((p) => !botId || p.botId === botId),
     page: async (id) => pages.get(id),
     createPage: async (input) =>
       pages.save({

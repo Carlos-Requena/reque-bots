@@ -28,6 +28,10 @@ export function IconField({ value }: { value?: string | undefined }) {
   </label>;
 }
 
+export function QueueHeading({ count }: { count: number }) {
+  return <div className="queue-heading"><h3>Needs your OK</h3><span className="badge">{count}</span></div>;
+}
+
 export function ChecklistView({ block, toggle }: { block: Checklist; toggle: ToggleItem | undefined }) {
   return <div className="checklist">
     <div className="row"><h3>{block.title ?? "Checklist"}</h3>
@@ -43,48 +47,144 @@ export function ChecklistView({ block, toggle }: { block: Checklist; toggle: Tog
   </div>;
 }
 
-function ChartView({ block }: { block: Chart }) {
-  const { chartType, title, series, unit } = block;
-  const magnitudes = series.map((p) => Math.abs(p.value));
-  const scale = Math.max(...magnitudes) || 1;
-  const values = series.map((p) => p.value / scale);
-  const top = Math.max(0, ...values);
-  const bottom = Math.min(0, ...values);
-  const y = (v: number) => 8 + 104 * (top - v) / (top - bottom || 1);
-  const step = 300 / series.length;
-  const x = (index: number) => step * (index + 0.5);
-  const total = values.reduce((sum, value) => sum + Math.abs(value), 0);
-  const tones = ["accent", "positive", "warning", "neutral"];
-  const points = series.map((p, i) => ({
-    ...p, x: x(i), y: y(p.value / scale),
-    tone: p.tone ?? (chartType === "donut" ? tones[i % tones.length] : "accent"),
-    display: String(p.value) + (unit ? " " + unit : ""),
-    share: 100 * Math.abs(p.value / scale) / (total || 1)
-  }));
-  const donut = chartType === "donut";
+const palette = ["#6f7bff", "#e5b94c", "#7c8ba1", "#4b5563"];
+const tones = { accent: palette[0], warning: palette[1], neutral: palette[2], positive: "var(--success)" };
+
+function useChartFocus() {
+  const [hover, point] = useState<number>();
+  const [focus, select] = useState<number>();
+  const active = hover ?? focus;
+  return {
+    active,
+    target: (i: number) => ({
+      tabIndex: 0, "data-active": active === undefined ? undefined : active === i,
+      onMouseEnter: () => point(i), onMouseLeave: () => point(undefined),
+      onFocus: () => { point(undefined); select(i); }, onBlur: () => select(undefined)
+    })
+  };
+}
+
+function Donut({ block }: { block: Chart }) {
+  const { series, unit } = block;
+  const { active, target } = useChartFocus();
+  const scale = Math.max(...series.map((p) => Math.abs(p.value))) || 1;
+  const parts = series.map((p) => Math.abs(p.value / scale));
+  const total = parts.reduce((a, b) => a + b, 0);
+  const amount = series.reduce((sum, p) => sum + Math.abs(p.value), 0);
+  const displayTotal = Number.isFinite(amount)
+    ? new Intl.NumberFormat(undefined, { maximumSignificantDigits: 12, useGrouping: false }).format(amount)
+    : "—";
+  let start = 0;
+  const slices = series.map((p, i) => {
+    const share = (parts[i] ?? 0) / (total || 1);
+    const gap = share === 1 ? 0 : Math.min(.009, share / 4);
+    const angle = (start + share / 2) * 2 * Math.PI;
+    const offset = -start * 100;
+    start += share;
+    return {
+      ...p, offset, angle, length: (share - gap) * 100, percent: Math.round(share * 100) + "%",
+      color: p.tone ? tones[p.tone] : palette[i % palette.length],
+      display: String(p.value) + (unit ? " " + unit : "")
+    };
+  });
+  const current = active === undefined ? undefined : slices[active];
+  return <>
+    <div className="ring-layout">
+      <div className="ring">
+        <svg viewBox="0 0 120 120" fill="none" strokeWidth="18" role="group">
+          <title>{(block.title ?? "Series") + " · donut chart"}</title>
+          <g transform="rotate(-90 60 60)">
+            {!total && <circle cx="60" cy="60" r="45" stroke="var(--line)" />}
+            {slices.map((p, i) => p.length > 0 && <circle key={i} {...target(i)} cx="60" cy="60" r="45"
+              role="img" aria-label={p.label + ", " + p.display + ", " + p.percent}
+              pathLength="100" stroke={p.color} strokeDasharray={p.length + " 100"} strokeDashoffset={p.offset}
+              style={{ transform: active === i ? "translate(" + Math.cos(p.angle) * 3 + "px," +
+                Math.sin(p.angle) * 3 + "px)" : undefined }} />)}
+          </g>
+        </svg>
+        <div className="ring-readout" aria-hidden="true">
+          <strong>{current?.display ?? displayTotal}</strong>
+          {current && <b>{current.percent}</b>}
+          <small>{current?.label ?? (unit ? "Total · " + unit : "Total")}</small>
+        </div>
+      </div>
+      <div className="ring-key">
+        {slices.map((p, i) => <div className="row" key={i} {...target(i)}>
+          <i style={{ color: p.color }} /><span>{p.label}</span><b>{p.display}</b>
+        </div>)}
+      </div>
+    </div>
+    {series.some((p) => p.value < 0) && <small>Slice sizes show absolute values.</small>}
+  </>;
+}
+
+function Plot({ block }: { block: Chart }) {
+  const { active, target } = useChartFocus();
+  const { series, secondarySeries, chartType, unit, primaryLabel, secondaryLabel } = block;
+  const combo = chartType === "combo";
+  const line = chartType === "line";
+  const values = [...series, ...(secondarySeries ?? [])].map((p) => p.value);
+  const scale = Math.max(...values.map(Math.abs)) || 1;
+  const top = Math.max(0, ...values) / scale;
+  const bottom = Math.min(0, ...values) / scale;
+  const y = (v: number) => 142 - 130 * (v / scale - bottom) / (top - bottom || 1);
+  const step = 360 / series.length;
+  const format = (v: number) => String(v) + (unit ? " " + unit : "");
+  const points = series.map((p, i) => {
+    const other = secondarySeries?.[i];
+    return {
+      label: p.label, x: step * (i + .5), y: y(p.value), lineY: y(other?.value ?? p.value),
+      color: p.tone ? tones[p.tone] : palette[0], value: format(p.value),
+      second: other && format(other.value)
+    };
+  });
+  const curve = points.map((p, i) => {
+    const previous = points[i - 1];
+    const mid = p.x - step / 2;
+    return previous ? `C${mid} ${previous.lineY} ${mid} ${p.lineY} ${p.x} ${p.lineY}` : `M${p.x} ${p.lineY}`;
+  }).join(" ");
+  const first = primaryLabel ?? (combo ? "Series A" : "Value");
+  const second = secondaryLabel ?? "Series B";
+  const current = active === undefined ? undefined : points[active];
+  const stride = Math.ceil(points.length / 8);
+  return <>
+    <div className="plot-key">
+      <span><i />{first}</span>{combo && <span><i className="secondary" />{second}</span>}
+    </div>
+    <div className="plot">
+      <svg viewBox="0 0 360 152" preserveAspectRatio="none" role="group">
+        <title>{(block.title ?? "Series") + " · " + chartType + " chart"}</title>
+        {[12, 44.5, 77, 109.5, 142].map((v) => <line key={v} x2="360" y1={v} y2={v}
+          stroke="var(--line)" strokeDasharray="4 4" />)}
+        {bottom < 0 && top > 0 && <line x2="360" y1={y(0)} y2={y(0)} stroke="var(--muted)" />}
+        {!line && points.map((p, i) => <rect key={i} x={p.x - step * .29} y={Math.min(y(0), p.y)}
+          width={step * .58} height={Math.abs(y(0) - p.y)} rx="4" fill={p.color}
+          opacity={current && active !== i ? .52 : 1} />)}
+        {(line || combo) && <g fill={palette[combo ? 1 : 0]}>
+          <path d={curve} fill="none" stroke={palette[combo ? 1 : 0]} strokeWidth="2.6" vectorEffect="non-scaling-stroke" />
+          {points.map((p, i) => <circle key={i} cx={p.x} cy={p.lineY} r={active === i ? 5 : 3}
+            fill={line ? p.color : undefined} opacity={current && active !== i ? .4 : 1}
+            className={active === i ? "plot-glow" : undefined} />)}
+        </g>}
+        {points.map((p, i) => <rect key={i} {...target(i)} x={i * step} width={step} height="152" fill="transparent"
+          role="img" aria-label={p.label + ", " + first + " " + p.value + (p.second ? ", " + second + " " + p.second : "")} />)}
+      </svg>
+      {current && <div className="plot-tip" role="tooltip" style={{ left: current.x / 3.6 + "%",
+        transform: current.x < 100 ? "none" : current.x > 260 ? "translateX(-100%)" : "translateX(-50%)" }}>
+        <strong>{current.label}</strong>
+        <span><i style={{ color: current.color }} />{first}<b>{current.value}</b></span>
+        {current.second && <span><i className="secondary" />{second}<b>{current.second}</b></span>}
+      </div>}
+    </div>
+    <div className="plot-axis">{points.map((p, i) => i % stride === 0 &&
+      <small key={i} title={p.label}>{p.label}</small>)}</div>
+  </>;
+}
+
+export function ChartView({ block }: { block: Chart }) {
   return <figure className="page-chart">
-    {title && <figcaption>{title}</figcaption>}
-    <svg viewBox={donut ? "0 0 120 120" : "0 0 300 120"} role="img">
-      <title>{title ?? "Series"} · {chartType} chart</title>
-      {donut ? <g transform="rotate(-90 60 60)" fill="none" strokeWidth="18">
-        <circle cx="60" cy="60" r="46" stroke="var(--line)" />
-        {points.map((p, i) => p.share > 0 && <circle key={i} data-tone={p.tone} cx="60" cy="60" r="46"
-          pathLength="100" stroke="currentColor" strokeDasharray={p.share + " 100"}
-          strokeDashoffset={-points.slice(0, i).reduce((sum, prev) => sum + prev.share, 0)} />)}
-      </g> : <>
-        <line x2="300" y1={y(0)} y2={y(0)} stroke="var(--line)" />
-        {chartType === "line" && <polyline fill="none" stroke="var(--blue)" strokeWidth="2"
-          points={points.map((p) => p.x + "," + p.y).join(" ")} />}
-        {points.map((p, i) => chartType === "line"
-          ? <circle key={i} data-tone={p.tone} cx={p.x} cy={p.y} r="3.5" fill="currentColor" />
-          : <rect key={i} data-tone={p.tone} x={p.x - step * .31} y={Math.min(y(0), p.y)}
-              width={step * .62} height={Math.abs(y(0) - p.y)} rx="2" fill="currentColor" />)}
-      </>}
-    </svg>
-    {donut && bottom < 0 && <small>Slice sizes show absolute values.</small>}
-    {points.map((p, i) => <div className="row" key={i}>
-      <i data-tone={p.tone} /><span>{p.label}</span><b>{p.display}</b>
-    </div>)}
+    {block.title && <figcaption>{block.title}</figcaption>}
+    {block.chartType === "donut" ? <Donut block={block} /> : <Plot block={block} />}
   </figure>;
 }
 
@@ -134,6 +234,7 @@ export function InteractiveFields({ kind, id, initial }: {
   kind: string; id: string; initial: PageBlock | undefined;
 }) {
   const prefix = id + "entries";
+  const [combo, setCombo] = useState(initial?.kind === "chart" && initial.chartType === "combo");
   if (kind === "checklist") return (
     <Entries prefix={prefix} items={initial?.kind === kind ? initial.items : []} limit={200} label="item" minimum={0}>
       {(key, item) => <>
@@ -148,14 +249,27 @@ export function InteractiveFields({ kind, id, initial }: {
     const chart = initial?.kind === kind ? initial : undefined;
     return <>
       <div className="field-pair">
-        <label>Chart type<select name={id + "chartType"} defaultValue={chart?.chartType}>
-          <option value="bar">Bar</option><option value="line">Line</option><option value="donut">Donut</option>
+        <label>Chart type<select name={id + "chartType"} defaultValue={chart?.chartType ?? "bar"}
+          onChange={(event) => setCombo(event.target.value === "combo")}>
+          <option value="combo">Combo (bars + line)</option><option value="bar">Bar</option><option value="line">Line</option><option value="donut">Donut</option>
         </select></label>
         <label>Unit<input name={id + "unit"} maxLength={32} defaultValue={chart?.unit} /></label>
       </div>
-      <Entries prefix={prefix} items={chart?.series ?? []} limit={60} label="point">
+      <div className="field-pair">
+        <label>Primary label<input name={id + "primaryLabel"} maxLength={60} defaultValue={chart?.primaryLabel} /></label>
+        <label hidden={!combo}>Secondary label<input disabled={!combo} name={id + "secondaryLabel"} maxLength={60}
+          defaultValue={chart?.secondaryLabel} /></label>
+      </div>
+      <Entries prefix={prefix} items={chart?.series.map((point, i) => ({ ...point, other: chart.secondarySeries?.[i] })) ?? []} limit={60} label="point">
         {(key, point) => <>
           <label>Label<input required name={key + "label"} maxLength={80} defaultValue={point?.label} /></label>
+          <div hidden={!combo}>
+            <input type="hidden" name={key + "secondaryTone"} value={point?.other?.tone ?? ""} />
+            <label>Secondary value<input disabled={!combo} required={combo} type="number" step="any" name={key + "secondaryValue"}
+              defaultValue={point?.other?.value} /></label>
+            <label>Secondary point label<input name={key + "secondaryPoint"} maxLength={80}
+              placeholder="Use primary label" defaultValue={point?.other?.label === point?.label ? "" : point?.other?.label} /></label>
+          </div>
           <div className="field-pair">
             <label>Value<input required type="number" step="any" name={key + "value"} defaultValue={point?.value} /></label>
             <label>Tone<select name={key + "tone"} defaultValue={point?.tone}>
@@ -194,6 +308,13 @@ export function buildInteractive(data: FormData, id: string, kind: string, title
   })) });
   if (kind === "chart") return PageBlockSchema.parse({
     ...base, chartType: text(data, id + "chartType"), unit: text(data, id + "unit") || undefined,
+    primaryLabel: text(data, id + "primaryLabel") || undefined,
+    secondaryLabel: text(data, id + "secondaryLabel") || undefined,
+    secondarySeries: text(data, id + "chartType") === "combo" ? entries.map((key) => ({
+      label: text(data, key + "secondaryPoint") || text(data, key + "label"),
+      value: Number(text(data, key + "secondaryValue") || NaN),
+      tone: text(data, key + "secondaryTone") || undefined
+    })) : undefined,
     series: entries.map((key) => ({
       label: text(data, key + "label"), value: Number(text(data, key + "value") || NaN),
       tone: text(data, key + "tone") || undefined

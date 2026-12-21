@@ -3,9 +3,9 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode
 import {
   BookOpen, CalendarDays, ChevronRight, ChevronLeft, PanelsTopLeft, Plug, LibraryBig, Radar,
   Square, ClipboardList, Gauge, Monitor, Plus, Settings as Gear, ShieldCheck, X, UserRound,
-  Webhook, LockKeyhole, Users, MessageCircle, ScanFace, SlidersHorizontal
+  Webhook, LockKeyhole, Users, MessageCircle, Phone, ScanFace, SlidersHorizontal
 } from "lucide-react";
-import { Companion } from "./Companion.js";
+import { Companion, Presence } from "./Companion.js";
 import { BotMark } from "./Avatar.js";
 import { Approval, Chat, type Panel } from "./Chat.js";
 import { Audit, Context, Memory, Online, Settings } from "./Inspectors.js";
@@ -137,19 +137,32 @@ function NavigationBar({ w, view, go, mobile }: Navigation & { mobile: boolean }
   );
 }
 
-function Agents({ w, view, go, quick = false }: Navigation & { quick?: boolean }) {
+function Agents({ w, view, go, open, quick = false }: Navigation & { quick?: boolean }) {
   return (
     <div className={quick ? "quick-agents" : "agents"}>
       {w.bots.map((bot) => {
         const active = w.selected === bot.id && !w.session?.isGroupChat;
+        const portrait = <BotMark appearance={w.markAppearance(bot)} character={w.portraitFor(bot.id)}
+          variant={w.variants.get(bot.id)} botId={bot.id}
+          mood={active ? w.mood : w.approvals.some((a) => a.botId === bot.id) ? "waiting_approval" : "idle"} />;
+        async function visit(call = false) {
+          if (!active && !await w.select(bot.id)) return;
+          go("Chat");
+          if (call) open("Call");
+        }
+        if (quick) return <article className="quick-agent" key={bot.id}>
+          <div className="actions">{portrait}<div><b>{bot.name}</b><small>{bot.roleTitle}</small></div></div>
+          <Presence w={w} id={bot.id} />
+          <div className="actions">
+            <button className="pill" disabled={w.busy && !active} onClick={() => visit()}><MessageCircle />Chat</button>
+            <button className="pill" disabled={w.busy} onClick={() => visit(true)}><Phone />Call</button>
+          </div>
+        </article>;
         return (
-          <button className={quick ? "quick-agent" : "contact"} key={bot.id}
-            aria-pressed={active && view === "Chat"} disabled={w.busy && !active}
-            onClick={async () => { if (active || await w.select(bot.id)) go("Chat"); }}>
-            <BotMark appearance={w.markAppearance(bot)} character={w.portraitFor(bot.id)}
-              variant={w.variants.get(bot.id)} botId={bot.id}
-              mood={active ? w.mood : w.approvals.some((a) => a.botId === bot.id) ? "waiting_approval" : "idle"} />
-            <span><b>{bot.name}</b>{!quick && <small>{w.snippet(bot)}</small>}</span>
+          <button className="contact" key={bot.id}
+            aria-pressed={active && view === "Chat"} disabled={w.busy && !active} onClick={() => visit()}>
+            {portrait}
+            <span><b>{bot.name}</b><small>{w.snippet(bot)}</small></span>
           </button>
         );
       })}
@@ -201,11 +214,13 @@ function Sidebar(props: Navigation) {
       <Roster {...props} />
       <footer>
         <button className="account" onClick={() => open("Settings")}><Gear /> Settings</button>
-        <Quota key={JSON.stringify([w.bot.id, w.bot.provider, w.bot.providerEndpointId])} w={w} />
-        <button className="connection" title={w.connectionError || "Connection settings"} onClick={() => open("Settings")}>
-          <i className={w.api && !w.connectionError ? "online" : ""} />
-          {w.connecting ? "Connecting" : !w.api ? "Preview" : w.connectionError ? "Offline" : "Live"}
-        </button>
+        <div className="account-status">
+          <Quota key={JSON.stringify([w.bot.id, w.bot.provider, w.bot.providerEndpointId])} w={w} />
+          <button className="connection" title={w.connectionError || "Connection settings"} onClick={() => open("Settings")}>
+            <i className={w.api && !w.connectionError ? "online" : ""} />
+            {w.connecting ? "Connecting" : !w.api ? "Preview" : w.connectionError ? "Offline" : "Live"}
+          </button>
+        </div>
       </footer>
       <div className="resize" role="separator" aria-orientation="vertical" aria-label="Sidebar width"
         tabIndex={0} aria-valuenow={width} aria-valuemin={252} aria-valuemax={460}
@@ -353,7 +368,11 @@ export function App() {
             <button title="Close companion" className="icon" onClick={() => showStudio(false)}><X /></button>
           </div>
           <Companion w={live} paused={hidden || panel !== null} />
-          <button className="pill" onClick={() => open("Studio")}><SlidersHorizontal /> Customize</button>
+          <div className="actions dock-actions">
+            <button className="pill" disabled={live.busy} onClick={() => open("Call")}><Phone />Call</button>
+            <button className="pill" onClick={() => open("Studio")}><SlidersHorizontal />Customize</button>
+            <button className="pill" onClick={() => open("Memory")}><BookOpen />Memory</button>
+          </div>
         </aside>
       )}
       {!panel && problem}

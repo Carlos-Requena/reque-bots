@@ -14,13 +14,15 @@
 
 Chat opens first. On a phone, tap the name in the header to switch agents or rooms. Use the bottom tabs to return to Chat, review pending approvals and pinned panels in Today, or browse Panels. On desktop the sidebar lists Today, Panels, agents and rooms. Select an agent or room to return to Chat.
 
-On a phone, tap the floating companion to collapse it to a portrait. Tap again to expand it. This device remembers the choice. If storage reads fail, the companion starts expanded and the app follows the system theme. The video pauses when a drawer covers chat or the document is hidden. Wide desktop windows show a companion dock with a Customize button.
+On a phone, tap the floating companion to collapse it to a portrait. Tap again to expand it. This device remembers the choice. If storage reads fail, the companion starts expanded and the app follows the system theme. The video pauses when a drawer covers chat or the document is hidden. The desktop dock shows the selected portrait while its video loads, the agent status, and Call, Customize and Memory buttons.
 
 Open Settings → General for pairing, the iPhone Share Sheet and appearance. Use Settings → Plugins for [guided connections](sandboxes-mcp-vault-and-hooks.md). Select Memory to search notes and review proposals, or Automations to manage watches, skills, routines and proactivity. Expand General → Advanced for Studio, Context window, Memory, Approvals, Audit log and management tools.
 
 ## Today and Panels
 
-Today shows the unread count, falling back to the pending approval count when there are no unread findings. Allow once resumes the paused chat when possible. Review findings, mark one or all read, and optionally enable device alerts for the current session. If the platform lacks the Notification API, the in-app feed remains available.
+Today shows the unread count, falling back to the pending approval count when there are no unread findings. Select one decision per request and press Send to apply the queue in order. Allow once resumes the paused chat when possible. A failed request stops the queue. Review findings, mark one or all read, and optionally enable device alerts for the current session. If the platform lacks the Notification API, the in-app feed remains available.
+
+In a panel, place metrics or action buttons together to group them. Pair adjacent charts or an action queue and a checklist on wide screens. Focus or hover over a chart to read its values. Run a single action with the play button or select several and press Send. Requests for approval still require a separate decision.
 
 Tap a checkbox in Today to update the page directly. Select a pinned title or a page card in Chat to open its panel. Only a completed page creation result with matching action metadata can produce a card. Preview keeps edits and pins in memory until the app reloads.
 

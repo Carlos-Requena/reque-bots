@@ -76,33 +76,31 @@ function DiagramCanvas({ url, title, close }: { url: string; title: string; clos
     return () => element.removeEventListener("wheel", wheel);
   }, []);
   return (
-    <>
-      <div className="diagram-zoom">
+    <div ref={canvas} className="diagram-canvas" data-pan={canPan}
+      onPointerDown={(event) => {
+        if (!canPan || event.button !== 0 || !event.isPrimary) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { id: event.pointerId, x: event.clientX - view.x, y: event.clientY - view.y };
+      }}
+      onPointerMove={(event) => {
+        const start = drag.current;
+        if (!canPan || start?.id !== event.pointerId) return;
+        const x = event.clientX - start.x;
+        const y = event.clientY - start.y;
+        setView((old) => ({ ...old, x, y }));
+      }}
+      onLostPointerCapture={() => { drag.current = null; }}>
+      {url ? <img alt={title} src={url} draggable={false}
+        style={{ transform: "translate(" + view.x + "px," + view.y + "px) scale(" + view.zoom + ")" }} />
+        : <small role="status">Drawing diagram…</small>}
+      <div className="diagram-zoom" onPointerDown={(event) => event.stopPropagation()}>
         <button title="Zoom out" aria-label="Zoom out" onClick={() => zoom(0.8)}><Minus /></button>
         <button title="Reset zoom" onClick={() => setView(initial)}>{Math.round(view.zoom * 100) + "%"}</button>
         <button title="Zoom in" aria-label="Zoom in" onClick={() => zoom(1.25)}><Plus /></button>
         <button onClick={() => setView(initial)}>Fit</button>
         {close && <button aria-label="Close diagram" onClick={close}><X /></button>}
       </div>
-      <div ref={canvas} className="diagram-canvas" data-pan={canPan}
-        onPointerDown={(event) => {
-          if (!canPan || event.button !== 0 || !event.isPrimary) return;
-          event.currentTarget.setPointerCapture(event.pointerId);
-          drag.current = { id: event.pointerId, x: event.clientX - view.x, y: event.clientY - view.y };
-        }}
-        onPointerMove={(event) => {
-          const start = drag.current;
-          if (!canPan || start?.id !== event.pointerId) return;
-          const x = event.clientX - start.x;
-          const y = event.clientY - start.y;
-          setView((old) => ({ ...old, x, y }));
-        }}
-        onLostPointerCapture={() => { drag.current = null; }}>
-        {url ? <img alt={title} src={url} draggable={false}
-          style={{ transform: "translate(" + view.x + "px," + view.y + "px) scale(" + view.zoom + ")" }} />
-          : <small role="status">Drawing diagram…</small>}
-      </div>
-    </>
+    </div>
   );
 }
 
@@ -152,20 +150,22 @@ export const MermaidViewer = memo(function MermaidViewer({ code, title, caption 
   }
   return (
     <article className="mermaid-card" aria-label={label}>
-      <div className="diagram-heading">
-        <Workflow /><strong>{label}</strong><small>{title ? type : "Mermaid"}</small>
-      </div>
-      <div className="diagram-tools">
-        {!problem && <div role="group" aria-label="Diagram view">
-          <button aria-pressed={!source} onClick={() => setSource(false)}>Diagram</button>
-          <button aria-pressed={source} onClick={() => setSource(true)}>Source</button>
-        </div>}
-        <button onClick={copy} title="Copy Mermaid source">{copied === "Copied" ? <Check /> : <Copy />}{copied}</button>
-        {!problem && <>
-          <a aria-label="Export SVG" title="Export SVG" download="diagram.svg" href={result || undefined}
-            aria-disabled={!result}><Download /><span>Export SVG</span></a>
-          <button title="Expand" aria-label="Expand" disabled={!result} onClick={() => expand(true)}><Maximize2 /></button>
-        </>}
+      <div className="diagram-bar">
+        <div className="diagram-heading">
+          <Workflow /><strong>{label}</strong><small>{title ? type : "Mermaid"}</small>
+        </div>
+        <div className="diagram-tools">
+          {!problem && <div role="group" aria-label="Diagram view">
+            <button aria-pressed={!source} onClick={() => setSource(false)}>Diagram</button>
+            <button aria-pressed={source} onClick={() => setSource(true)}>Source</button>
+          </div>}
+          <button onClick={copy} title="Copy Mermaid source">{copied === "Copied" ? <Check /> : <Copy />}{copied}</button>
+          {!problem && <>
+            <a aria-label="Export SVG" title="Export SVG" download="diagram.svg" href={result || undefined}
+              aria-disabled={!result}><Download /><span>Export SVG</span></a>
+            <button title="Expand" aria-label="Expand" disabled={!result} onClick={() => expand(true)}><Maximize2 /></button>
+          </>}
+        </div>
       </div>
       {problem && <div className="diagram-warning" role="status"><AlertCircle />{problem}</div>}
       {source || problem ? <pre><code>{code}</code></pre> : <DiagramCanvas url={result ?? ""} title={label} />}

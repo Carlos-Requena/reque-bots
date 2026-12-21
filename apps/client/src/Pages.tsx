@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { MessageSquare, Pin, Plus, RefreshCw, X } from "lucide-react";
+import { Play, MessageSquare, Pin, Plus, RefreshCw, X } from "lucide-react";
 import {
   PageBlockSchema,
   type PageActionResult,
@@ -9,7 +9,10 @@ import {
   type CommentOnPageBlockRequest,
   type TriggerPageActionRequest
 } from "@requena-bots/shared";
-import { buildInteractive, IconField, InteractiveBlock, InteractiveFields, PageIcon, type ToggleItem } from "./PageBlocks.js";
+import { BatchActionBar, Selection, useSelection } from "./BatchActionBar.js";
+import {
+  buildInteractive, QueueHeading, IconField, InteractiveBlock, InteractiveFields, PageIcon, type ToggleItem
+} from "./PageBlocks.js";
 import { DaemonError } from "./daemonClient.js";
 import { FileCard } from "./ChatFiles.js";
 import { toolOptions } from "./Computer.js";
@@ -36,12 +39,16 @@ export function BlockView({
   trigger,
   toggle,
   pending = false,
+  selected = false,
+  select,
   routines = []
 }: {
   block: PageBlock;
   trigger?: () => void;
   toggle?: ToggleItem;
   pending?: boolean;
+  selected?: boolean;
+  select?: () => void;
   routines?: RoutineRecord[];
 }) {
   switch (block.kind) {
@@ -109,25 +116,23 @@ export function BlockView({
       );
     case "action_button": {
       const action = block.action;
-      return (
-        <div className="stack">
-          {action.kind === "run_routine" ? (
-            <small>
-              Run routine · {routines.find((r) => r.id === action.routineId)?.name ?? action.routineId}
-            </small>
-          ) : (
-            <details>
-              <summary>
-                {action.serverId} · {action.toolName}
-              </summary>
-              <pre>{JSON.stringify(action.arguments ?? {}, null, 2)}</pre>
-            </details>
-          )}
-          <button type="button" className="primary" disabled={pending} onClick={trigger}>
-            {block.label}
-          </button>
+      const target = action.kind === "run_routine"
+        ? "Run routine · " + (routines.find((r) => r.id === action.routineId)?.name ?? action.routineId)
+        : action.serverId + " · " + action.toolName;
+      return <div className="queue-row">
+        <div>
+          <b>{block.label}</b>
+          {block.description && <small>{block.description}</small>}
+          {action.kind === "run_routine" ? <small>{target}</small> :
+            <details><summary>{target}</summary><pre>{JSON.stringify(action.arguments ?? {}, null, 2)}</pre></details>}
         </div>
-      );
+        <div className="queue-buttons">
+          {select && <Selection selected={selected} label={selected ? "Selected" : "Select"}
+            disabled={pending} toggle={select} />}
+          <button type="button" className="icon" disabled={!trigger || pending || selected}
+            aria-label={"Run " + block.label} title="Run now" onClick={trigger}><Play /></button>
+        </div>
+      </div>;
     }
   }
 }
@@ -237,6 +242,10 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
       )}
       {kind === "action_button" && (
         <>
+          <label>Description
+            <input name={id + "description"} maxLength={400}
+              defaultValue={initial?.kind === "action_button" ? initial.description : ""} />
+          </label>
           <label>
             Action
             <select
@@ -329,7 +338,7 @@ export function buildBlock(data: FormData, id: string, targets: Targets): PageBl
           arguments: args(data, id + "args"),
           skillId: get("skill") || undefined
         };
-  return PageBlockSchema.parse({ id, kind, label, action });
+  return PageBlockSchema.parse({ id, kind, label, description: get("description") || undefined, action });
 }
 
 function Builder({ targets }: { targets: Targets }) {
@@ -404,67 +413,101 @@ export function correlation(
   return { sessionId: result.sessionId, turnId: result.turnId, toolCallId: result.toolCallId };
 }
 
-function PageTile({ w, run, page, block, targets }: BlockProps) {
-  const [result, set] = useState<PageActionResult>();
+function blockGroups(blocks: PageBlock[]) {
+  const groups: { kind: PageBlock["kind"]; blocks: PageBlock[]; paired: boolean }[] = [];
+  for (const block of blocks) {
+    const previous = groups.at(-1);
+    const { kind } = block;
+    if ((kind === "metric" || kind === "action_button") && previous?.kind === kind) {
+      previous.blocks.push(block);
+      continue;
+    }
+    const group = { kind, blocks: [block], paired: false };
+    if (previous && !previous.paired && (
+      (kind === "chart" && previous.kind === "chart") ||
+      (kind === "checklist" && previous.kind === "action_button") ||
+      (kind === "action_button" && previous.kind === "checklist")
+    )) {
+      previous.paired = true;
+      group.paired = true;
+    }
+    groups.push(group);
+  }
+  return groups;
+}
+
+function PanelBlocks({ page, w, run, targets }: Omit<BlockProps, "block">) {
+  const { selected, toggle, clear } = useSelection<string>();
+  const [results, setResults] = useState(new Map<string, PageActionResult>());
+  function save(key: string, result?: PageActionResult) {
+    setResults((old) => {
+      const next = new Map(old);
+      if (result) next.set(key, result);
+      else next.delete(key);
+      return next;
+    });
+  }
+  function trigger(id: string, key: string) {
+    return run(async (api) => {
+      save(key);
+      const result = await api.triggerBlock(page.id, id);
+      save(key, result);
+      if (result.kind === "invoke_mcp" && result.outcome.status === "approval_required") void w.refreshToday();
+    }, false);
+  }
+  const items = page.blocks.flatMap((block) => {
+    const key = selected.get(block.id);
+    if (block.kind !== "action_button" || key !== JSON.stringify(block)) return [];
+    return [{ id: block.id, label: block.label, send: () => trigger(block.id, key) }];
+  });
+  return <>
+    <div className="dashboard-grid">
+      {blockGroups(page.blocks).map(({ kind, blocks, paired }) => {
+        const style = kind === "metric" ? "metric-strip" : kind === "action_button" ? "action-queue" : "";
+        return <section key={blocks[0]?.id} className={"dash-card " + style + (paired ? " half" : "")}>
+          {kind === "action_button" && <QueueHeading count={blocks.length} />}
+          {blocks.map((block) => {
+            const key = block.kind === "action_button" ? JSON.stringify(block) : block.id;
+            const result = results.get(key);
+            const pending = result?.kind === "invoke_mcp" && result.outcome.status === "approval_required";
+            return <article className="block" key={block.id}>
+              <BlockView block={block} routines={targets.routines}
+                toggle={(input) => run((api) => api.togglePageChecklist(page.id, input))}
+                pending={pending} trigger={() => trigger(block.id, key)}
+                selected={selected.get(block.id) === key} select={() => toggle(block.id, key)} />
+              {result?.kind === "run_routine" && <span className="badge good" role="status">
+                Started · {result.run.status} · {result.run.id}
+              </span>}
+              {pending && <small className="approval-needed" role="status">Approval required</small>}
+              {result?.kind === "invoke_mcp" && <Outcome w={w} outcome={result.outcome} run={run}
+                clear={() => save(key)}
+                resume={async (api) => save(key, await api.triggerBlock(page.id, block.id, correlation(result)))} />}
+              <BlockComments page={page} run={run} block={block} targets={targets} />
+            </article>;
+          })}
+        </section>;
+      })}
+    </div>
+    {!!items.length && <BatchActionBar items={items} clear={clear} />}
+  </>;
+}
+
+function BlockComments({ run, page, block, targets }: Omit<BlockProps, "w">) {
   const comments = page.comments.filter((c) => c.blockId === block.id);
-  return (
-    <article className="card stack block">
-      <BlockView
-        block={block}
-        routines={targets.routines}
-        toggle={(input) => run((api) => api.togglePageChecklist(page.id, input))}
-        pending={result?.kind === "invoke_mcp" && result.outcome.status === "approval_required"}
-        trigger={() =>
-          run(async (api) => {
-            set(undefined);
-            set(await api.triggerBlock(page.id, block.id));
-          }, false)
-        }
-      />
-      {result?.kind === "run_routine" && (
-        <span className="badge good" role="status">
-          Started · {result.run.status} · {result.run.id}
-        </span>
-      )}
-      {result?.kind === "invoke_mcp" && (
-        <Outcome
-          w={w}
-          outcome={result.outcome}
-          run={run}
-          clear={() => set(undefined)}
-          resume={async (api) => set(await api.triggerBlock(page.id, block.id, correlation(result)))}
-        />
-      )}
-      {comments.length > 0 && (
-        <details>
-          <summary>
-            {comments.length} {comments.length === 1 ? "comment" : "comments"}
-          </summary>
-          {comments.map((c) => (
-            <div key={c.id}>
-              <small>
-                {c.author} · {stamp(c.createdAtIso)}
-                {c.replacedBlock ? " · Edited" : ""}
-              </small>
-              <p>{c.comment}</p>
-            </div>
-          ))}
-        </details>
-      )}
-      <div className="actions wrap">
-        <MessageSquare />
-        <Editor
-          title="Comment / Surgical edit"
-          save="Post comment"
-          submit={(data) =>
-            run((api) => api.commentBlock(page.id, block.id, commentRequest(data, block.id, targets)))
-          }
-        >
-          <CommentFields block={block} targets={targets} />
-        </Editor>
-      </div>
-    </article>
-  );
+  return <details className="block-comments">
+    <summary aria-label={"Comments and edits for " + ("label" in block ? block.label : block.title ?? block.kind)}
+      title="Comment / Surgical edit"><MessageSquare />{comments.length || null}</summary>
+    <div className="stack">
+      {comments.map((c) => <div key={c.id}>
+        <small>{c.author} · {stamp(c.createdAtIso)}{c.replacedBlock ? " · Edited" : ""}</small>
+        <p>{c.comment}</p>
+      </div>)}
+      <Editor title="Comment / Surgical edit" save="Post comment"
+        submit={(data) => run((api) => api.commentBlock(page.id, block.id, commentRequest(data, block.id, targets)))}>
+        <CommentFields block={block} targets={targets} />
+      </Editor>
+    </div>
+  </details>;
 }
 
 export async function refreshPanel(w: ToolProps["w"], page: PageRecord) {
@@ -630,16 +673,14 @@ function PanelContent({ page, selectPage, refresh, ...props }: ToolProps & {
         );
         return (
               <div key={page.id} className="stack">
-                <div className="row wrap">
-                  <b>{w.bots.find((bot) => bot.id === page.botId)?.name ?? page.botId}</b>
-                  <PageIcon name={page.icon} />
-                  {page.dataBinding && <span className="badge good">
-                    Linked · {page.dataBinding.kind === "mcp_read" ? page.dataBinding.toolName :
-                      page.dataBinding.kind === "web_watch" ? "Web Watch" : "Today"}
-                  </span>}
-                  <span className="badge">v{page.version}</span>
+                <div className="source-meta">
+                  <span><PageIcon name={page.icon} />Sources · {w.bots.find((bot) => bot.id === page.botId)?.name ?? page.botId}
+                    {page.dataBinding && (" · Linked to " + (page.dataBinding.kind === "mcp_read" ? page.dataBinding.toolName :
+                      page.dataBinding.kind === "web_watch" ? "Web Watch" : "Today"))}</span>
+                  <span>Last refreshed · {stamp(page.lastRefreshedAtIso)}</span>
+                  <span>Version · {page.version}</span>
                 </div>
-                {page.summary && <p>{page.summary}</p>}
+                {page.summary && <p className="briefing">{page.summary}</p>}
                 <div className="actions wrap">
                   <button className="pill" onClick={() => run(async () => {
                     await refreshPanel(w, page);
@@ -673,10 +714,7 @@ function PanelContent({ page, selectPage, refresh, ...props }: ToolProps & {
                     selectPage("");
                   }, false)} />
                 </div>
-                <small>Refreshed · {stamp(page.lastRefreshedAtIso)}</small>
-                {page.blocks.map((block) => (
-                  <PageTile key={block.id} block={block} page={page} w={w} run={run} targets={targets} />
-                ))}
+                <PanelBlocks page={page} w={w} run={run} targets={targets} />
                 <Editor
                   title="Add block"
                   submit={(data) =>

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   InferenceHookWithSecretSchema,
   RoutineTriggerWithSecretSchema,
+  TodaySnapshotSchema,
   type PageBlock
 } from "@requena-bots/shared";
 import { SecretBanner, TokenNotice } from "./Controls.js";
@@ -107,7 +108,7 @@ describe("native dashboard", () => {
     );
     expect(html).toContain("<li>");
     expect(html).toContain("<table>");
-    expect(html.match(/&lt;script&gt;/g)).toHaveLength(7);
+    expect(html.match(/&lt;script&gt;/g)).toHaveLength(8);
     expect(html).not.toMatch(/NaN|Infinity/);
     expect(html).not.toMatch(/<(img|script|iframe|a)\b/);
   });
@@ -221,13 +222,37 @@ it("keeps preview pins and completed items in the same in-memory workspace", asy
     botId: "azusa", title: "Local", icon: "list",
     blocks: [{ kind: "checklist", id: "b", items: [{ id: "i", text: "Finish", done: false }] }]
   });
-  expect((await previewToday(api)).activeChecklists).toHaveLength(1);
+  expect((await previewToday(api)).activeChecklists).toHaveLength(2);
   await api.patchPage(page.id, { pinnedToToday: true, icon: null });
   await api.togglePageChecklist(page.id, { blockId: "b", itemId: "i", done: true });
-  const snapshot = await previewToday(api);
+  const snapshot = TodaySnapshotSchema.parse(await previewToday(api));
   expect(snapshot.activeChecklists[0]?.doneCount).toBe(1);
   expect(snapshot.pinnedPages[0]?.id).toBe(page.id);
   await api.patchPage(page.id, { pinnedToToday: false });
-  expect((await previewToday(api)).activeChecklists).toHaveLength(0);
-  expect((await previewToday(previewControls())).pinnedPages).toEqual([]);
+  expect((await previewToday(api)).activeChecklists).toHaveLength(1);
+  expect((await previewToday(previewControls())).pinnedPages.map((p) => p.title)).toEqual(["Needs you"]);
+});
+
+it("round-trips combo fields and action descriptions through validated panel edits", () => {
+  const targets = { routines: [], tools: [] };
+  const data = new FormData();
+  for (const [name, value] of Object.entries({
+    comment: "Compare replies", edit: "on", xkind: "chart", xchartType: "combo", xentries: "1",
+    xprimaryLabel: "Sent", xsecondaryLabel: "Received", xentries1label: "Mon", xentries1value: "4",
+    xentries1secondaryValue: "0", xentries1secondaryTone: "warning", xentries1secondaryPoint: "Monday"
+  })) data.set(name, value);
+  expect(commentRequest(data, "x", targets).updatedBlock).toMatchObject({
+    kind: "chart", chartType: "combo", primaryLabel: "Sent", secondaryLabel: "Received",
+    series: [{ label: "Mon", value: 4 }], secondarySeries: [{ label: "Monday", value: 0, tone: "warning" }]
+  });
+  data.delete("xentries1secondaryValue");
+  expect(() => buildBlock(data, "x", targets)).toThrow();
+  data.set("xkind", "action_button");
+  data.set("xaction", "run_routine");
+  data.set("xroutine", "digest");
+  data.set("xlabel", "Run");
+  data.set("xdescription", "Review coverage");
+  expect(buildBlock(data, "x", targets)).toMatchObject({ description: "Review coverage" });
+  data.set("xdescription", "<script>");
+  expect(() => buildBlock(data, "x", targets)).toThrow();
 });

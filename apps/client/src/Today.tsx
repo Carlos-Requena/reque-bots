@@ -1,9 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { Bell, BookOpen, ChevronRight, Moon, Radar, RefreshCw, Repeat, Sparkles } from "lucide-react";
-import type { NotificationKind } from "@requena-bots/shared";
-import { Approval } from "./Chat.js";
+import { Bell, BookOpen, Pin, ShieldCheck, ChevronRight, Moon, Radar, RefreshCw, Repeat, Sparkles } from "lucide-react";
+import type { ApprovalUserAction, NotificationKind, TodaySnapshot } from "@requena-bots/shared";
+import { BatchActionBar, useSelection } from "./BatchActionBar.js";
+import { canDecide } from "./daemonClient.js";
+import { Approval, approvalLabels } from "./Chat.js";
 import { stamp, Toggle } from "./Controls.js";
-import { ChecklistView, PageIcon, type ToggleItem } from "./PageBlocks.js";
+import { ChartView, QueueHeading, ChecklistView, PageIcon, type ToggleItem } from "./PageBlocks.js";
 import { BlockView, refreshPanel } from "./Pages.js";
 import { describe, type Workspace } from "./useWorkspace.js";
 
@@ -28,6 +30,85 @@ function Alerts({ w }: { w: Workspace }) {
     }
   }
   return <Toggle label="Device alerts this session" checked={!!w.notify} change={change} />;
+}
+
+function Decisions({ w }: { w: Workspace }) {
+  const { selected, toggle, clear } = useSelection<ApprovalUserAction>();
+  const items = w.approvals.flatMap((record) => {
+    const action = selected.get(record.id);
+    if (!action || !canDecide(record, action)) return [];
+    return [{
+      id: record.id, label: approvalLabels[action] + " · " + record.botId + " · " + record.actionKey,
+      send: async () => {
+        try {
+          await w.decide(record, action);
+          return true;
+        } catch (error) {
+          w.setError(describe(error));
+          return false;
+        }
+      }
+    }];
+  });
+  return <section className="dash-card action-queue half" aria-label="Pending approvals">
+    <QueueHeading count={w.approvals.length} />
+    {!w.approvals.length && <small className="quiet-state"><ShieldCheck />All clear. Requests for your approval will appear here.</small>}
+    {w.approvals.map((record) => <Approval key={record.id} record={record} workspace={w}
+      queue={{ action: selected.get(record.id), toggle: (action) => toggle(record.id, action) }} />)}
+    {!!items.length && <BatchActionBar items={items} clear={clear} disabled={w.busy || w.deciding} />}
+  </section>;
+}
+
+function Overview({ today, waiting }: { today: TodaySnapshot; waiting: number }) {
+  const done = today.doneChecklistCount ?? today.activeChecklists.reduce((sum, c) => sum + c.doneCount, 0);
+  const open = today.openChecklistCount ?? today.activeChecklists.reduce((sum, c) => sum + c.totalCount - c.doneCount, 0);
+  const watches = today.activeWatches.length;
+  const next = today.nextRoutineAtIso && new Date(today.nextRoutineAtIso).toLocaleTimeString(undefined,
+    { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  return <>
+    <div className="source-meta">
+      <span>Sources · Inbox, panels &amp; automations</span>
+      <span>Updated · {stamp(today.generatedAtIso)}</span>
+      <span>Next refresh · Every 15s while active</span>
+    </div>
+    <p className="briefing">You have {waiting} {waiting === 1 ? "request" : "requests"} to review, {open} open{" "}
+      {open === 1 ? "item" : "items"} and {today.unreadNotifications} unread {today.unreadNotifications === 1 ? "finding." : "findings."}</p>
+    <section className="dash-card metric-strip">
+      <BlockView block={{ kind: "metric", id: "waiting", label: "Waiting for you", value: String(waiting),
+        delta: waiting ? "Needs review" : "All clear", tone: waiting ? "warning" : "positive" }} />
+      <BlockView block={{ kind: "metric", id: "open", label: "Open items", value: String(open),
+        delta: done + " of " + (done + open) + " done" }} />
+      <BlockView block={{ kind: "metric", id: "unread", label: "Unread findings", value: String(today.unreadNotifications),
+        delta: today.unreadNotifications ? "In your inbox" : "Caught up" }} />
+      <BlockView block={{ kind: "metric", id: "active", label: today.activeRoutineCount === undefined ? "Active watches" : "Active routines",
+        value: String(today.activeRoutineCount ?? watches),
+        delta: next ? "Next at " + next : watches + (watches === 1 ? " watch" : " watches") }} />
+    </section>
+  </>;
+}
+
+function TodayCharts({ today }: { today: TodaySnapshot }) {
+  const counts = new Map(today.activitySeries?.map((day) => [day.label, day]));
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const date = new Date(Date.parse(today.generatedAtIso) - (6 - i) * 86400000);
+    const data = counts.get(date.toISOString().slice(0, 10));
+    return { label: date.toLocaleDateString(undefined, { timeZone: "UTC", weekday: "short" }),
+      sent: data?.sent ?? 0, received: data?.received ?? 0 };
+  });
+  const kinds = today.notificationBreakdown ?? [];
+  if (!counts.size && !kinds.length) return null;
+  return <div className="dashboard-grid">
+    {!!counts.size && <section className="dash-card half">
+      <ChartView block={{ id: "activity", kind: "chart", chartType: "combo", title: "Activity (7 days)",
+        primaryLabel: "Agent messages", secondaryLabel: "Your messages",
+        series: days.map(({ label, sent }) => ({ label, value: sent })),
+        secondarySeries: days.map(({ label, received }) => ({ label, value: received })) }} />
+    </section>}
+    {!!kinds.length && <section className="dash-card half">
+      <ChartView block={{ id: "inbox", kind: "chart", chartType: "donut", title: "Inbox by kind",
+        series: kinds.map(({ kind, count }) => ({ label: findings[kind][0], value: count })) }} />
+    </section>}
+  </div>;
 }
 
 export function Today({ w, agents, openPage, browse }: {
@@ -56,17 +137,24 @@ export function Today({ w, agents, openPage, browse }: {
   const toggle = (pageId: string): ToggleItem => (input) =>
     update(() => w.controls.togglePageChecklist(pageId, input));
   return <>
-    {!!w.approvals.length && <section className="stack">
-      <h2>Pending approvals</h2>
-      {w.approvals.map((record) => <Approval today key={record.id} record={record} workspace={w} />)}
-    </section>}
+    {!today && !!w.approvals.length && <Decisions w={w} />}
     {w.todayError && <div className="row wrap item">
       <small role="alert">{w.todayError}</small>
       <button className="pill" onClick={() => void w.refreshToday()}>Retry Today</button>
     </div>}
-    {!api && <small>Preview · Panel changes last for this session.</small>}
+    {!api && <small>Preview · Sample data. Panel changes last for this session.</small>}
     {!today && !w.todayError && <small role="status">Loading Today…</small>}
     {today && <fieldset className="today-widgets" disabled={busy}>
+      <Overview today={today} waiting={w.approvals.length} />
+      <div className="dashboard-grid">
+        <Decisions w={w} />
+        {today.activeChecklists.map((list) => <article className="dash-card half" key={JSON.stringify([list.pageId, list.blockId])}>
+          {list.blockTitle && <small>{list.pageTitle}</small>}
+          <ChecklistView block={{ kind: "checklist", id: list.blockId, title: list.blockTitle ?? list.pageTitle,
+            items: list.items }} toggle={toggle(list.pageId)} />
+        </article>)}
+      </div>
+      <TodayCharts today={today} />
       {status && <small role="status">{status}</small>}
       <section className="stack">
         <div className="row wrap"><h2>Notifications</h2>
@@ -74,7 +162,7 @@ export function Today({ w, agents, openPage, browse }: {
             onClick={() => update(api.readAllNotifications)}>Mark all read</button>}
         </div>
         <Alerts w={w} />
-        {!today.recentNotifications.length && <small>No new findings.</small>}
+        {!today.recentNotifications.length && <small className="quiet-state"><Bell />No new findings. Watch updates and routine results will appear here.</small>}
         {visible.map((item) => {
           const [label, Icon] = findings[item.kind];
           return <article key={item.id} className="widget finding" data-unread={!item.read}>
@@ -89,22 +177,12 @@ export function Today({ w, agents, openPage, browse }: {
           {expanded ? "Show fewer findings" : "Show all " + recent.length + " recent findings"}
         </button>}
       </section>
-      {!!today.activeChecklists.length && <section className="stack">
-        <h2>Checklists</h2>
-        <div className="widget-grid">
-          {today.activeChecklists.map((list) => <article className="widget" key={JSON.stringify([list.pageId, list.blockId])}>
-            {list.blockTitle && <small>{list.pageTitle}</small>}
-            <ChecklistView block={{ kind: "checklist", id: list.blockId, title: list.blockTitle ?? list.pageTitle,
-              items: list.items }} toggle={toggle(list.pageId)} />
-          </article>)}
-        </div>
-      </section>}
       {agents}
       <section className="stack">
         <div className="row"><h2>Pinned panels</h2>
           <button className="browse" onClick={browse}>All panels <ChevronRight /></button>
         </div>
-        {!today.pinnedPages.length && <small>Pin a panel to see it here.</small>}
+        {!today.pinnedPages.length && <small className="quiet-state"><Pin />Pin a panel in All panels to see it here.</small>}
         <div className="widget-grid">
           {today.pinnedPages.map((page) => <article className="widget stack" key={page.id}>
             <div className="row">
@@ -115,11 +193,14 @@ export function Today({ w, agents, openPage, browse }: {
                 onClick={() => update(() => refreshPanel(w, page), page.title + " refreshed.")}><RefreshCw /></button>
             </div>
             {page.summary && <small>{page.summary}</small>}
+            <div className="pinned-metrics">
+              {page.blocks.map((block) => block.kind === "metric" && <BlockView key={block.id} block={block} />)}
+            </div>
             {page.blocks.map((block) => {
               if (block.kind === "checklist") {
                 const active = today.activeChecklists.find((c) => c.pageId === page.id && c.blockId === block.id);
                 if (active) return <small key={block.id}>{block.title ?? "Checklist"} · {active.doneCount}/{active.totalCount}</small>;
-              } else if (block.kind !== "chart" && block.kind !== "metric" && page.dataBinding?.targetBlockId !== block.id)
+              } else if (block.kind !== "chart" && page.dataBinding?.targetBlockId !== block.id)
                 return null;
               return <BlockView key={block.id} block={block} toggle={toggle(page.id)} />;
             })}
