@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { EngineStatus, VoiceCharacterId, VoiceEmotion } from "@requena-bots/shared";
 import { buildChildEnvironment } from "./process-runner.js";
@@ -41,6 +41,8 @@ export function assertLoopbackHttpUrl(rawUrl: string, label: string): string {
   const url = URL.canParse(rawUrl) ? new URL(rawUrl) : null;
   if (url?.protocol !== "http:" || !LOOPBACK_HOSTS.has(url.hostname))
     throw new VoiceError("engine", `${label} must be an http:// address on this Mac, such as http://127.0.0.1:9876.`);
+  if (url.username || url.password || url.search || url.hash)
+    throw new VoiceError("engine", `${label} must not have a user, password, query or fragment.`);
   return url.origin + url.pathname.replace(/\/+$/, "");
 }
 
@@ -191,10 +193,19 @@ function rvcSpec({ rvcCommand, rvcDir }: RvcVoiceConverterConfig): EngineSpec {
   };
 }
 
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function modelFiles({ id, pthPath, indexPath }: ResolvedVoiceCharacter) {
   if (pthPath === null) throw new VoiceError("unavailable", `${id} has no RVC model. Set its pth_path.`);
   for (const path of [pthPath, indexPath])
-    if (path !== null && !existsSync(path)) throw new VoiceError("unavailable", `RVC file of ${id} not found at ${path}.`);
+    if (path !== null && !isFile(path))
+      throw new VoiceError("unavailable", `RVC file of ${id} not found at ${path}, or it is not a file.`);
   return { character_id: id, pth_path: pthPath, index_path: indexPath ?? "" };
 }
 
@@ -202,6 +213,7 @@ function modelFiles({ id, pthPath, indexPath }: ResolvedVoiceCharacter) {
  * RVC v2 through a persistent loopback worker: the owner's (`rvcUrl`) or one this daemon starts. One
  * FIFO queue runs every model load and conversion, so requests cannot race for the loaded model. A
  * failure is an error unless `rvcFallbackToBase` allows the base voice, which `status()` then reports.
+ * `status()` checks the setup and files live, and keeps a worker failure only for its own character.
  */
 export class RvcVoiceConverter implements VoiceConverter {
   readonly name = "RVC";
@@ -212,7 +224,7 @@ export class RvcVoiceConverter implements VoiceConverter {
   private loadedKey: string | null = null;
   private loadedGeneration = 0;
   private active: VoiceCharacterId | null = null;
-  private failure: string | null = null;
+  private failure: { readonly characterId: VoiceCharacterId; readonly detail: string } | null = null;
 
   constructor(private readonly config: RvcVoiceConverterConfig) {
     this.spec = rvcSpec(config);
@@ -221,13 +233,11 @@ export class RvcVoiceConverter implements VoiceConverter {
 
   status(character?: ResolvedVoiceCharacter): EngineStatus {
     if (character && !character.config.rvc.enabled) return engineStatus(null, "Passthrough (RVC disabled)");
-    const problem = problemOf(() => {
-      if (character) modelFiles(character);
-      if (this.config.rvcUrl) this.externalOrigin(this.config.rvcUrl);
-    });
-    const missing = this.config.rvcUrl ? null : this.spec.missing();
+    const problem = this.setupProblem(character);
+    const failure = !character || this.failure?.characterId === character.id ? this.failure : null;
     const idle = this.config.rvcUrl ? "Uses your RVC server" : this.engine.running ? "Running" : "Starts on first use";
-    return engineStatus(this.failure ?? problem ?? missing, idle);
+    const detail = problem !== null && this.config.rvcFallbackToBase ? this.describeFailure(problem) : problem;
+    return engineStatus(detail ?? failure?.detail ?? null, idle);
   }
 
   activeCharacterId(): VoiceCharacterId | null {
@@ -236,8 +246,11 @@ export class RvcVoiceConverter implements VoiceConverter {
 
   switchCharacter(character: ResolvedVoiceCharacter): Promise<EngineStatus> {
     return this.enqueue(async () => {
-      if (character.config.rvc.enabled) await this.attempt(() => this.load(character), () => undefined);
-      else this.active = character.id;
+      if (character.config.rvc.enabled) await this.attempt(character, () => this.load(character), () => undefined);
+      else {
+        this.active = character.id;
+        this.failure = null;
+      }
       return this.status(character);
     });
   }
@@ -255,7 +268,7 @@ export class RvcVoiceConverter implements VoiceConverter {
       rms_mix_rate: String(rvc.rms_mix_rate)
     });
     return this.enqueue(() =>
-      this.attempt(async () => {
+      this.attempt(character, async () => {
         const origin = await this.load(character);
         return callEngine(
           this.name,
@@ -291,7 +304,20 @@ export class RvcVoiceConverter implements VoiceConverter {
     return result;
   }
 
-  private async attempt<T>(work: () => Promise<T>, fallback: () => T): Promise<T> {
+  private setupProblem(character?: ResolvedVoiceCharacter): string | null {
+    const { rvcUrl } = this.config;
+    const problem = problemOf(() => {
+      if (character) modelFiles(character);
+      if (rvcUrl) this.externalOrigin(rvcUrl);
+    });
+    return problem ?? (rvcUrl ? null : this.spec.missing());
+  }
+
+  private describeFailure(problem: string): string {
+    return `${this.config.rvcFallbackToBase ? "Playing the base voice without RVC" : "RVC failed"}: ${problem}`;
+  }
+
+  private async attempt<T>(character: ResolvedVoiceCharacter, work: () => Promise<T>, fallback: () => T): Promise<T> {
     try {
       const result = await work();
       this.failure = null;
@@ -300,9 +326,8 @@ export class RvcVoiceConverter implements VoiceConverter {
       if (!(error instanceof VoiceError)) throw error;
       this.loadedKey = null;
       this.active = null;
-      this.failure = this.config.rvcFallbackToBase
-        ? `Playing the base voice without RVC: ${error.message}`
-        : `RVC failed: ${error.message}`;
+      if (this.setupProblem(character) === null)
+        this.failure = { characterId: character.id, detail: this.describeFailure(error.message) };
       if (!this.config.rvcFallbackToBase) throw error;
       return fallback();
     }

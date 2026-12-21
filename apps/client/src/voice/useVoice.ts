@@ -21,13 +21,21 @@ export function resolveCallVoiceCharacter(
   return requested === "mio" && availableIds !== null && !availableIds.includes("mio") ? "azusa" : requested;
 }
 
-/** Picks the voice of a call and asks the Mac to load it before the first phrase. Never rejects. */
+/**
+ * Picks the voice of a call and asks the Mac to load it before the first phrase. Never rejects, and
+ * loads nothing once `signal` aborts.
+ */
 export async function preloadCallVoice(
   api: Partial<Pick<NonNullable<Workspace["api"]>, "voiceCharacters" | "switchVoiceCharacter">> | null,
-  requested: VoiceCharacterId
+  requested: VoiceCharacterId,
+  signal?: AbortSignal
 ): Promise<VoiceCharacterId> {
-  const found = await api?.voiceCharacters?.().catch(() => null);
-  const effective = resolveCallVoiceCharacter(requested, found?.characters.map(({ id }) => id) ?? null);
+  let effective = requested;
+  if (requested === "mio") {
+    const found = await api?.voiceCharacters?.().catch(() => null);
+    effective = resolveCallVoiceCharacter(requested, found?.characters.map(({ id }) => id) ?? null);
+  }
+  if (signal?.aborted) return requested;
   void api?.switchVoiceCharacter?.(effective).catch(() => undefined);
   return effective;
 }
@@ -67,12 +75,18 @@ export function useVoiceCall(
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const isSpeechPaused = useSpeechPause(analyser, state?.phase === "speaking", { enabled: speechPauseDetection });
   const call = useRef<Call | null>(null);
+  const preload = useRef<AbortController | null>(null);
   const latest = useRef(w);
   latest.current = w;
-  useEffect(() => () => call.current?.end(), []);
-  function start() {
+  function hangUp() {
+    preload.current?.abort();
     call.current?.end();
-    const voice = preloadCallVoice(latest.current.api, character);
+  }
+  useEffect(() => hangUp, []);
+  function start() {
+    hangUp();
+    const { signal: ended } = (preload.current = new AbortController());
+    const voice = preloadCallVoice(latest.current.api, character, ended);
     const next = createCall({
       openMicrophone,
       createPlayer,
@@ -81,10 +95,14 @@ export function useVoiceCall(
       async speak(text, emotion) {
         const api = latest.current.api;
         if (!api) throw new Error("Connect to your Mac to use voice.");
-        return fromBase64((await api.speak(text, await voice, emotion)).audio);
+        const effective = await voice;
+        if (ended.aborted) throw new Error("The call ended.");
+        return fromBase64((await api.speak(text, effective, emotion)).audio);
       },
       async send(text, onEvent, signal) {
-        const request = { voice: { character: await voice }, onEvent, signal };
+        const effective = await voice;
+        if (signal.aborted || ended.aborted) return;
+        const request = { voice: { character: effective }, onEvent, signal };
         const ok = await latest.current.send(text, () => {}, () => {}, request);
         if (!ok) throw new Error("The bot could not take this turn. Try again in a moment.");
       },
@@ -104,7 +122,7 @@ export function useVoiceCall(
     active: state !== null && state.phase !== "ended" && state.phase !== "failed",
     start,
     end() {
-      call.current?.end();
+      hangUp();
       call.current = null;
       setAnalyser(null);
     },

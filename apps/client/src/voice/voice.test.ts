@@ -129,6 +129,24 @@ describe("call voice", () => {
     expect(await preloadCallVoice({}, "mihari")).toBe("mihari");
     expect(await preloadCallVoice(null, "azusa")).toBe("azusa");
   });
+
+  it("reads the character list only for Mio", async () => {
+    const voiceCharacters = vi.fn(listing("azusa"));
+    const switchVoiceCharacter = vi.fn().mockRejectedValue(new Error("no RVC"));
+    expect(await preloadCallVoice({ voiceCharacters, switchVoiceCharacter }, "mihari")).toBe("mihari");
+    expect(voiceCharacters).not.toHaveBeenCalled();
+    expect(switchVoiceCharacter).toHaveBeenCalledExactlyOnceWith("mihari");
+  });
+
+  it.each(["mio", "mihari"])("loads no model for a call with %s that already ended", async (requested) => {
+    const switchVoiceCharacter = vi.fn().mockRejectedValue(new Error("no RVC"));
+    const ended = new AbortController();
+    if (requested === "mihari") ended.abort();
+    const voice = preloadCallVoice({ voiceCharacters: listing("azusa"), switchVoiceCharacter }, requested, ended.signal);
+    ended.abort();
+    expect(await voice).toBe(requested);
+    expect(switchVoiceCharacter).not.toHaveBeenCalled();
+  });
 });
 
 describe("voice call", () => {

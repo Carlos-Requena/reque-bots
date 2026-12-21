@@ -68,7 +68,10 @@ export class VoiceCharacterRegistry {
     if (file === undefined) return DEFAULT_VOICE_CHARACTERS_FILE;
     try {
       const stat = readIfPresent(() => statSync(file));
-      if (stat === undefined) return DEFAULT_VOICE_CHARACTERS_FILE;
+      if (stat === undefined) {
+        realTarget(file);
+        return DEFAULT_VOICE_CHARACTERS_FILE;
+      }
       if (this.cached?.mtimeMs === stat.mtimeMs && this.cached.size === stat.size) return this.cached.data;
       const parsed = VoiceCharactersFileSchema.safeParse(JSON.parse(readFileSync(file, "utf8")));
       if (!parsed.success) {

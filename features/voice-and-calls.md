@@ -31,7 +31,7 @@ Azusa's base avoids whispered styles, because RVC needs a stable pitch. Other 3D
 
 ## Characters and voice conversion
 
-`VoiceCharacterRegistry` reads `~/.requena-bots/voice/characters.json` (contract: `VoiceCharactersFileSchema`). Add or tune a character there; edits apply on the next request, without a restart. If the file does not exist, the daemon uses `DEFAULT_VOICE_CHARACTERS_FILE`: the four characters above with RVC off. If the file is broken, voice requests fail and the status says why.
+`VoiceCharacterRegistry` reads `~/.requena-bots/voice/characters.json` (contract: `VoiceCharactersFileSchema`). Add or tune a character there; edits apply on the next request, without a restart. If the file does not exist, the daemon uses `DEFAULT_VOICE_CHARACTERS_FILE`: the four characters above with RVC off. If the file or a link to it is broken, voice requests fail and the status says why.
 
 - `system_prompt_file` (normally `prompts/<id>.txt`) replaces the persona in the prompt and may hold tone examples. The emotion list, the `[JP]` and `[ES]` rules and the action block rule always follow it. Without that file, the bot uses `persona`.
 - Relative paths start at the folder of `characters.json`. Every path must stay inside that folder, links included.
@@ -43,7 +43,7 @@ Azusa's base avoids whispered styles, because RVC needs a stable pitch. Other 3D
 
 The converter talks to a persistent RVC worker: `GET /health`, `POST /load` with `character_id`, `pth_path` and `index_path` (empty if there is none), and `POST /convert` with the WAV as the body and the RVC settings in the query. This repository does not ship that worker yet. One queue runs every load and conversion. The model loads again only when the character, its files or the managed worker process change, or after a failure. If you restart your own `REQUENA_RVC_URL` server, the first phrase may fail before the model loads again.
 
-If RVC fails, the phrase fails with a clear error. With `REQUENA_RVC_FALLBACK_TO_BASE=1` the base voice plays instead, and the converter status reports it.
+If RVC fails, the phrase fails with a clear error. With `REQUENA_RVC_FALLBACK_TO_BASE=1` the base voice plays instead, and the converter status reports it. The status checks the RVC setup and model files live, so a repair shows at once. A worker failure marks only its own character, until RVC works again or you switch to a character without RVC. A phrase that fails does not change the active character.
 
 | Variable | Use |
 | --- | --- |
@@ -53,9 +53,9 @@ If RVC fails, the phrase fails with a clear error. With `REQUENA_RVC_FALLBACK_TO
 | `REQUENA_RVC_DIR` | Working folder of that command |
 | `REQUENA_RVC_FALLBACK_TO_BASE` | `1` plays the base voice when RVC fails |
 
-RVC and GPT-SoVITS addresses must be `http://` on loopback, and redirects are refused, so audio cannot leave the Mac.
+RVC and GPT-SoVITS addresses must be `http://` on loopback, without a user, password, query or fragment, and redirects are refused, so audio cannot leave the Mac.
 
-`GET /api/voice/characters` lists each character with its readiness. `POST /api/voice/character` with `{ "character": "<id>" }` loads its model ahead of time; one caller may run one switch at a time. When a call starts, the client uses both without delaying the microphone.
+`GET /api/voice/characters` lists each character with its readiness. `POST /api/voice/character` with `{ "character": "<id>" }` loads its model ahead of time; one caller may run one switch at a time. When a call starts, the client loads its voice without delaying the microphone; only a call with Mio reads the list first. Ending or restarting a call cancels a load or a turn that has not been sent yet.
 
 ## In chat
 

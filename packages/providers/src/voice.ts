@@ -183,10 +183,14 @@ export function createVoiceEngines(config: VoiceEngineConfig = defaultVoiceConfi
     },
     async speak(text, voice, emotion) {
       const character = requireCharacter(voice);
+      let speech: TtsSynthesisResult;
+      if (usesDirectTts(character)) speech = await direct.synthesize(text, emotion, character);
+      else {
+        speech = await voicevox.synthesize(text, emotion, character);
+        if (character.config.rvc.enabled) speech = await converter.convert(speech.wav, character);
+      }
       selected = character.id;
-      if (usesDirectTts(character)) return direct.synthesize(text, emotion, character);
-      const base = await voicevox.synthesize(text, emotion, character);
-      return character.config.rvc.enabled ? converter.convert(base.wav, character) : base;
+      return speech;
     },
     async dispose() {
       await Promise.all([whisper.close(), voicevox.dispose(), direct.dispose(), converter.dispose()]);

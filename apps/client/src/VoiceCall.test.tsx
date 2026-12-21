@@ -120,11 +120,11 @@ describe("voice call UI", () => {
     for (const id of ["azusa", "mihari", "mio"] as const) expect(voiceForVideoCharacter(id)).toBe(id);
     expect(voiceForVideoCharacter("azusa-sleepy")).toBe("azusa");
   });
-  it("opens the microphone while the voice still loads, then sends and speaks with the resolved voice", async () => {
+  async function mioCall() {
     const { useVoiceCall: useRealCall } = await vi.importActual<typeof VoiceHook>("./voice/useVoice.js");
-    let answer: (value: unknown) => void = () => {};
+    const answers: ((value: unknown) => void)[] = [];
     const api = {
-      voiceCharacters: vi.fn(() => new Promise((resolve) => (answer = resolve))),
+      voiceCharacters: vi.fn(() => new Promise((resolve) => answers.push(resolve))),
       switchVoiceCharacter: vi.fn().mockRejectedValue(new Error("no RVC")),
       speak: vi.fn().mockResolvedValue({ audio: "" })
     };
@@ -141,16 +141,48 @@ describe("voice call UI", () => {
       return null;
     }
     renderToStaticMarkup(<Probe />);
-    const call = calls[0];
+    const answer = (index: number) => answers[index]?.({ activeCharacter: "azusa", characters: [{ id: "azusa" }] });
+    return { call: calls[0], api, send, answer };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+  it("opens the microphone while the voice still loads, then sends and speaks with the resolved voice", async () => {
+    const { call, api, send, answer } = await mioCall();
     call?.start();
     expect(openMicrophone).toHaveBeenCalledOnce();
     void call?.type("hola");
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await settle();
     expect(send).not.toHaveBeenCalled();
-    answer({ activeCharacter: "azusa", characters: [{ id: "azusa" }] });
+    answer(0);
     await vi.waitFor(() => expect(api.speak).toHaveBeenCalledWith("はい。", "azusa", "neutral"));
     expect(api.switchVoiceCharacter).toHaveBeenCalledWith("azusa");
     expect(send.mock.calls[0]?.[3]).toMatchObject({ voice: { character: "azusa" } });
+  });
+  it("sends nothing and loads no voice when the call ends while the voice still loads", async () => {
+    const { call, api, send, answer } = await mioCall();
+    call?.start();
+    void call?.type("hola");
+    await settle();
+    call?.end();
+    answer(0);
+    await settle();
+    expect(api.voiceCharacters).toHaveBeenCalledOnce();
+    expect(api.switchVoiceCharacter).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(api.speak).not.toHaveBeenCalled();
+  });
+  it("loads the voice only for the latest call after a restart", async () => {
+    const { call, api, send, answer } = await mioCall();
+    call?.start();
+    void call?.type("hola");
+    await settle();
+    call?.start();
+    answer(0);
+    await settle();
+    expect(api.switchVoiceCharacter).not.toHaveBeenCalled();
+    answer(1);
+    await settle();
+    expect(api.switchVoiceCharacter).toHaveBeenCalledExactlyOnceWith("azusa");
+    expect(send).not.toHaveBeenCalled();
   });
   it("exposes the JP toggle state even when Japanese captions are hidden", () => {
     const shown = renderToStaticMarkup(<Captions state={speaking} />);
