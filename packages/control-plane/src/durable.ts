@@ -153,8 +153,7 @@ import {
   formatActionReply,
   parseBotAction,
   redactActionReply,
-  type BotActionOutcome,
-  type ParsedBotAction
+  type BotActionOutcome
 } from "./chat-bridge.js";
 import {
   buildCompilePrompt,
@@ -190,7 +189,7 @@ import {
   type EgressTransport
 } from "./egress.js";
 import { assertNotAborted, ControlPlaneError, describeError, parseInput } from "./errors.js";
-import { GeneratedFileLibrary, withoutPrivateFiles } from "./generated-files.js";
+import { GeneratedFileLibrary, privateActionKind, withoutPrivateFiles } from "./generated-files.js";
 import { findMentions, HandoffChain } from "./handoff.js";
 import { InferenceHookEngine, type InferenceHookSnapshot } from "./hooks.js";
 import {
@@ -425,14 +424,15 @@ function withRedactedContent(message: MessageRecord): MessageRecord {
   return { ...message, content, estimatedTokens: estimateTokens(content) };
 }
 
-function withVoiceDisplayText(message: MessageRecord, asked: ParsedBotAction): MessageRecord {
-  const content = voiceSubtitle(message.content) || NO_OUTPUT;
-  const kind = asked.kind === "action" ? asked.action.kind : undefined;
+function withVoiceDisplayText(rawReply: MessageRecord): MessageRecord {
+  const text = voiceSubtitle(redactActionReply(rawReply.content, { omitActions: true }));
+  const content = text.trim().length === 0 ? NO_OUTPUT : text;
+  const actionKind = privateActionKind(rawReply);
   return {
-    ...message,
+    ...rawReply,
     content,
     estimatedTokens: estimateTokens(content),
-    ...(kind === "file_create" || kind === "page_create" ? { actionKind: kind } : {})
+    ...(actionKind === undefined ? {} : { actionKind })
   };
 }
 
@@ -2754,7 +2754,7 @@ export class DurableControlPlane {
       const redacted = written.kind === "none" ? reply : withRedactedContent(reply);
       const stored =
         turn.voice !== undefined && turn.collaborationDepth === 0
-          ? withVoiceDisplayText(redacted, written)
+          ? withVoiceDisplayText(reply)
           : redacted;
       if (parsed.kind !== "action" || !canAct) {
         if (parsed.kind !== "none") {

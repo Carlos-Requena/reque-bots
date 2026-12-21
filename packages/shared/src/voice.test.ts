@@ -145,6 +145,60 @@ describe("voice reply display text", () => {
   });
 });
 
+describe("voice reply fences", () => {
+  const spoken = "[EMOTION]: happy\n[JP]: はい。\n";
+  const said = (events: ReturnType<typeof run>) => events.flatMap((e) => (e.type === "say" ? [e.text] : []));
+  const shown = (events: ReturnType<typeof run>) =>
+    events.flatMap((e) => (e.type === "subtitle" ? [e.text] : [])).join("");
+
+  it.each([
+    ["```mermaid", "```"],
+    ["~~~ mermaid ", "~~~"]
+  ])("reads a fence that opens with %s on the [ES] line", (opener, closer) => {
+    const body = `${opener}\nflowchart LR\n[JP]: 秘密。\n[ES]: --> B\n${closer}\nDos.\nTres.`;
+    const text = `${spoken}[ES]: ${body}`;
+    expect(voiceSubtitle(text)).toBe(body);
+    for (const reply of [text, text.replaceAll("\n", "\r\n")])
+      for (const sizes of [[1], [2, 3], [1000]]) {
+        const events = run(split(reply, sizes));
+        expect(said(events)).toEqual(["はい。"]);
+        expect(shown(events).replaceAll("\r", "")).toBe("Dos.\nTres.");
+      }
+  });
+
+  it("reads a fence that opens on the [JP] or [EMOTION] line", () => {
+    const fence = "```md\n[JP]: 秘密。\n[ES]: no\n```\n";
+    for (const text of [
+      `[EMOTION]: happy\n[JP]: ${fence}はい。\n[ES]: Sí.`,
+      `[EMOTION]: ${fence}[JP]: はい。\n[ES]: Sí.`
+    ]) {
+      expect(voiceSubtitle(text)).toBe("Sí.");
+      for (const sizes of [[1], [1000]]) {
+        const events = run(split(text, sizes));
+        expect(events.filter((e) => e.type === "emotion")).toHaveLength(1);
+        expect(said(events)).toEqual(["はい。"]);
+        expect(shown(events)).toBe("Sí.");
+      }
+    }
+  });
+
+  it("drops an action block that opens on the [ES] line and keeps inline code there", () => {
+    expect(voiceSubtitle(`${spoken}[ES]: \`\`\`${BOT_ACTION_FENCE}\n{}\n\`\`\`\nFin.`)).toBe("Fin.");
+    const inline = "```a``` y `b`\nFin.";
+    expect(voiceSubtitle(`${spoken}[ES]: ${inline}`)).toBe(inline);
+    for (const sizes of [[1], [1000]]) expect(shown(run(split(`${spoken}[ES]: ${inline}`, sizes)))).toBe(inline);
+  });
+
+  it("does not treat a block indented by four spaces as fenced", () => {
+    const indented = `Así:\n    \`\`\`${BOT_ACTION_FENCE}\n    {"kind":"plan"}\n    \`\`\`\nFin.`;
+    expect(voiceSubtitle(`${spoken}[ES]: ${indented}`)).toBe(indented);
+    for (const sizes of [[1], [1000]]) expect(shown(run(split(`${spoken}[ES]: ${indented}`, sizes)))).toBe(indented);
+    const unclosed = "```md\nuno\n    ```\n[JP]: 秘密。\n```\nFin.";
+    expect(voiceSubtitle(`${spoken}[ES]:\n${unclosed}`)).toBe(unclosed);
+    expect(said(run(split(`${spoken}[ES]:\n${unclosed}`, [1])))).toEqual(["はい。"]);
+  });
+});
+
 describe("voice contracts", () => {
   it("asks for the spoken format with the character persona", () => {
     const text = voiceReplyInstructions("azusa");

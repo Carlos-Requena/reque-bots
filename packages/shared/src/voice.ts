@@ -167,8 +167,8 @@ function fieldOf(line: string): { field: Field; rest: string } | null {
 }
 
 const ACTION_FENCE_INFO = "requena-action";
-const FENCE_START = /^\s*(?:`{3}|~{3})/;
-const FENCE_LINE = /^\s*(`{3,}|~{3,})[ \t]*(.*?)\s*$/;
+const FENCE_START = /^ {0,3}(?:`{3}|~{3})/;
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*?)[ \t]*\r?$/;
 
 interface Fence {
   readonly marker: string;
@@ -195,7 +195,7 @@ function createLineScanner() {
       return field;
     },
     isFenced(line: string): boolean {
-      return open !== undefined || openingFence(line) !== undefined;
+      return open !== undefined || openingFence(fieldOf(line)?.rest ?? line) !== undefined;
     },
     scan(line: string): ScannedLine {
       if (open) {
@@ -211,8 +211,9 @@ function createLineScanner() {
       }
       const marker = fieldOf(line);
       if (!marker) return { kind: "text", field, text: line };
-      field = marker.field;
-      return { kind: "marker", field, text: marker.rest };
+      open = openingFence(marker.rest);
+      field = open && marker.field === "emotion" ? "none" : marker.field;
+      return { kind: "marker", field: marker.field, text: marker.rest, ...(open ? { fence: open } : {}) };
     }
   };
 }
@@ -278,18 +279,14 @@ export function createVoiceReplyParser() {
     const out = closeField(previous);
     if (scanned.kind === "marker") {
       sawMarker = true;
-      out.push(...consume(scanned.text));
+      out.push(...(scanned.fence ? closeField(scanned.field) : consume(scanned.text)));
     }
     return out;
   }
 
   function isHeld(partial: string): boolean {
-    return (
-      scanner.isFenced(partial) ||
-      FENCE_START.test(partial) ||
-      partialMarker.test(partial) ||
-      fieldOf(partial)?.rest === ""
-    );
+    const text = fieldOf(partial)?.rest ?? partial;
+    return scanner.isFenced(partial) || FENCE_START.test(text) || partialMarker.test(text);
   }
 
   return {

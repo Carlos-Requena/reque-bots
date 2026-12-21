@@ -237,6 +237,40 @@ describe("voice replies", () => {
     const forGuests = controlPlane.getSession(id).messages.map(withoutPrivateFiles);
     expect(JSON.stringify(forGuests)).not.toContain("secreto");
   });
+
+  const fenced = (action: object): string => `\`\`\`requena-action\n${JSON.stringify(action)}\n\`\`\``;
+  const mermaid = { kind: "mermaid", code: "flowchart TD\n  A --> B" };
+
+  it.each([
+    ["a file_create block that is not valid", "file_create", [{ kind: "file_create", filename: "secreto.md" }]],
+    ["a page_create block after another action", "page_create", [mermaid, { kind: "page_create", title: "secreto" }]]
+  ])("hides the text of a voice reply with %s from guests", async (_name, actionKind, actions) => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    const blocks = actions.map(fenced).join("\n");
+    const replies = [`[EMOTION]: nod\n[JP]: 作ります。\n[ES]: Creo secreto.\n${blocks}`, "[ES]: Listo."];
+    script = () => replyWith(replies.shift() ?? "");
+    await collect(controlPlane.sendMessage(id, { content: "hazlo", voice, acceptToolEvents: true }));
+    const { messages } = controlPlane.getSession(id);
+    expect(messages.find(({ role }) => role === "assistant")).toMatchObject({ content: "Creo secreto.", actionKind });
+    expect(JSON.stringify(messages.map(withoutPrivateFiles))).not.toContain("secreto");
+  });
+
+  it.each(["", "\n\n"])("stores no action fence for a reply of %j and an action without markers", async (lead) => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    const replies = [`${lead}${fenced(mermaid)}`, "[EMOTION]: happy\n[JP]: できました。\n[ES]: Listo."];
+    script = () => replyWith(replies.shift() ?? "");
+    const events = await collect(
+      controlPlane.sendMessage(id, { content: "dibuja", voice, acceptToolEvents: true })
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "tool_result", kind: "mermaid", status: "completed" })
+    );
+    expect(storedReplies().map(({ content }) => content)).toEqual(["(no output)", "Listo."]);
+    expect(prompts.at(-1)).toContain("(no output)");
+    expect(prompts.at(-1)).not.toContain(JSON.stringify(mermaid));
+  });
 });
 
 describe("bots", () => {

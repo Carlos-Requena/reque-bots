@@ -206,6 +206,14 @@ function asksFor(message: MessageRecord, kind: "file_create" | "page_create"): b
   );
 }
 
+/** The kind of private file or page that a message asks for, also when its action block is not valid. */
+export function privateActionKind(message: MessageRecord): "file_create" | "page_create" | undefined {
+  if (asksFor(message, "file_create")) {
+    return "file_create";
+  }
+  return asksFor(message, "page_create") ? "page_create" : undefined;
+}
+
 /**
  * A message as a caller without governed access may see it: no attachments, and a placeholder instead
  * of the result of a `file_create` or `page_create` action, of the reply that asked for one, or of the
@@ -213,10 +221,11 @@ function asksFor(message: MessageRecord, kind: "file_create" | "page_create"): b
  */
 export function withoutPrivateFiles(message: MessageRecord): MessageRecord {
   const { attachments: _attachments, ...visible } = message;
-  if (asksFor(message, "file_create") || isCameoWithFiles(message)) {
+  const kind = privateActionKind(message);
+  if (kind === "file_create" || isCameoWithFiles(message)) {
     return { ...visible, content: PRIVATE_FILE_PLACEHOLDER };
   }
-  return asksFor(message, "page_create")
+  return kind === "page_create"
     ? { ...visible, content: PRIVATE_PAGE_PLACEHOLDER }
     : visible;
 }
