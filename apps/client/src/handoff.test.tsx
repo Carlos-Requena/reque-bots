@@ -1,3 +1,4 @@
+import { DAILY_SKILL_TEMPLATES, type DailySkillTemplateView, type WebWatchRecord } from "@requena-bots/shared";
 import { MermaidViewer } from "./MermaidViewer.js";
 import { ChoiceCard, ToolResult } from "./ChatBlocks.js";
 import { useResolvedCharacter } from "./avatar/characterSchedule.js";
@@ -7,7 +8,7 @@ import { expect, it, vi } from "vitest";
 import { App } from "./App.js";
 import { localMessage, previewGroup, sampleConversation } from "./conversation.js";
 import { fleet, primary as azusa } from "./preview.js";
-import { previewControls } from "./previewControls.js";
+import { previewControls, previewToday } from "./previewControls.js";
 
 vi.mock("./avatar/VideoAvatar.js", () => ({ VideoAvatar: () => null }));
 
@@ -788,13 +789,24 @@ it.each([true, false])("renders the companion when storage reads throw SecurityE
 
 it("lands in mobile Chat, switches bot and room, saves PiP and reopens a pinned panel on Today", async () => {
   const { session } = previewGroup();
-  const page = await previewControls().page("azusa");
+  const demo = previewControls();
+  const page = await demo.page("azusa");
+  const snapshot = await previewToday(demo);
+  const patch = vi.fn();
   const { root, get, named, dispatch, click } = mount(new Map<string, unknown>([
     ["sessions", { sessions: [session] }],
     ["sessions/" + session.id, { session, messages: [], activeMessageIds: [] }],
     ["pages", { pages: [page] }],
     ["routines?botId=azusa", { routines: [] }]
-  ]), undefined, true);
+  ]), (path, method, body) => {
+    if (path === "pages/azusa" && method === "PATCH") {
+      patch(JSON.parse(body ?? "{}"));
+      page.pinnedToToday = true;
+      snapshot.pinnedPages = [page];
+      return Response.json(page);
+    }
+    if (path === "today") return Response.json(snapshot);
+  }, true);
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
@@ -817,6 +829,8 @@ it("lands in mobile Chat, switches bot and room, saves PiP and reopens a pinned 
     await click("Panels");
     expect(get("main").text).toContain("5 blocks");
     await dispatch(named("Pin to Today"), "click");
+    expect(patch).toHaveBeenCalledWith({ pinnedToToday: true });
+    expect(named("Unpin from Today").attributes.get("aria-pressed")).toBe("true");
     await click("Today");
     expect(get("main").text).not.toContain("Pending approvals");
     expect(get("main").text).toMatch(/Active agents.*Pinned panels.*Launch report/);
@@ -968,6 +982,8 @@ it("keeps guided plugins in Settings and manual servers in Advanced", async () =
     expect(get("dialog").text).toMatch(/Google Workspace.*Google Sheets.*Connect/);
     expect(get("dialog").text).not.toMatch(/MCP Servers|Hooks|Vault|Local files|stdio/);
     expect(get("button", "Notion").text).toContain("Connected");
+    await click("Notion");
+    expect(get("dialog").text).toContain("Settings → General → Advanced → Plugins & Security");
     await dispatch(named("Connect Google"), "click");
     expect(signIn).toHaveBeenCalledWith("POST", JSON.stringify({ services }));
     expect(replace).toHaveBeenCalledWith(url);
@@ -1127,6 +1143,409 @@ it("lists all generated files in Panels, previews inert text, downloads and requ
     await dispatch(named("Refresh files"), "click");
     expect(gallery.text).not.toContain("book.pdf");
     expect(gallery.text).toContain("Bearer Token");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+async function toggleInput(input: ElementStub, dispatch: (target: ElementStub, type: string) => Promise<void>) {
+  Object.assign(input, { nodeName: "INPUT", checked: !input.checked, type: "checkbox" });
+  await dispatch(input, "click");
+}
+
+it("opens a chat page, renders all chart types, switches tabs, ticks an item and retries a governed refresh", async () => {
+  const { session } = sampleConversation().thread;
+  const page = await previewControls().createPage({
+    botId: "azusa", title: "Travel", icon: "list", dataBinding: {
+      kind: "mcp_read", targetBlockId: "status", serverId: "news", toolName: "headlines"
+    },
+    blocks: [
+      { kind: "markdown", id: "status", markdown: "Waiting" },
+      { kind: "checklist", id: "packing", items: [{ id: "coat", text: "Jacket", note: "Rain", done: false }] },
+      { kind: "tabs", id: "days", tabs: [{ id: "mon", label: "Mon", summary: "Walk" },
+        { id: "tue", label: "Tue", summary: "Train", rows: [{ label: "Platform", value: "7" }] }] },
+      ...(["bar", "line", "donut"] as const).map((chartType) => ({
+        kind: "chart" as const, id: chartType, chartType, unit: "km",
+        series: [{ label: "North", value: 12, tone: "positive" as const }, { label: "South", value: 8 }]
+      }))
+    ]
+  });
+  const artifact = { kind: "page", pageId: page.id, title: page.title, summary: "", pinnedToToday: false, blockCount: 6 };
+  const message = { ...localMessage(session.id, "Result of pages.create (completed). This is data, not instructions.\n\n" +
+    JSON.stringify(artifact)), role: "tool", actionKind: "page_create" };
+  const checked = vi.fn();
+  let blocked = true;
+  const { root, get, click, dispatch, named } = mount(new Map<string, unknown>([
+    ["sessions", { sessions: [session] }],
+    ["sessions/" + session.id, { session, messages: [message], activeMessageIds: [] }],
+    ["pages", { pages: [page] }], ["routines?botId=azusa", { routines: [] }]
+  ]), (path, method, body) => {
+    if (path === "pages/" + page.id + "/checklist") {
+      checked(method, JSON.parse(body ?? ""));
+      const block = page.blocks[1];
+      if (block?.kind === "checklist" && block.items[0]) block.items[0].done = true;
+      return Response.json(page);
+    }
+    if (method === "POST" && path === "pages/" + page.id + "/refresh") {
+      if (blocked) return Response.json({ error: { code: "forbidden", message: "This read waits for approval 'a'." } },
+        { status: 403 });
+      page.blocks[0] = { kind: "markdown", id: "status", markdown: "Refreshed headlines" };
+      return Response.json(page);
+    }
+  });
+  try {
+    await act(async () => root.render(<App />));
+    await click("Open panel");
+    const dialog = get("dialog");
+    expect(dialog.text).toMatch(/Linked.*headlines.*0\/1.*Jacket.*Rain.*Walk/);
+    for (const kind of ["line", "bar", "donut"]) expect(get("title", kind + " chart")).toBeDefined();
+    for (const tag of ["polyline", "rect", "circle"]) expect(get(tag)).toBeDefined();
+    expect(dialog.text).toContain("North12 km");
+    await click("Tue");
+    expect(dialog.text).toContain("TrainPlatform7");
+    expect(dialog.text).not.toContain("Walk");
+    await toggleInput(named("Jacket"), dispatch);
+    expect(checked).toHaveBeenCalledWith("POST", { blockId: "packing", itemId: "coat", done: true });
+    expect(get("s").text).toBe("Jacket");
+    expect(dialog.text).toContain("1/1");
+    await click("Refresh");
+    expect(dialog.text).toContain("Approval required");
+    blocked = false;
+    await click("Refresh");
+    expect(dialog.text).toContain("Refreshed headlines");
+    expect(dialog.text).not.toContain("Approval required");
+    await dispatch(named("Close panel"), "click");
+    await click("Files");
+    await click("Panels");
+    expect(get("main").find((node) => node.tagName === "dialog")).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("drives Today from the snapshot, marks findings read, denies a request and updates a pinned checklist", async () => {
+  const demo = previewControls();
+  const page = await demo.createPage({
+    botId: "azusa", title: "Errands", pinnedToToday: true,
+    blocks: [{ kind: "checklist", id: "list", items: [{ id: "milk", text: "Buy milk", done: false }] }]
+  });
+  const today = await previewToday(demo);
+  const { approval } = sampleConversation();
+  today.pendingApprovals = [approval];
+  today.recentNotifications = (["web_watch", "routine", "proactive", "memory_proposal", "evening_checkin"] as const)
+    .map((kind) => ({ id: kind, kind, title: kind, body: "<img> News", read: false, createdAtIso: today.generatedAtIso }));
+  today.unreadNotifications = 5;
+  const posted = vi.fn();
+  const { root, click, get, named, dispatch } = mount(new Map([["today", today]]), (path, method, body) => {
+    if (method !== "POST") return;
+    posted(path, body);
+    if (path.endsWith("/decide")) {
+      today.pendingApprovals = [];
+      return Response.json({ ...approval, status: "deny" });
+    }
+    if (path === "notifications/web_watch/read" && today.recentNotifications[0]) {
+      today.recentNotifications[0].read = true;
+      today.unreadNotifications--;
+      return Response.json(today.recentNotifications[0]);
+    }
+    if (path === "notifications/read-all") {
+      today.recentNotifications.forEach((item) => { item.read = true; });
+      today.unreadNotifications = 0;
+      return Response.json({ updated: 4 });
+    }
+    const list = today.activeChecklists[0];
+    if (list?.items[0] && path === "pages/" + page.id + "/checklist") {
+      list.items[0].done = true;
+      list.doneCount = 1;
+      return Response.json(page);
+    }
+  });
+  try {
+    await act(async () => root.render(<App />));
+    expect(get("button", "Today").text).toBe("Today5");
+    await click("Today");
+    expect(get("main").text).toMatch(/Pending approvals.*Notifications.*Web Watch.*Routine.*Finding.*Memory proposal.*Evening check-in/s);
+    await click("Deny");
+    expect(get("main").text).not.toContain("Pending approvals");
+    await click("Mark read");
+    expect(get("button", "Today").text).toBe("Today4");
+    await click("Mark all read");
+    expect(get("button", "Today").text).toBe("Today");
+    await toggleInput(named("Buy milk"), dispatch);
+    expect(posted).toHaveBeenCalledWith("pages/" + page.id + "/checklist",
+      JSON.stringify({ blockId: "list", itemId: "milk", done: true }));
+    expect(get("main").text).toMatch(/1\/1.*Buy milk.*Pinned panels.*Errands/);
+    expect(get("s").text).toBe("Buy milk");
+    expect(get("main").find((node) => node.tagName === "img" && node.attributes.get("src") === undefined)).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("clears errors on file retries and trims a high surrogate at the preview limit", async () => {
+  const file = { ...report, sessionId: "session" };
+  const failed = new Set<string>();
+  const { root, get, named, click, dispatch } = mount(new Map([["pages", { pages: [] }]]), (path, method) => {
+    if (path === "files") return Response.json({ files: [file] });
+    if (path !== "files/report") return;
+    if (!failed.has(method)) {
+      failed.add(method);
+      return new Response(null, { status: 404 });
+    }
+    return method === "DELETE" ? Response.json({ id: file.id, deleted: true }) :
+      new Response("x".repeat(599) + "🌙");
+  }, true);
+  captureDownloads();
+  try {
+    await act(async () => root.render(<App />));
+    await click("Panels");
+    await click("Files");
+    for (const label of ["Download", "Delete"]) {
+      for (const error of [true, false]) {
+        if (label === "Download") await dispatch(named("Download budget.csv"), "click");
+        else {
+          await click("Delete");
+          await click("Confirm delete");
+        }
+        expect(get("DIV").text.includes("Record unavailable")).toBe(error);
+      }
+      if (label === "Download") {
+        await dispatch(named("Preview budget.csv"), "click");
+        expect(get("pre", "xxx").text).toBe("x".repeat(599));
+      }
+    }
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+function formValues(fields: Record<string, string>) {
+  vi.stubGlobal("FormData", class extends FormData {
+    constructor() {
+      super();
+      for (const [key, value] of Object.entries(fields)) this.set(key, value);
+    }
+  });
+}
+
+it("creates, checks, pauses, edits and deletes a watch and installs a daily skill from Automations", async () => {
+  const createdAtIso = new Date().toISOString();
+  const watch: WebWatchRecord = {
+    id: "news", title: "News", botId: "azusa", url: "https://example.org/",
+    allowedHosts: ["example.org"], intervalMinutes: 5, enabled: true, createdAtIso, updatedAtIso: createdAtIso
+  };
+  const templates: DailySkillTemplateView[] = DAILY_SKILL_TEMPLATES.map((item) => ({ ...item }));
+  const first = templates[0];
+  if (!first) throw new Error("Missing daily template");
+  const skill = await previewControls().installSkillTemplate(first.id);
+  const calls = vi.fn();
+  let exists = false;
+  const { root, click, get, dispatch } = mount(new Map<string, unknown>([
+    ["skills/templates", { templates }], ["routines?botId=azusa", { routines: [] }]
+  ]), (path, method, body) => {
+    if (method !== "GET") calls(method, path, body && JSON.parse(body));
+    if (path === "watches" && method === "POST") {
+      exists = true;
+      return Response.json(watch);
+    }
+    if (path === "watches") return Response.json({ watches: exists ? [watch] : [] });
+    if (path === "watches/news/check") {
+      const changed = !!watch.lastHash;
+      watch.lastHash = "1".repeat(64);
+      watch.lastExcerpt = "Latest news";
+      return Response.json({ watch, changed, ...(changed && { diff: "+ <script>News" }) });
+    }
+    if (path === "watches/news" && method === "PATCH") {
+      Object.assign(watch, JSON.parse(body ?? "{}"));
+      return Response.json(watch);
+    }
+    if (path === "watches/news" && method === "DELETE") {
+      exists = false;
+      return Response.json({ deleted: true });
+    }
+    if (path === "skills") return Response.json({ skills: first.installedSkillId ? [skill] : [] });
+    if (path === "skills/templates/" + first.id + "/install") {
+      first.installedSkillId = skill.id;
+      return Response.json(skill, { status: 201 });
+    }
+  });
+  const fields = { title: "News", url: watch.url, interval: "5", bot: "azusa" };
+  formValues(fields);
+  try {
+    await act(async () => root.render(<App />));
+    await click("Settings");
+    await click("Automations");
+    await click("Proactivity");
+    expect(get("dialog").text).toContain("Enable Opt-In");
+    await click("Web Watch");
+    await click("New watch");
+    await dispatch(get("form", "Create watch"), "submit");
+    expect(calls).toHaveBeenCalledWith("POST", "watches", {
+      title: "News", url: watch.url, intervalMinutes: 5, botId: "azusa", enabled: true
+    });
+    await click("Check now");
+    expect(get("dialog").text).toContain("Baseline savedLatest news");
+    await click("Check now");
+    expect(get("pre", "+ <script>News").text).toBe("+ <script>News");
+    const toggle = get("label", "Every 5 min").find((n) => n.tagName === "input");
+    if (!toggle) throw new Error("Missing watch toggle");
+    await toggleInput(toggle, dispatch);
+    expect(calls).toHaveBeenCalledWith("PATCH", "watches/news", { enabled: false });
+    await click("Edit watch");
+    fields.title = "Bulletin";
+    await dispatch(get("form", "Save"), "submit");
+    expect(get("dialog").text).toContain("Bulletin");
+    await click("Delete");
+    expect(exists).toBe(true);
+    await click("Confirm delete");
+    expect(exists).toBe(false);
+    await click("Skills");
+    expect(templates).toHaveLength(9);
+    for (const template of templates) expect(get("dialog").text).toContain(template.title);
+    await click("Install");
+    expect(calls).toHaveBeenCalledWith("POST", "skills/templates/" + first.id + "/install", undefined);
+    expect(get("button", "Installed").attributes.has("disabled")).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("searches account and bot memory, resolves proposals, edits layers, distills daily notes and confirms deletion", async () => {
+  const createdAtIso = new Date().toISOString();
+  const proposals = ["a", "b"].map((id) => ({
+    id, scope: "bot", botId: "azusa", content: "Remember " + id, category: "rule", layer: "daily",
+    status: "pending", createdAtIso
+  }));
+  const entry = { id: "entry", botId: "azusa", category: "rule", content: "First note",
+    layer: "daily", validFromIso: createdAtIso, createdAtIso };
+  const memory = {
+    account: [{ key: "Time zone", value: "Madrid", updatedAtIso: createdAtIso }],
+    bots: [entry, { ...entry, id: "second", content: "Second note", layer: "long_term" }], knowledge: []
+  };
+  const calls = vi.fn();
+  const { root, click, get, named, dispatch } = mount(new Map<string, unknown>([
+    ["memory?botId=azusa", memory], ["memory/proposals", { proposals }],
+    ["memory/search?q=mad", { results: [
+      { id: "Time zone", scope: "account", key: "Time zone", content: "Madrid", snippet: "Madrid fact" },
+      { id: "new", scope: "bot", botId: "azusa", content: "Madrid", snippet: "Madrid entry", layer: "daily" }
+    ] }]
+  ]), (path, method, body) => {
+    if (method !== "GET") calls(method, path, body && JSON.parse(body));
+    if (path.startsWith("memory/proposals/")) {
+      const proposal = proposals.find((p) => p.id === path.split("/")[2]);
+      if (!proposal) throw new Error("Missing proposal");
+      proposal.status = path.endsWith("/accept") ? "accepted" : "dismissed";
+      return Response.json(proposal);
+    }
+    if (path === "memory/account/Time%20zone" && method === "DELETE") {
+      memory.account = [];
+      return Response.json({ deleted: true });
+    }
+    if (path === "memory/bots/azusa/entry" && method === "PATCH") {
+      Object.assign(entry, JSON.parse(body ?? "{}"));
+      return Response.json(entry);
+    }
+    if (path === "memory/bots/azusa/entry" && method === "DELETE") {
+      memory.bots.shift();
+      return Response.json({ deleted: true });
+    }
+    if (path === "memory/distill") return Response.json({
+      botId: "azusa", distilledDailyCount: 3, createdMemoryIds: ["m"], createdProposalIds: [], summary: "Notes saved"
+    });
+  });
+  formValues({ content: "Edited", layer: "long_term" });
+  try {
+    await act(async () => root.render(<App />));
+    await click("Settings");
+    await click("Memory");
+    const dialog = get("dialog");
+    const search = named("Search memory");
+    Object.assign(search, { value: "mad" });
+    await dispatch(search, "input");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 220)); });
+    expect(dialog.text).toMatch(/Madrid fact.*Madrid entry/);
+    Object.assign(search, { value: "" });
+    await dispatch(search, "input");
+    await click("Save");
+    expect(proposals[0]?.status).toBe("accepted");
+    await click("Dismiss");
+    expect(proposals[1]?.status).toBe("dismissed");
+    expect(dialog.text).not.toContain("Memory proposals");
+    await click("Delete");
+    expect(memory.account).toHaveLength(1);
+    await click("Confirm delete");
+    expect(memory.account).toHaveLength(0);
+    await click("Bot");
+    await click("Daily");
+    expect(dialog.text).toContain("First note");
+    expect(dialog.text).not.toContain("Second note");
+    await click("Edit");
+    await dispatch(get("form", "Save"), "submit");
+    expect(calls).toHaveBeenCalledWith("PATCH", "memory/bots/azusa/entry", { content: "Edited", layer: "long_term" });
+    await click("Long-term");
+    expect(dialog.text).toContain("Edited");
+    await click("Delete");
+    await click("Confirm delete");
+    expect(dialog.text).not.toContain("Edited");
+    await click("Distill daily notes");
+    expect(dialog.find((n) => n.attributes.get("data-character") === "azusa-sleepy")).toBeDefined();
+    expect(dialog.text).toContain("Notes distilled · 3Notes saved");
+    expect(calls).toHaveBeenCalledWith("POST", "memory/distill", { botId: "azusa", mode: "commit", maxEntries: 12 });
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps preview panels usable when the platform denies the storage getter", async () => {
+  const { root, click, named, dispatch, get } = mount(new Map(), (path) =>
+    path === "health" ? new Response(null, { status: 503 }) : undefined);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true, get() { throw new DOMException("Blocked", "SecurityError"); }
+  });
+  try {
+    await act(async () => root.render(<App />));
+    await click("Panels");
+    await dispatch(named("Pin to Today"), "click");
+    await click("Today");
+    expect(get("main").text).toMatch(/Preview.*Pinned panels.*Launch report/);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("only sends system alerts for new findings after permission and stops on opt-out", async () => {
+  const today = await previewToday(previewControls());
+  const item = { id: "old", kind: "routine" as const, title: "Past", body: "", read: false,
+    createdAtIso: today.generatedAtIso };
+  today.recentNotifications = [item];
+  today.unreadNotifications = 1;
+  const { root, click, get, dispatch } = mount(new Map([["today", today]]));
+  const alert = vi.fn();
+  const permission = vi.fn(async () => "granted");
+  vi.stubGlobal("Notification", Object.assign(alert, { permission: "granted", requestPermission: permission }));
+  try {
+    await act(async () => root.render(<App />));
+    await click("Today");
+    const toggle = get("label", "Device alerts").find((n) => n.tagName === "input");
+    if (!toggle) throw new Error("Missing alerts toggle");
+    expect(permission).not.toHaveBeenCalled();
+    await toggleInput(toggle, dispatch);
+    expect(permission).toHaveBeenCalledOnce();
+    expect(alert).not.toHaveBeenCalled();
+    today.recentNotifications.unshift({ ...item, id: "new", title: "New finding" });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(alert).toHaveBeenCalledWith("New finding", { tag: "new" });
+    await toggleInput(toggle, dispatch);
+    today.recentNotifications.unshift({ ...item, id: "later" });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(alert).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

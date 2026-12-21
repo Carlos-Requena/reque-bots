@@ -224,17 +224,21 @@ describe("generated artifacts", () => {
     sizeBytes: 2048, botId: "azusa", sessionId: session.id, turnId, createdAtIso: session.createdAtIso
   };
   it.each([
+    ["page_create", "pages", "create", "page", "azusa"],
     ["file_create", "files", "create", "file", "azusa"],
     ["ask_bot", "bots", "ask_bot", "cameo", "mihari"],
     ["delegate_to_bot", "bots", "delegate_to_bot", "cameo", "mio"],
     ["ask_bot", "bots", "ask_bot", "cameo", "azusa"]
   ] as const)("renders %s by %s.%s as a %s for %s only with matching provenance", (kind, serverId, toolName, card, targetBotId) => {
-    const artifact = kind === "file_create" ? { kind: "file", file, preview: "<script>" } : {
+    const artifact = kind === "page_create" ? {
+      kind: "page", pageId: "list", title: "Packing", summary: "<b>Tents</b>", pinnedToToday: true, blockCount: 2
+    } : kind === "file_create" ? { kind: "file", file, preview: "<script>" } : {
       kind: "cameo", mode: kind === "ask_bot" ? "ask" : "delegate", targetBotId,
       targetBotName: "Specialist", fromBotId: "azusa", reply: "<b>Hi</b> @Mio", prompt: "private prompt",
       durationMs: 1200, fileIds: ["table"]
     };
-    const action = kind === "file_create" ? { kind, filename: file.filename, content: "body", format: "csv" } :
+    const action = kind === "page_create" ? { kind, title: "Packing", blocks: [] } :
+      kind === "file_create" ? { kind, filename: file.filename, content: "body", format: "csv" } :
       kind === "ask_bot" ? { kind, targetBotId, question: "Hi" } : { kind, targetBotId, task: "Hi" };
     const fence = "```requena-action\n" + JSON.stringify(action) + "\n```";
     const source = { ...localMessage(session.id, fence, "azusa"), turnId };
@@ -250,7 +254,12 @@ describe("generated artifacts", () => {
       const html = render(conversation(session, [source, tool]));
       expect(html).toContain('class="' + card + '-card"');
       expect(html).not.toMatch(/turn-footer|tool-result|requena-action|<pre|private prompt/);
-      if (card === "file") {
+      if (card === "page") {
+        expect(html).toContain("Pinned to Today");
+        expect(html).toContain("2 blocks");
+        expect(html).toContain("&lt;b&gt;Tents&lt;/b&gt;");
+        expect(html).toContain("Open panel");
+      } else if (card === "file") {
         expect(html).toContain("table.csv · 2 KiB");
         expect(html).toContain("CSV");
       } else {
@@ -273,6 +282,9 @@ describe("generated artifacts", () => {
       { ...message, result: { ...result, message: { ...message, actionKind: undefined } } },
       { ...message, result: { ...result, status: "blocked" as const } },
       { ...message, result: { ...result, kind: "mcp" as const } },
+      { ...message, content: message.content.replace(serverId + ".", "fake.") },
+      { ...message, result: { ...result, turnId: "other" } },
+      { ...message, result: { ...result, message: { ...message, sessionId: "other" } } },
       { ...message, result: { ...result, serverId: "other" } },
       { ...message, result: { ...result, toolName: "other" } }
     ]) {

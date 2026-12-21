@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { FileText, MessageSquare, Pin, Plus, RefreshCw, X } from "lucide-react";
+import { MessageSquare, Pin, Plus, RefreshCw, X } from "lucide-react";
 import {
   PageBlockSchema,
   type PageActionResult,
@@ -9,6 +9,8 @@ import {
   type CommentOnPageBlockRequest,
   type TriggerPageActionRequest
 } from "@requena-bots/shared";
+import { buildInteractive, IconField, InteractiveBlock, InteractiveFields, PageIcon, type ToggleItem } from "./PageBlocks.js";
+import { DaemonError } from "./daemonClient.js";
 import { FileCard } from "./ChatFiles.js";
 import { toolOptions } from "./Computer.js";
 import {
@@ -32,15 +34,21 @@ interface Targets {
 export function BlockView({
   block,
   trigger,
+  toggle,
   pending = false,
   routines = []
 }: {
   block: PageBlock;
-  trigger: () => void;
+  trigger?: () => void;
+  toggle?: ToggleItem;
   pending?: boolean;
   routines?: RoutineRecord[];
 }) {
   switch (block.kind) {
+    case "checklist":
+    case "chart":
+    case "tabs":
+      return <InteractiveBlock block={block} toggle={toggle} />;
     case "markdown":
       return (
         <div className="markdown">
@@ -124,7 +132,7 @@ export function BlockView({
   }
 }
 
-const kinds = { markdown: "Markdown", metric: "Metric", table: "Table", action_button: "Action button" };
+const kinds = { checklist: "Checklist", chart: "Chart", tabs: "Tabs", markdown: "Markdown", metric: "Metric", table: "Table", action_button: "Action button" };
 
 function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock; targets: Targets }) {
   const [kind, select] = useState<string>(initial?.kind ?? "markdown");
@@ -144,7 +152,8 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
           ))}
         </select>
       </label>
-      {(kind === "markdown" || kind === "table") && (
+      <InteractiveFields key={kind} kind={kind} id={id} initial={initial} />
+      {kind !== "metric" && kind !== "action_button" && (
         <label>
           Heading
           <input
@@ -290,6 +299,8 @@ export function buildBlock(data: FormData, id: string, targets: Targets): PageBl
   const title = get("title") || undefined;
   const label = get("label");
   const cells = (row: string) => row.split("|").map((cell) => cell.trim());
+  if (kind === "checklist" || kind === "chart" || kind === "tabs")
+    return buildInteractive(data, id, kind, title);
   if (kind === "table") {
     const columns = cells(get("columns"));
     const rows = get("rows") ? get("rows").split("\n").map(cells) : [];
@@ -401,6 +412,7 @@ function PageTile({ w, run, page, block, targets }: BlockProps) {
       <BlockView
         block={block}
         routines={targets.routines}
+        toggle={(input) => run((api) => api.togglePageChecklist(page.id, input))}
         pending={result?.kind === "invoke_mcp" && result.outcome.status === "approval_required"}
         trigger={() =>
           run(async (api) => {
@@ -455,14 +467,17 @@ function PageTile({ w, run, page, block, targets }: BlockProps) {
   );
 }
 
-function readPins(key: string) {
+export async function refreshPanel(w: ToolProps["w"], page: PageRecord) {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-    if (Array.isArray(value)) return new Set(value.filter((id): id is string => typeof id === "string"));
-  } catch {
-    return new Set<string>();
+    await w.controls.refreshPage(page.id);
+  } catch (failure) {
+    if (page.dataBinding?.kind === "mcp_read" && failure instanceof DaemonError &&
+      failure.status === 403 && /waits for approval/.test(failure.message)) {
+      void w.refreshToday();
+      throw new Error("Approval required. Review the read in Today, then refresh this panel again.", { cause: failure });
+    }
+    throw failure;
   }
-  return new Set<string>();
 }
 
 function PanelDialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
@@ -505,54 +520,40 @@ function Files({ w }: ToolProps) {
   );
 }
 
-export function Panels(props: ToolProps) {
+export function Panels({ initialPageId, ...props }: ToolProps & { initialPageId?: string }) {
   const [tab, select] = useState<"Panels" | "Files">("Panels");
+  const [id, choose] = useState(initialPageId ?? "");
   return (
     <>
       <Tabs items={["Panels", "Files"]} active={tab} select={select} />
-      {tab === "Files" ? <Files {...props} /> : <Pages {...props} />}
+      {tab === "Files" ? <Files {...props} /> : <Pages {...props} id={id} choose={choose} />}
     </>
   );
 }
 
-export function Pages({ pinnedOnly = false, ...props }: ToolProps & { pinnedOnly?: boolean }) {
+function Pages({ id, choose, ...props }: ToolProps & { id: string; choose: (id: string) => void }) {
   const { w } = props;
-  const storageKey = "requena.pins." + (w.connected?.url ?? "preview");
-  const [pins, setPins] = useState(() => readPins(storageKey));
-  const [id, choose] = useState("");
-  function pin(pageId: string) {
-    const next = new Set(pins);
-    if (next.has(pageId)) next.delete(pageId);
-    else next.add(pageId);
-    setPins(next);
-    try {
-      localStorage.setItem(storageKey, JSON.stringify([...next]));
-    } catch {
-      w.setError("Could not save pinned panels on this device.");
-    }
-  }
-  if (pinnedOnly && !pins.size) return <small>Pin a panel to see it here.</small>;
   return (
     <Resource {...props} load={(api) => api.pages()}>
       {(pages, { run }) => {
         const page = pages.find((item) => item.id === id);
-        const visible = pages.filter((item) => !pinnedOnly || pins.has(item.id));
         const owner = (item: PageRecord) => w.bots.find((bot) => bot.id === item.botId)?.name ?? item.botId;
         return (
           <>
-            {!pinnedOnly && <div className="row">
+            <div className="row">
               <small>New pages belong to {w.bot.name}</small>
               <button className="primary" onClick={() => choose("new")}><Plus /> New panel</button>
-            </div>}
-            {!visible.length && <small>{pinnedOnly ? "Pin a panel to see it here." : "Create your first panel."}</small>}
+            </div>
+            {!pages.length && <small>Create your first panel.</small>}
+            {id && id !== "new" && !page && <small role="status">This panel is unavailable.</small>}
             <div className="panel-grid">
-              {visible.map((item) => {
+              {pages.map((item) => {
                 const metric = item.blocks.find((block) => block.kind === "metric");
-                const pinned = pins.has(item.id);
+                const pinned = item.pinnedToToday;
                 return (
                   <article className="panel-tile" key={item.id}>
                     <button className="panel-open" onClick={() => choose(item.id)}>
-                      <span><FileText />{owner(item)}</span>
+                      <span><PageIcon name={item.icon} />{owner(item)}</span>
                       <b>{item.title}</b>
                       {metric ? <span className="panel-metric">{metric.value} <small>{metric.label}</small></span>
                         : <small>{item.summary}</small>}
@@ -561,14 +562,14 @@ export function Pages({ pinnedOnly = false, ...props }: ToolProps & { pinnedOnly
                     </button>
                     <button className="pin icon" aria-pressed={pinned} title={pinned ? "Unpin from Today" : "Pin to Today"}
                       aria-label={(pinned ? "Unpin from Today" : "Pin to Today") + " · " + item.title}
-                      onClick={() => pin(item.id)}><Pin /></button>
+                      onClick={() => run((api) => api.patchPage(item.id, { pinnedToToday: !pinned }))}><Pin /></button>
                   </article>
                 );
               })}
             </div>
             {(page || id === "new") && (
               <PanelDialog key={id} title={page?.title ?? "New panel"} close={() => choose("")}>
-                <PanelContent {...props} page={page} created={(next) => { choose(next); void run(); }}
+                <PanelContent {...props} page={page} selectPage={(next) => { choose(next); void run(); }}
                   refresh={() => run()} />
               </PanelDialog>
             )}
@@ -579,8 +580,8 @@ export function Pages({ pinnedOnly = false, ...props }: ToolProps & { pinnedOnly
   );
 }
 
-function PanelContent({ page, created, refresh, ...props }: ToolProps & {
-  page: PageRecord | undefined; created: (id: string) => void; refresh: () => Promise<boolean>;
+function PanelContent({ page, selectPage, refresh, ...props }: ToolProps & {
+  page: PageRecord | undefined; selectPage: (id: string) => void; refresh: () => Promise<boolean>;
 }) {
   const { w } = props;
   return (
@@ -608,9 +609,10 @@ function PanelContent({ page, created, refresh, ...props }: ToolProps & {
                     botId: w.selected,
                     title: text(data, "title"),
                     summary: text(data, "summary"),
+                    icon: text(data, "icon") || undefined,
                     blocks
                   });
-                  created(result.id);
+                  selectPage(result.id);
                 }, false)
               }
             >
@@ -622,6 +624,7 @@ function PanelContent({ page, created, refresh, ...props }: ToolProps & {
                 Summary
                 <textarea name="summary" maxLength={2000} />
               </label>
+              <IconField />
               <Builder targets={targets} />
             </Editor>
         );
@@ -629,11 +632,19 @@ function PanelContent({ page, created, refresh, ...props }: ToolProps & {
               <div key={page.id} className="stack">
                 <div className="row wrap">
                   <b>{w.bots.find((bot) => bot.id === page.botId)?.name ?? page.botId}</b>
+                  <PageIcon name={page.icon} />
+                  {page.dataBinding && <span className="badge good">
+                    Linked · {page.dataBinding.kind === "mcp_read" ? page.dataBinding.toolName :
+                      page.dataBinding.kind === "web_watch" ? "Web Watch" : "Today"}
+                  </span>}
                   <span className="badge">v{page.version}</span>
                 </div>
                 {page.summary && <p>{page.summary}</p>}
                 <div className="actions wrap">
-                  <button className="pill" onClick={() => run((api) => api.refreshPage(page.id))}>
+                  <button className="pill" onClick={() => run(async () => {
+                    await refreshPanel(w, page);
+                    actions.note("Panel refreshed.");
+                  })}>
                     <RefreshCw />
                     Refresh
                   </button>
@@ -641,7 +652,9 @@ function PanelContent({ page, created, refresh, ...props }: ToolProps & {
                     title="Edit page"
                     submit={(data) =>
                       run((api) =>
-                        api.patchPage(page.id, { title: text(data, "title"), summary: text(data, "summary") })
+                        api.patchPage(page.id, {
+                          title: text(data, "title"), summary: text(data, "summary"), icon: text(data, "icon") || null
+                        })
                       )
                     }
                   >
@@ -653,8 +666,12 @@ function PanelContent({ page, created, refresh, ...props }: ToolProps & {
                       Summary
                       <textarea name="summary" defaultValue={page.summary} maxLength={2000} />
                     </label>
+                    <IconField value={page.icon} />
                   </Editor>
-                  <Confirm onConfirm={() => run((api) => api.deletePage(page.id))} />
+                  <Confirm onConfirm={() => run(async (api) => {
+                    await api.deletePage(page.id);
+                    selectPage("");
+                  }, false)} />
                 </div>
                 <small>Refreshed · {stamp(page.lastRefreshedAtIso)}</small>
                 {page.blocks.map((block) => (

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Plus, RefreshCw, X } from "lucide-react";
 import type { McpInvocationOutcome } from "@requena-bots/shared";
-import { canDecide, tokenPrompt, type Scheduler } from "./daemonClient.js";
+import { canDecide, tokenPrompt, type Daemon, type Scheduler } from "./daemonClient.js";
 import { describe, type Workspace } from "./useWorkspace.js";
 import type { Controls } from "./previewControls.js";
 
@@ -114,6 +114,65 @@ export interface Actions {
   run: (task?: (api: Controls) => Promise<unknown>, reload?: boolean) => Promise<boolean>;
   reveal: (value: string) => void;
   note: (message: string) => void;
+}
+
+export function useResource<T>(load: () => Promise<T>, source: Daemon, botId?: string) {
+  const [data, setData] = useState<T>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [version, refresh] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    void load()
+      .then((result) => {
+        if (active) setData(result);
+      })
+      .catch((failure: unknown) => {
+        if (active) setError(describe(failure));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [source, botId, version]);
+  async function change(action: () => Promise<unknown>) {
+    if (loading) return false;
+    setError("");
+    setLoading(true);
+    try {
+      await action();
+      refresh((n) => n + 1);
+      return true;
+    } catch (failure) {
+      setError(describe(failure));
+      setLoading(false);
+      return false;
+    }
+  }
+  return {
+    data,
+    version,
+    reload: () => refresh((n) => n + 1),
+    loading,
+    change,
+    feedback: (
+      <>
+        {loading && <small role="status">Loading…</small>}
+        {error && (
+          <div role="alert">
+            {error}{" "}
+            <button className="pill" onClick={() => refresh((n) => n + 1)}>
+              Retry
+            </button>
+          </div>
+        )}
+      </>
+    )
+  };
 }
 
 export function Resource<T>({

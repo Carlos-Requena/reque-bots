@@ -881,3 +881,45 @@ describe("generated files", () => {
     await expect(client.deleteFile(file.id)).rejects.toThrow("confirm file deletion");
   });
 });
+
+describe("daily routes", () => {
+  it("uses bearer headers and validates proposals, notifications and filtered memory results", async () => {
+    const proposal = {
+      scope: "bot", botId: azusa.id, content: "Buy milk", layer: "daily", category: "preference"
+    } as const;
+    const daily = { scope: "bot", id: "item", botId: azusa.id, layer: "daily", content: "Buy milk", snippet: "milk" };
+    const { client, transport } = mock(
+      Response.json({ ...proposal, status: "pending", id: "p", createdAtIso: session.createdAtIso }),
+      Response.json({ results: [daily, { ...daily, layer: "long_term" }] }),
+      Response.json({ notifications: [], unread: 0 }),
+      Response.json({ notifications: [], unread: -1 }),
+      Response.json({ deleted: false })
+    );
+    expect((await client.createMemoryProposal(proposal)).status).toBe("pending");
+    expect(await client.searchMemory("buy & milk", azusa.id, "daily")).toEqual([daily]);
+    expect(await client.notifications()).toEqual({ notifications: [], unread: 0 });
+    await expect(client.notifications()).rejects.toThrow();
+    await expect(client.deleteWatch("a/b")).rejects.toThrow();
+    expect(transport.mock.calls.map(([url]) => String(url).split("/api/")[1])).toEqual([
+      "memory/proposals", "memory/search?q=buy+%26+milk&botId=azusa&limit=100",
+      "notifications", "notifications", "watches/a%2Fb"
+    ]);
+    for (const [url, init] of transport.mock.calls) {
+      expect(String(url)).not.toContain(connection.token);
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + connection.token);
+      expect(init).toMatchObject({ credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" });
+    }
+  });
+
+  it("rejects unsafe watches before sending and rejects malformed daily records", async () => {
+    const { client, transport } = mock(...Array.from({ length: 4 }, () => Response.json({})));
+    const input = { title: "Weather", url: "https://example.org/", botId: "mio", intervalMinutes: 5 };
+    await expect(client.createWatch({ ...input, intervalMinutes: 4 })).rejects.toThrow();
+    await expect(client.createWatch({ ...input, url: "http://example.org/" })).rejects.toThrow();
+    expect(transport).not.toHaveBeenCalled();
+    await expect(client.today()).rejects.toThrow();
+    await expect(client.skillTemplates()).rejects.toThrow();
+    await expect(client.distillMemory({})).rejects.toThrow();
+    await expect(client.togglePageChecklist("page", { blockId: "list", itemId: "i", done: true })).rejects.toThrow();
+  });
+});

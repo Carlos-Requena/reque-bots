@@ -13,12 +13,13 @@ import { Faces, NewGroup } from "./Groups.js";
 import { Computer, Proactivity } from "./Computer.js";
 import { AdvancedPlugins, Hooks, Vault } from "./Plugins.js";
 import { Library, TeamSkills } from "./Library.js";
-import { Pages, Panels } from "./Pages.js";
+import { Today } from "./Today.js";
+import { Panels } from "./Pages.js";
 import { TokenNotice } from "./Controls.js";
 import { Studio } from "./Studio.js";
 import { VoiceCall } from "./VoiceCall.js";
 import { readConnection, readTheme, resolveTheme, saveConnection, type Theme } from "./preferences.js";
-import { useWorkspace, type Workspace } from "./useWorkspace.js";
+import { preferenceStorage, useWorkspace, type Workspace } from "./useWorkspace.js";
 import { tokenPrompt, type Connection } from "./daemonClient.js";
 
 const management = [
@@ -122,12 +123,14 @@ interface Navigation {
 }
 
 function NavigationBar({ w, view, go, mobile }: Navigation & { mobile: boolean }) {
+  const unread = w.today?.unreadNotifications ?? 0;
+  const count = unread || w.approvals.length;
   return (
     <nav className={mobile ? "tab-bar" : "daily-nav"} aria-label="Main">
       {tabs.map(([name, Icon]) => (mobile || name !== "Chat") && (
         <button key={name} aria-current={view === name ? "page" : undefined} onClick={() => go(name)}>
           <Icon />{name}
-          {name === "Today" && !!w.approvals.length && <span>{w.approvals.length}</span>}
+          {name === "Today" && count > 0 && <span aria-label={count + (unread ? " unread" : " pending")}>{count}</span>}
         </button>
       ))}
     </nav>
@@ -218,7 +221,7 @@ function Sidebar(props: Navigation) {
   );
 }
 
-function Daily(props: Navigation) {
+function Daily(props: Navigation & { pageId: string; openPage: (id: string) => void }) {
   const { w, open, view, go } = props;
   const today = view === "Today";
   return (
@@ -232,18 +235,9 @@ function Daily(props: Navigation) {
           {w.stop && <button className="stop" onClick={w.stop}><Square />Stop</button>}
           <button className="icon" aria-label="Settings" onClick={() => open("Settings")}><Gear /></button>
         </div>
-        {today && <>
-          {!!w.approvals.length && <section className="stack">
-            <h2>Pending approvals</h2>
-            {w.approvals.map((record) => <Approval key={record.id} record={record} workspace={w} />)}
-          </section>}
-          <section><h2>Active agents</h2><Agents {...props} quick /></section>
-          <div className="row"><h2>Pinned panels</h2>
-            <button className="browse" onClick={() => go("Panels")}>All panels <ChevronRight /></button>
-          </div>
-        </>}
-        {today ? <Pages w={w} settings={() => open("Settings")} pinnedOnly /> :
-          <Panels w={w} settings={() => open("Settings")} />}
+        {today ? <Today w={w} openPage={props.openPage} browse={() => go("Panels")}
+          agents={<section><h2>Active agents</h2><Agents {...props} quick /></section>} /> :
+          <Panels initialPageId={props.pageId} w={w} settings={() => open("Settings")} />}
       </div>
     </main>
   );
@@ -264,13 +258,14 @@ function forBot(w: Workspace, id: string | undefined): Workspace {
 }
 
 export function App() {
-  const [theme, setTheme] = useState(() => readTheme(localStorage));
-  const [connection, setConnection] = useState(() => readConnection(localStorage));
+  const [theme, setTheme] = useState(() => readTheme(preferenceStorage()));
+  const [connection, setConnection] = useState(() => readConnection(preferenceStorage()));
   const [remember, rememberToken] = useState(!!connection.token);
   const [drawer, setDrawer] = useState<{ panel: Panel; botId: string } | null>(null);
   const panel = drawer?.panel ?? null;
   const [studio, showStudio] = useState(true);
   const [view, setView] = useState<View>("Chat");
+  const [pageId, setPageId] = useState("");
   const chat = view === "Chat";
   const [generation, advance] = useState(0);
   const mobile = useScreen("(max-width: 760px), (max-height: 510px) and (max-width: 1000px)");
@@ -301,6 +296,7 @@ export function App() {
       w.setError("Could not save the connection. Check device storage and retry.");
       return;
     }
+    setPageId("");
     rememberToken(remember);
     advance((n) => n + 1);
     setConnection(value);
@@ -315,7 +311,12 @@ export function App() {
   }
   function go(next: View) {
     close();
+    setPageId("");
     setView(next);
+  }
+  function openPage(id: string) {
+    go("Panels");
+    setPageId(id);
   }
   const navigation = { w: live, view, go, open };
   const Managed = management.find(([name]) => name === panel)?.[2];
@@ -338,11 +339,11 @@ export function App() {
     <>
       {!mobile && <Sidebar {...navigation} />}
       {w.connecting ? <main className="empty" role="status">Connecting…</main> : <>
-        <Chat key={generation} visible={chat} covered={panel !== null} paused={hidden}
+        <Chat openPage={openPage} key={generation} visible={chat} covered={panel !== null} paused={hidden}
           workspace={live} mobile={mobile} studio={studio && !narrow}
           open={(next) => next === "Studio" && !narrow && !studio ? showStudio(true) : open(next)}
           domain={new URL(connection.url).host} />
-        {!chat && <Daily key={key + view} {...navigation} />}
+        {!chat && <Daily pageId={pageId} openPage={openPage} key={key + view} {...navigation} />}
       </>}
       {mobile && <NavigationBar {...navigation} mobile />}
       {chat && studio && !narrow && !mobile && (

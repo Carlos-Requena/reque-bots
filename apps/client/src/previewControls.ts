@@ -40,6 +40,20 @@ async function previewRoutine(input: S.RoutineRecord) {
   });
 }
 
+export async function previewToday(controls: Controls): Promise<S.TodaySnapshot> {
+  const pages = await controls.pages();
+  return {
+    generatedAtIso: new Date().toISOString(), unreadNotifications: 0,
+    pendingApprovals: [], recentNotifications: [], activeWatches: [],
+    pinnedPages: pages.filter((page) => page.pinnedToToday),
+    activeChecklists: pages.flatMap((page) => page.blocks.flatMap((block) =>
+      block.kind === "checklist" && block.items.length && (page.pinnedToToday || block.items.some((i) => !i.done))
+        ? [{ pageId: page.id, pageTitle: page.title, blockId: block.id, blockTitle: block.title,
+            items: block.items, doneCount: block.items.filter((i) => i.done).length, totalCount: block.items.length }]
+        : []))
+  };
+}
+
 export function previewControls(): Controls {
   const now = () => new Date().toISOString();
   const uid = () => crypto.randomUUID();
@@ -144,6 +158,7 @@ export function previewControls(): Controls {
       ...dates(),
       id: b.id,
       botId: b.id,
+      pinnedToToday: false,
       title: "Launch report",
       summary: "First 24 hours",
       version: 2,
@@ -220,6 +235,8 @@ export function previewControls(): Controls {
       S.PageRecordSchema.parse({
         ...pages.get(id),
         ...S.PatchPageRequestSchema.parse(patch),
+        icon: patch.icon === null ? undefined : patch.icon ?? pages.get(id).icon,
+        dataBinding: patch.dataBinding === null ? undefined : patch.dataBinding ?? pages.get(id).dataBinding,
         version: pages.get(id).version + 1,
         updatedAtIso: now()
       })
@@ -276,6 +293,23 @@ export function previewControls(): Controls {
       hooks.save(S.InferenceHookRecordSchema.parse({ ...hooks.get(id), ...patch })),
     probeHook: async (id) => hooks.update(id, { lastProbeStatus: "healthy", lastProbeLatencyMs: 34 }),
     deleteHook: hooks.remove,
+    skillTemplates: async () => {
+      const records = await skills.list();
+      return S.DAILY_SKILL_TEMPLATES.map((template) => ({
+        ...template, installedSkillId: records.find((s) => s.syncedFromSkillId === "template:" + template.id)?.id
+      }));
+    },
+    installSkillTemplate: async (id) => {
+      const template = S.DAILY_SKILL_TEMPLATES.find((t) => t.id === id);
+      if (!template) throw new Error("Missing template.");
+      const syncedFromSkillId = "template:" + id;
+      const existing = (await skills.list()).find((s) => s.syncedFromSkillId === syncedFromSkillId);
+      const { summary: _summary, ...fields } = template;
+      return existing ?? skills.save({
+        ...fields, ...dates(), id: uid(), scope: "bot", syncedFromSkillId, version: 1,
+        isPublished: false, contentHash: "sha256:" + "0".repeat(64)
+      });
+    },
     skills: skills.list,
     createSkill: async (input) =>
       skills.save({
@@ -403,6 +437,11 @@ export function previewControls(): Controls {
         ...S.CreatePageRequestSchema.parse(input)
       }),
     patchPage: async (id, patch) => changePage(id, patch),
+    togglePageChecklist: async (id, { blockId, itemId, done }) => changePage(id, {
+      blocks: pages.get(id).blocks.map((block) => block.kind === "checklist" && block.id === blockId
+        ? { ...block, items: block.items.map((item) => item.id === itemId ? { ...item, done } : item) }
+        : block)
+    }),
     refreshPage: async (id) => pages.update(id, { lastRefreshedAtIso: now() }),
     deletePage: pages.remove,
     commentBlock: async (id, blockId, input) => {

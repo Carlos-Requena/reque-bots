@@ -1,5 +1,25 @@
 import { z } from "zod";
 import {
+  TodaySnapshotSchema,
+  NotificationRecordSchema,
+  WebWatchRecordSchema,
+  WebWatchCheckResultSchema,
+  CreateWebWatchRequestSchema,
+  PatchWebWatchRequestSchema,
+  MemorySearchRequestSchema,
+  MemorySearchResultSchema,
+  MAX_MEMORY_SEARCH_RESULTS,
+  PatchBotMemoryRequestSchema,
+  MemoryProposalRecordSchema,
+  CreateMemoryProposalRequestSchema,
+  DistillMemoryRequestSchema,
+  DistillMemoryResultSchema,
+  type CreateWebWatchRequest,
+  type PatchWebWatchRequest,
+  type MemoryLayer,
+  type PatchBotMemoryRequest,
+  type CreateMemoryProposalRequest,
+  type DistillMemoryRequest,
   AccountMemoryFactSchema,
   AccountMemoryKeySchema,
   AuditLogRecordSchema,
@@ -474,6 +494,13 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       if (!failed && !completed) throw new Error(interrupted);
     };
   }
+  const watchPath = (id: string) => "watches/" + segment(id);
+  const botMemoryPath = (botId: string, id: string) => "memory/bots/" + segment(botId) + "/" + segment(id);
+  const resolveProposal = async (id: string, action: "accept" | "dismiss") =>
+    MemoryProposalRecordSchema.parse(await json("memory/proposals/" + segment(id) + "/" + action, "POST"));
+  async function remove(path: string) {
+    z.object({ deleted: z.literal(true) }).parse(await json(path, "DELETE"));
+  }
   const sessionPath = (id: string) => "sessions/" + segment(id);
   return {
     localOwner:
@@ -565,6 +592,42 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       TranscribeResponseSchema.parse(await json("voice/transcribe", "POST", { audio, language })),
     speak: async (text: string, voice: VoiceCharacterId, emotion: VoiceEmotion) =>
       SpeakResponseSchema.parse(await json("voice/speak", "POST", { text, voice, emotion })),
+    today: async () => TodaySnapshotSchema.parse(await json("today")),
+    notifications: async () => z.object({
+      notifications: NotificationRecordSchema.array(), unread: z.number().int().nonnegative()
+    }).parse(await json("notifications")),
+    readNotification: async (id: string) =>
+      NotificationRecordSchema.parse(await json("notifications/" + segment(id) + "/read", "POST")),
+    readAllNotifications: async () =>
+      z.object({ updated: z.number().int().nonnegative() }).parse(await json("notifications/read-all", "POST")),
+    watches: async () => WebWatchRecordSchema.array().parse(field(await json("watches"), "watches")),
+    createWatch: async (body: CreateWebWatchRequest) =>
+      WebWatchRecordSchema.parse(await json("watches", "POST", CreateWebWatchRequestSchema.parse(body))),
+    patchWatch: async (id: string, body: PatchWebWatchRequest) =>
+      WebWatchRecordSchema.parse(await json(watchPath(id), "PATCH", PatchWebWatchRequestSchema.parse(body))),
+    deleteWatch: (id: string) => remove(watchPath(id)),
+    checkWatch: async (id: string) =>
+      WebWatchCheckResultSchema.parse(await json(watchPath(id) + "/check", "POST")),
+    async searchMemory(q: string, botId?: string, layer?: MemoryLayer) {
+      const input = MemorySearchRequestSchema.parse({ query: q, botId });
+      const params = new URLSearchParams({ q: input.query });
+      if (input.botId) params.set("botId", input.botId);
+      if (layer) params.set("limit", String(MAX_MEMORY_SEARCH_RESULTS));
+      const results = MemorySearchResultSchema.array().parse(field(await json("memory/search?" + params), "results"));
+      return layer ? results.filter((m) => m.layer === layer) : results;
+    },
+    patchBotMemory: async (botId: string, id: string, body: PatchBotMemoryRequest) =>
+      BotMemoryEntrySchema.parse(await json(botMemoryPath(botId, id), "PATCH", PatchBotMemoryRequestSchema.parse(body))),
+    deleteBotMemory: (botId: string, id: string) => remove(botMemoryPath(botId, id)),
+    deleteAccountMemory: (key: string) => remove("memory/account/" + segment(AccountMemoryKeySchema.parse(key))),
+    memoryProposals: async () =>
+      MemoryProposalRecordSchema.array().parse(field(await json("memory/proposals"), "proposals")),
+    createMemoryProposal: async (body: CreateMemoryProposalRequest) =>
+      MemoryProposalRecordSchema.parse(await json("memory/proposals", "POST", CreateMemoryProposalRequestSchema.parse(body))),
+    acceptMemoryProposal: (id: string) => resolveProposal(id, "accept"),
+    dismissMemoryProposal: (id: string) => resolveProposal(id, "dismiss"),
+    distillMemory: async (body: DistillMemoryRequest) =>
+      DistillMemoryResultSchema.parse(await json("memory/distill", "POST", DistillMemoryRequestSchema.parse(body))),
     async memory(botId: string) {
       const value = await json("memory?botId=" + encodeURIComponent(botId));
       return {
@@ -581,12 +644,12 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
           PutAccountMemoryRequestSchema.parse({ value })
         )
       ),
-    addMemory: async (botId: string, category: BotMemoryCategory, content: string) =>
+    addMemory: async (botId: string, category: BotMemoryCategory, content: string, layer?: MemoryLayer) =>
       BotMemoryEntrySchema.parse(
         await json(
           "memory/bots/" + segment(botId),
           "POST",
-          CreateBotMemoryRequestSchema.parse({ category, content })
+          CreateBotMemoryRequestSchema.parse({ category, content, layer })
         )
       ),
     review: async (id: string, status: ReviewKnowledgeRequest["status"]) =>

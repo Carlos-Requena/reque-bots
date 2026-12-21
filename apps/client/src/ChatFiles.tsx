@@ -15,6 +15,7 @@ function DownloadButton({ w, id, name, attachment, chip, label }: {
 }) {
   const [loading, setLoading] = useState(false);
   async function download() {
+    w.setError("");
     setLoading(true);
     try {
       const blob = await (attachment ? w.attachment(id) : w.downloadFile(id));
@@ -53,7 +54,7 @@ export function GeneratedChip({ id, w }: { id: string; w: Workspace }) {
 
 async function galleryPreview(blob: Blob, format: GeneratedFileRecord["format"]) {
   const text = await blob.text();
-  if (format !== "pdf") return text.slice(0, MAX_GENERATED_FILE_PREVIEW_CHARS);
+  if (format !== "pdf") return text.slice(0, MAX_GENERATED_FILE_PREVIEW_CHARS).replace(/[\uD800-\uDBFF]$/, "");
   let preview = "";
   for (const [, line] of text.matchAll(/^\/F1 [^\n(]+ Tm \(([^\n()]*)\) Tj$/gm)) {
     if (!line) continue;

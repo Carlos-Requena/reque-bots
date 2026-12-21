@@ -19,7 +19,11 @@ import {
 export { toolInfo, ToolResult } from "./ChatBlocks.js";
 
 const labels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
-export function Approval({ record, workspace: w }: { record: PendingApprovalRecord; workspace: Workspace }) {
+export function Approval({ record, workspace: w, today }: {
+  record: PendingApprovalRecord; workspace: Workspace; today?: boolean;
+}) {
+  const resume = today && !record.isBackgroundRoutine && !record.isProactiveBackground &&
+    w.sessions.some((session) => session.id === record.sessionId && session.sessionKind === "chat");
   const request = w.current?.requests.get(record.id);
   const name = w.bots.find((b) => b.id === record.botId)?.name ?? record.botId;
   return (
@@ -55,7 +59,7 @@ export function Approval({ record, workspace: w }: { record: PendingApprovalReco
               disabled={w.deciding || w.busy || !canDecide(record, action)}
               onClick={() => w.decide(record, action).catch((error: unknown) => w.setError(describe(error)))}
             >
-              {labels[action]}
+              {action === "allow_once" && resume ? "Allow once & resume" : labels[action]}
             </button>
           ))}
       </div>
@@ -189,11 +193,12 @@ interface Props {
   covered?: boolean;
   studio: boolean;
   open: (panel: Panel) => void;
+  openPage?: (id: string) => void;
   paused?: boolean;
   domain: string;
 }
 
-export function Chat({ workspace: w, mobile, studio, open, paused, domain, visible = true, covered }: Props) {
+export function Chat({ workspace: w, mobile, studio, open, openPage, paused, domain, visible = true, covered }: Props) {
   const { bot, current, session, busy } = w;
   const [drafts, setDrafts] = useState(new Map<string, string>());
   const [uploads, setUploads] = useState(new Map<string, File[]>());
@@ -354,7 +359,7 @@ export function Chat({ workspace: w, mobile, studio, open, paused, domain, visib
         <div className="transcript" role="log" aria-live="polite">
           {rows.map(({ message, artifact, parts, turn, handoffs, tools, strip }, i) => {
             if (artifact) return (
-              <ArtifactCard key={message.id} artifact={artifact} workspace={w} settled={i < lastUserIndex}
+              <ArtifactCard openPage={openPage} key={message.id} artifact={artifact} workspace={w} settled={i < lastUserIndex}
                 disabled={busy || dictating || !!disabled}
                 reply={(text) => {
                   follow.current = true;

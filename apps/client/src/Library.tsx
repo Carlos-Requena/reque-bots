@@ -11,6 +11,8 @@ import {
   type RoutineRunRecord,
   type SkillRecord
 } from "@requena-bots/shared";
+import { BotMark } from "./Avatar.js";
+import { isVideoCharacterId } from "./avatar/manifest.js";
 import { rateLimit } from "./daemonClient.js";
 import {
   Confirm,
@@ -90,15 +92,41 @@ export function TeamSkills(props: ToolProps) {
   return <Skills {...props} initialScope="team" />;
 }
 
-function Skills(props: ToolProps & { initialScope?: string }) {
+export function Skills(props: ToolProps & { initialScope?: string }) {
   const [filter, choose] = useState(props.initialScope ?? "");
   const bot = props.w.bot;
   return (
-    <Resource {...props} load={(api) => api.skills()}>
-      {(items, { run, note }) => {
+    <Resource {...props} load={(api) => Promise.all([
+      api.skills(), props.initialScope ? [] : api.skillTemplates().catch(() => null)
+    ])}>
+      {([items, templates], { run, note }) => {
         const list = items.filter((s) => !filter || s.scope === filter);
         return (
           <>
+            {!templates && <div className="row">
+              <small role="alert">Daily Skills Pack unavailable.</small>
+              <button className="pill" onClick={() => run()}>Retry</button>
+            </div>}
+            {!!templates?.length && <section className="stack">
+              <h3>Daily Skills Pack</h3>
+              {templates.map((template) => {
+                const owner = props.w.bots.find((b) => b.id === template.botId);
+                return <article className="widget skill-template" key={template.id}>
+                  <div className="row wrap">
+                    <div className="actions">
+                      <BotMark appearance={(owner ?? bot).appearance}
+                        character={isVideoCharacterId(template.botId) ? template.botId : undefined} />
+                      <small>{owner?.name ?? template.botId}</small>
+                    </div>
+                    <button className="pill" disabled={!!template.installedSkillId}
+                      onClick={() => run((api) => api.installSkillTemplate(template.id))}>
+                      {template.installedSkillId ? "Installed" : "Install"}
+                    </button>
+                  </div>
+                  <b>{template.title}</b><small>{template.summary}</small>
+                </article>;
+              })}
+            </section>}
             <label>
               Library
               <select value={filter} onChange={(e) => choose(e.target.value)}>
@@ -430,7 +458,7 @@ function History({ items }: { items: RoutineRunRecord[] }) {
   );
 }
 
-function Routines(props: ToolProps) {
+export function Routines(props: ToolProps) {
   const { bot } = props.w;
   const [history, show] = useState<{ id: string; items: RoutineRunRecord[] }>();
   return (

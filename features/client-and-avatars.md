@@ -2,6 +2,7 @@
 
 ## Entry Points
 
+- `apps/client/src/Today.tsx` displays findings, approvals and widgets. `apps/client/src/PageBlocks.tsx` renders and edits interactive blocks. `apps/client/src/Automations.tsx` groups schedules, opt-in proactivity, Web Watch and skills.
 - Navigation, Settings and panel views live in `apps/client/src/App.tsx`, `apps/client/src/style.css`, `apps/client/src/Inspectors.tsx` and `apps/client/src/Pages.tsx`.
 - `apps/client/src/Companion.tsx` connects the desktop dock and mobile picture-in-picture (PiP) button to the [avatar player](ralsei-3d-and-animated-bots.md).
 - `apps/client/src/ChatFiles.tsx` handles file selection, previews and downloads. `apps/client/src/attachments.ts` validates and encodes uploads. `apps/client/src/attachments.test.ts` checks sizes, types and encoding.
@@ -15,7 +16,13 @@ Chat opens first. On a phone, tap the name in the header to switch agents or roo
 
 On a phone, tap the floating companion to collapse it to a portrait. Tap again to expand it. This device remembers the choice. If storage reads fail, the companion starts expanded and the app follows the system theme. The video pauses when a drawer covers chat or the document is hidden. Wide desktop windows show a companion dock with a Customize button.
 
-Open Settings → General for pairing, the iPhone Share Sheet and appearance. Use Settings → Plugins for [guided connections](sandboxes-mcp-vault-and-hooks.md). Expand General → Advanced for Studio, Context window, Memory, Approvals, Audit log and management tools.
+Open Settings → General for pairing, the iPhone Share Sheet and appearance. Use Settings → Plugins for [guided connections](sandboxes-mcp-vault-and-hooks.md). Select Memory to search notes and review proposals, or Automations to manage watches, skills, routines and proactivity. Expand General → Advanced for Studio, Context window, Memory, Approvals, Audit log and management tools.
+
+## Today and Panels
+
+Today shows the unread count, falling back to the pending approval count when there are no unread findings. Allow once resumes the paused chat when possible. Review findings, mark one or all read, and optionally enable device alerts for the current session. If the platform lacks the Notification API, the in-app feed remains available.
+
+Tap a checkbox in Today to update the page directly. Select a pinned title or a page card in Chat to open its panel. Only a completed page creation result with matching action metadata can produce a card. Preview keeps edits and pins in memory until the app reloads.
 
 ## Files and approvals
 

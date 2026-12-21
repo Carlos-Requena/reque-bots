@@ -14,6 +14,7 @@ import {
   type SessionRecord,
   type SubscriptionProvider,
   type ChatStreamEvent,
+  type TodaySnapshot,
   type VoiceReplyRequest
 } from "@requena-bots/shared";
 import {
@@ -50,7 +51,7 @@ import {
   type Character
 } from "./preferences.js";
 import { encodeFiles, previewAttachment } from "./attachments.js";
-import { previewControls } from "./previewControls.js";
+import { previewControls, previewToday } from "./previewControls.js";
 import { fleet, primary, updateTokens } from "./preview.js";
 
 export const providers = { codex: "Codex", claude: "Claude", antigravity: "Antigravity" };
@@ -88,6 +89,9 @@ interface WorkspaceData {
   sessions: SessionRecord[];
   providers: ProviderHealthStatus[];
   approvals: PendingApprovalRecord[];
+  today?: TodaySnapshot | undefined;
+  todayError?: string;
+  notify?: boolean;
   files: GeneratedFileRecord[];
   filesError: string;
   loadingFiles: boolean;
@@ -97,18 +101,27 @@ interface WorkspaceData {
   activity: Map<string, ProactivityState>;
 }
 
+export function preferenceStorage() {
+  try {
+    return localStorage;
+  } catch {
+    return { getItem: () => null };
+  }
+}
+
 function avatarPreferences(profiles: BotProfile[], local: boolean) {
+  const storage = preferenceStorage();
   const selections = new Map<string, CharacterSelection>();
   const portraits = new Set<string>();
   const variants = new Map<string, AvatarStyle>();
   const palettes = new Map<string, Partial<Record<Character, RalseiAppearanceConfig>>>();
   const bots = profiles.map((bot) => {
-    const { variant, appearance, portrait } = readAvatar(localStorage, bot.id);
-    selections.set(bot.id, readVideoCharacterSelection(localStorage, bot.id));
+    const { variant, appearance, portrait } = readAvatar(storage, bot.id);
+    selections.set(bot.id, readVideoCharacterSelection(storage, bot.id));
     if (portrait) portraits.add(bot.id);
     variants.set(bot.id, variant);
     const saved: Partial<Record<Character, RalseiAppearanceConfig>> = {};
-    for (const character of characters) saved[character] = readPalette(localStorage, bot.id, character);
+    for (const character of characters) saved[character] = readPalette(storage, bot.id, character);
     palettes.set(bot.id, saved);
     return local && appearance ? { ...bot, appearance } : bot;
   });
@@ -262,6 +275,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   async function deleteFile(id: string) {
     if (!api) return;
     try {
+      setError("");
       await api.deleteFile(id);
       setData((d) => d.api === api ? { ...d, files: d.files.filter((file) => file.id !== id) } : d);
       void refreshFiles();
@@ -282,21 +296,79 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     }
   }
 
+  const todayRevision = useRef(0);
+  const previous = useRef<TodaySnapshot | undefined>(undefined);
+  const refreshToday = useCallback(async (inboxOnly = false) => {
+    const version = ++todayRevision.current;
+    const approvalVersion = revision.current;
+    try {
+      if (api && inboxOnly && previous.current) {
+        const { notifications, unread } = await api.notifications();
+        if (version !== todayRevision.current) return;
+        setData((d) => d.api === api && d.today ? {
+          ...d, today: { ...d.today, recentNotifications: notifications, unreadNotifications: unread }
+        } : d);
+        return true;
+      }
+      const today = api ? await api.today() : await previewToday(demo);
+      if (version !== todayRevision.current) return;
+      const sync = api && revision.current === approvalVersion;
+      setData((d) => d.api === api ? {
+        ...d, today, todayError: "", approvals: sync ? today.pendingApprovals : d.approvals
+      } : d);
+      if (api) setConnectionError("");
+      return true;
+    } catch (failure) {
+      if (version !== todayRevision.current) return;
+      setData((d) => d.api === api ? {
+        ...d, todayError: describe(failure),
+        today: failure instanceof DaemonError && failure.status === 401 ? undefined : d.today
+      } : d);
+      return false;
+    }
+  }, [api, demo]);
+
+  function setNotify(enabled: boolean) {
+    setData((d) => d.api === api ? { ...d, notify: enabled } : d);
+  }
   useEffect(() => {
-    if (!api || connecting) return;
+    const last = previous.current;
+    previous.current = data.today;
+    if (!last || !data.notify || !data.today || typeof Notification === "undefined") return;
+    const feed = data.today.recentNotifications;
+    const known = new Set(last.recentNotifications.map((item) => item.id));
+    const firstKnown = feed.findIndex((item) => known.has(item.id));
+    const fresh = feed.slice(0, firstKnown < 0 ? feed.length : firstKnown).find((item) => !item.read);
+    if (!fresh) return;
+    try {
+      if (Notification.permission === "granted") new Notification(fresh.title, { tag: fresh.id });
+    } catch {
+      setNotify(false);
+      setError("Device alerts are unavailable. Findings still appear in Today.");
+    }
+  }, [data.today]);
+
+  useEffect(() => {
+    if (connecting) return;
     let active = true;
-    const poll = () => {
-      if (!document.hidden) void refreshApprovals(api, () => active);
+    const poll = async (initial: boolean) => {
+      if (document.hidden && !data.notify) return;
+      const inboxOnly = !initial && !inspectingApprovals;
+      if (inboxOnly && api) void refreshApprovals(api, () => active);
+      const loaded = await refreshToday(inboxOnly);
+      if (loaded === false && active && api && inspectingApprovals) void refreshApprovals(api, () => active);
     };
-    if (inspectingApprovals) poll();
-    const timer = window.setInterval(poll, 15000);
-    window.addEventListener("focus", poll);
+    void poll(true);
+    const update = () => void poll(false);
+    const timer = window.setInterval(update, 15000);
+    window.addEventListener("focus", update);
     return () => {
       active = false;
       clearInterval(timer);
-      window.removeEventListener("focus", poll);
+      todayRevision.current++;
+      window.removeEventListener("focus", update);
     };
-  }, [api, connecting, inspectingApprovals]);
+  }, [api, connecting, inspectingApprovals, refreshToday, data.notify]);
 
   useEffect(() => {
     if (!api || connecting) return;
@@ -770,6 +842,8 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     stop: turn ? () => turn.abort() : null,
     decide,
     attachment,
+    refreshToday,
+    setNotify,
     refreshFiles,
     downloadFile,
     deleteFile,

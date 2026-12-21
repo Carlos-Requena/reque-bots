@@ -1,6 +1,7 @@
 # Stratified 3-Level Memory, Subscription Adapters & HTTP Providers
 
 ## Entry Points
+- `apps/client/src/daemonClient.ts` validates memory responses. `apps/client/src/Controls.tsx` handles loading, edits and confirmations. `apps/client/src/handoff.test.tsx` exercises search, proposals, check-in and deletion.
 - **Memory levels**: `packages/shared/src/memory.ts`, `packages/control-plane/src/memory.ts`, `packages/control-plane/src/durable.ts`, `packages/control-plane/src/sqlite-store.ts`
 - **Memory routes**: `apps/daemon/src/daily-routes.ts`
 - **Subscription CLIs**: `packages/providers/src/codex.ts`, `packages/providers/src/claude.ts`, `packages/providers/src/antigravity.ts`, `packages/providers/src/cli-turn.ts`, `packages/providers/src/process-runner.ts`, `packages/providers/src/event-queue.ts`
@@ -25,7 +26,8 @@
 
 ## How to get to it (user POV)
 
-1. Open **Settings → General → Advanced → Memory** to inspect or add `About you` facts, bot-specific rules, or review `Knowledge -> To review` proposals.
+1. Open **Settings → Memory** or **Settings → General → Advanced → Memory** to inspect or add `About you` facts, bot-specific rules, or review `Knowledge -> To review` proposals.
+   Search matches account facts and bot entries. In **Bot**, filter by Daily or Long-term and edit or delete a note. Layer-specific search filters the first 100 matches on the client. Save or dismiss a pending proposal in one tap. **Distill daily notes** commits daily notes for the selected bot to long-term memory and reports how many notes it used.
 2. Open `Settings` to inspect live provider health (`Codex`, `Claude`, `Antigravity`) and manage [paired devices](device-pairing.md).
 3. Select the usage ring at the bottom of the sidebar to see subscription windows and reset times. The chat header switches the selected bot’s model.
 

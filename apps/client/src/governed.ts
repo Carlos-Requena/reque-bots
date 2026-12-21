@@ -74,6 +74,9 @@ export function governed(json: JsonRequest, segment: (id: string) => string) {
       S.InferenceHookWithSecretSchema.parse(await json(hook(id) + "/rotate-secret", "POST")),
     probeHook: async (id: string) =>
       S.InferenceHookRecordSchema.parse(await json(hook(id) + "/probe", "POST")),
+    skillTemplates: () => list("skills/templates", "templates", S.DailySkillTemplateViewSchema.array()),
+    installSkillTemplate: async (id: string) =>
+      S.SkillRecordSchema.parse(await json(item("skills/templates", id) + "/install", "POST")),
     skills: () => list("skills", "skills", S.SkillRecordSchema.array()),
     createSkill: async (input: S.CreateSkillRequest) =>
       S.SkillRecordSchema.parse(await json("skills", "POST", S.CreateSkillRequestSchema.parse(input))),
@@ -127,6 +130,8 @@ export function governed(json: JsonRequest, segment: (id: string) => string) {
     patchPage: async (id: string, input: S.PatchPageRequest) =>
       S.PageRecordSchema.parse(await json(page(id), "PATCH", S.PatchPageRequestSchema.parse(input))),
     deletePage: (id: string) => remove(page(id)),
+    togglePageChecklist: async (id: string, input: S.ToggleChecklistItemRequest) =>
+      S.PageRecordSchema.parse(await json(page(id) + "/checklist", "POST", S.ToggleChecklistItemRequestSchema.parse(input))),
     refreshPage: async (id: string) => S.PageRecordSchema.parse(await json(page(id) + "/refresh", "POST")),
     commentBlock: async (id: string, blockId: string, input: S.CommentOnPageBlockRequest) =>
       S.PageRecordSchema.parse(

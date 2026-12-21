@@ -10,7 +10,7 @@ import { SecretBanner, TokenNotice } from "./Controls.js";
 import { PasswordField, takePassword } from "./Plugins.js";
 import { BlockView, buildBlock, commentRequest, correlation } from "./Pages.js";
 import { tokenPrompt } from "./daemonClient.js";
-import { previewControls } from "./previewControls.js";
+import { previewControls, previewToday } from "./previewControls.js";
 
 function buttonAction(node: ReactNode): (() => void) | undefined {
   for (const item of Children.toArray(node)) {
@@ -82,6 +82,9 @@ describe("native dashboard", () => {
     const payload = '<img src="https://invalid.example" onerror="bad()"><script>bad()</script>';
     const blocks: PageBlock[] = [
       { kind: "metric", id: "a", label: "Views", value: payload },
+      { kind: "chart", id: "e", chartType: "donut", series: [{ label: payload, value: 0 }] },
+      { kind: "checklist", id: "f", items: [{ text: "Item", done: false, note: payload, id: "one" }] },
+      { kind: "tabs", id: "g", tabs: [{ label: "Tab", id: "one", summary: payload }] },
       {
         kind: "markdown",
         id: "b",
@@ -104,7 +107,8 @@ describe("native dashboard", () => {
     );
     expect(html).toContain("<li>");
     expect(html).toContain("<table>");
-    expect(html.match(/&lt;script&gt;/g)).toHaveLength(4);
+    expect(html.match(/&lt;script&gt;/g)).toHaveLength(7);
+    expect(html).not.toMatch(/NaN|Infinity/);
     expect(html).not.toMatch(/<(img|script|iframe|a)\b/);
   });
   it("surgically replaces the commented metric and leaves all other blocks intact", async () => {
@@ -179,4 +183,51 @@ it("keeps Mihari drafts separate from saved preview routines and hashes edited s
     codeScript: { language: "python", source: "print(42)" }
   });
   expect(edited.codeScript?.scriptHash).not.toBe(draft.scriptHash);
+});
+
+it("preserves checklist and tab identities through surgical edits and validates chart data", () => {
+  const targets = { routines: [], tools: [] };
+  const data = new FormData();
+  for (const [name, value] of Object.entries({
+    edit: "on", comment: "Revised", xkind: "checklist", xentries: "1", xentries1id: "saved",
+    xentries1text: "Map", xentries1note: "Trail", xentries1done: "on"
+  })) data.set(name, value);
+  expect(commentRequest(data, "x", targets).updatedBlock).toMatchObject({
+    kind: "checklist", items: [{ id: "saved", text: "Map", note: "Trail", done: true }]
+  });
+  data.set("xkind", "tabs");
+  data.set("xentries1label", "North");
+  data.set("xentries1rows", "a");
+  data.set("xentries1rowsalabel", "Start");
+  data.set("xentries1rowsavalue", "Gate");
+  expect(commentRequest(data, "x", targets).updatedBlock).toMatchObject({
+    kind: "tabs", tabs: [{ id: "saved", label: "North", rows: [{ label: "Start", value: "Gate" }] }]
+  });
+  data.set("xkind", "chart");
+  data.set("xchartType", "line");
+  data.set("xentries1value", "-2.5");
+  data.set("xentries1tone", "warning");
+  data.set("xunit", "km");
+  expect(buildBlock(data, "x", targets)).toMatchObject({
+    kind: "chart", chartType: "line", unit: "km", series: [{ label: "North", value: -2.5, tone: "warning" }]
+  });
+  data.set("xentries1value", "Infinity");
+  expect(() => buildBlock(data, "x", targets)).toThrow();
+});
+
+it("keeps preview pins and completed items in the same in-memory workspace", async () => {
+  const api = previewControls();
+  const page = await api.createPage({
+    botId: "azusa", title: "Local", icon: "list",
+    blocks: [{ kind: "checklist", id: "b", items: [{ id: "i", text: "Finish", done: false }] }]
+  });
+  expect((await previewToday(api)).activeChecklists).toHaveLength(1);
+  await api.patchPage(page.id, { pinnedToToday: true, icon: null });
+  await api.togglePageChecklist(page.id, { blockId: "b", itemId: "i", done: true });
+  const snapshot = await previewToday(api);
+  expect(snapshot.activeChecklists[0]?.doneCount).toBe(1);
+  expect(snapshot.pinnedPages[0]?.id).toBe(page.id);
+  await api.patchPage(page.id, { pinnedToToday: false });
+  expect((await previewToday(api)).activeChecklists).toHaveLength(0);
+  expect((await previewToday(previewControls())).pinnedPages).toEqual([]);
 });

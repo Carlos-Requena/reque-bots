@@ -2,17 +2,23 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Check, Download, RefreshCw } from "lucide-react";
 import {
   BotMemoryCategorySchema,
+  MemoryLayerSchema,
+  type DistillMemoryResult,
+  type MemoryLayer,
+  type MemorySearchResult,
   type BotMemoryCategory,
   type ReviewKnowledgeRequest
 } from "@requena-bots/shared";
 import { daemonOrigin, type Connection, type Daemon } from "./daemonClient.js";
 import { themes, type Theme } from "./preferences.js";
 import { describe, providers, type Workspace } from "./useWorkspace.js";
+import { BotMark } from "./Avatar.js";
 import { ShortcutCard } from "./ShortcutCard.js";
 import { DeviceJoin, DeviceManager } from "./Pairing.js";
 import { Plugins } from "./Plugins.js";
 import { Providers, Routing } from "./Providers.js";
-import { SchedulerStatus, Tabs } from "./Controls.js";
+import { Automations } from "./Automations.js";
+import { SchedulerStatus, Tabs, useResource, Confirm, Editor, text } from "./Controls.js";
 import { tokenLabel } from "./preview.js";
 
 export interface SettingsProps {
@@ -26,7 +32,7 @@ export interface SettingsProps {
 }
 
 export function Settings({ workspace: w, connection, remember, connect, theme, setTheme, children }: SettingsProps) {
-  const tabs = ["General", "Plugins", "Providers", "Fallback"] as const;
+  const tabs = ["General", "Plugins", "Automations", "Memory", "Providers", "Fallback"] as const;
   const [tab, select] = useState<(typeof tabs)[number]>("General");
   const props = { w, settings: () => select("General") };
   const [url, setUrl] = useState(connection.url);
@@ -38,6 +44,12 @@ export function Settings({ workspace: w, connection, remember, connect, theme, s
       <Tabs active={tab} items={tabs} select={select} />
       {tab !== "General" && w.connecting ? (
         <small role="status">Connecting…</small>
+      ) : tab === "Automations" ? (
+        <Automations {...props} />
+      ) : tab === "Memory" ? (
+        <Online workspace={w} settings={props.settings}>
+          {(api) => <Memory api={api} workspace={w} />}
+        </Online>
       ) : tab === "Plugins" ? (
         <Plugins {...props} />
       ) : tab === "Providers" ? (
@@ -154,62 +166,61 @@ export function Settings({ workspace: w, connection, remember, connect, theme, s
   );
 }
 
-function useResource<T>(load: () => Promise<T>, source: Daemon, botId?: string) {
-  const [data, setData] = useState<T>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [version, refresh] = useState(0);
+const layers = { long_term: "Long-term", daily: "Daily" };
+
+function LayerSelect({ value }: { value: MemoryLayer }) {
+  return <label>Layer<select name="layer" defaultValue={value}>
+    {MemoryLayerSchema.options.map((item) => <option key={item} value={item}>{layers[item]}</option>)}
+  </select></label>;
+}
+
+function MemorySearch({ api, layer, version }: {
+  api: Daemon; layer: MemoryLayer | undefined; version: number;
+}) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<MemorySearchResult[]>();
+  const [error, fail] = useState("");
+  const q = query.trim();
   useEffect(() => {
+    fail("");
+    setResults(undefined);
+    if (!q) return;
     let active = true;
-    setLoading(true);
-    setError("");
-    void load()
-      .then((result) => {
-        if (active) setData(result);
-      })
-      .catch((failure: unknown) => {
-        if (active) setError(describe(failure));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+    const timer = window.setTimeout(() => {
+      void api.searchMemory(q, undefined, layer).then((items) => {
+        if (active) setResults(items);
+      }).catch((failure: unknown) => {
+        if (active) fail(describe(failure));
       });
+    }, 180);
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [source, botId, version]);
-  async function change(action: () => Promise<unknown>) {
-    if (loading) return;
-    setLoading(true);
-    try {
-      await action();
-      refresh((n) => n + 1);
-    } catch (failure) {
-      setError(describe(failure));
-      setLoading(false);
-    }
-  }
-  return {
-    data,
-    loading,
-    change,
-    feedback: (
-      <>
-        {loading && <small role="status">Loading…</small>}
-        {error && (
-          <div role="alert">
-            {error}{" "}
-            <button className="pill" onClick={() => refresh((n) => n + 1)}>
-              Retry
-            </button>
-          </div>
-        )}
-      </>
-    )
-  };
+  }, [q, api, layer, version]);
+  return <>
+    <input type="search" aria-label="Search memory" placeholder="Search memory" maxLength={500}
+      value={query} onInput={(e) => setQuery(e.currentTarget.value)} />
+    {q && <section className="stack" aria-label="Memory matches">
+      {error ? <small role="alert">{error}</small> :
+        <small role="status">{results ? results.length + " matches" : "Searching…"}</small>}
+      {results?.map((item) => <article key={JSON.stringify([item.scope, item.botId, item.id])} className="item">
+        <small>{item.scope === "account" ? "About you · " + item.key :
+          item.botId + " · " + layers[item.layer ?? "long_term"]}</small>
+        <p>{item.snippet}</p>
+      </article>)}
+    </section>}
+  </>;
 }
 
 export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspace }) {
-  const { data, loading, change, feedback } = useResource(() => api.memory(w.bot.id), api, w.bot.id);
+  const { data, loading, change, feedback, version, reload } = useResource(async () => {
+    const [memory, proposals] = await Promise.all([api.memory(w.bot.id), api.memoryProposals().catch(() => null)]);
+    return { ...memory, proposals: proposals?.filter((p) => p.status === "pending") };
+  }, api, w.bot.id);
+  const [filter, setFilter] = useState<"All" | "Long-term" | "Daily">("All");
+  const layer = filter === "All" ? undefined : filter === "Daily" ? "daily" : "long_term";
+  const [report, setReport] = useState<DistillMemoryResult>();
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   const [category, setCategory] = useState<BotMemoryCategory>("preference");
@@ -221,6 +232,38 @@ export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspac
   }
   return (
     <div className="stack">
+      <MemorySearch api={api} layer={tab === "Bot" ? layer : undefined} version={version} />
+      {feedback}
+      {data && !data.proposals && <div className="row">
+        <small role="alert">Memory proposals unavailable.</small>
+        <button className="pill" onClick={reload} disabled={loading}>Retry</button>
+      </div>}
+      {!!data?.proposals?.length && <section className="stack">
+        <h3>Memory proposals</h3>
+        {data.proposals.map((proposal) => <article key={proposal.id} className="widget stack">
+          <small>{proposal.scope === "account" ? "About you · " + proposal.key :
+            proposal.botId + " · " + layers[proposal.layer]}</small>
+          <p>{proposal.content}</p>
+          <div className="actions">
+            <button className="primary" disabled={loading}
+              onClick={() => change(() => api.acceptMemoryProposal(proposal.id))}>Save</button>
+            <button className="pill" disabled={loading}
+              onClick={() => change(() => api.dismissMemoryProposal(proposal.id))}>Dismiss</button>
+          </div>
+        </article>)}
+      </section>}
+      <article className="widget stack evening">
+        <div className="actions">
+          <BotMark appearance={w.bot.appearance} character="azusa-sleepy" />
+          <div><h3>Evening check-in</h3><small>Move {w.bot.name}’s daily notes into long-term memory.</small></div>
+        </div>
+        <button className="pill" disabled={loading} onClick={() => change(async () => {
+          setReport(undefined);
+          setReport(await api.distillMemory({ botId: w.bot.id, mode: "commit" }));
+          void w.refreshToday();
+        })}>Distill daily notes</button>
+        {report && <div role="status"><b>Notes distilled · {report.distilledDailyCount}</b><p>{report.summary}</p></div>}
+      </article>
       <div className="segment">
         {["About you", "Bot", "Knowledge"].map((t) => (
           <button key={t} onClick={() => setTab(t)} aria-pressed={tab === t}>
@@ -228,22 +271,28 @@ export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspac
           </button>
         ))}
       </div>
-      {feedback}
       {tab === "About you" && (
         <>
           <h3>Level 1 · Shared across bots</h3>
           {data?.account.map((fact) => (
-            <button
-              key={fact.key}
-              className="item"
+            <article key={fact.key} className="item stack">
+            <button className="fact"
               onClick={() => {
                 setKey(fact.key);
                 setValue(fact.value);
               }}
             >
               <b>{fact.key}</b>
-              <p>{fact.value}</p>
+              <span>{fact.value}</span>
             </button>
+            <Confirm onConfirm={() => change(async () => {
+              await api.deleteAccountMemory(fact.key);
+              if (key === fact.key) {
+                setKey("");
+                setValue("");
+              }
+            })} />
+            </article>
           ))}
           <form
             className="stack"
@@ -285,22 +334,37 @@ export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspac
       {tab === "Bot" && (
         <>
           <h3>Level 2 · {w.bot.name}</h3>
-          {data?.bots.map((m) => (
-            <div key={m.id} className="item">
-              <small>{m.category.replace("_", " ")}</small>
+          <Tabs items={["All", "Long-term", "Daily"]} active={filter} select={setFilter} />
+          {data?.bots.filter((m) => !layer || (m.layer ?? "long_term") === layer).map((m) => (
+            <article key={m.id} className="item stack">
+              <div className="row">
+                <small>{m.category.replace("_", " ")}</small>
+                <span className="badge">{layers[m.layer ?? "long_term"]}</span>
+              </div>
               <p>{m.content}</p>
-            </div>
+              <div className="actions wrap">
+                <Editor title="Edit" submit={(form) => change(() => api.patchBotMemory(w.bot.id, m.id, {
+                  content: text(form, "content"), layer: MemoryLayerSchema.parse(form.get("layer"))
+                }))}>
+                  <LayerSelect value={m.layer ?? "long_term"} />
+                  <label>Memory<textarea name="content" required maxLength={4000} defaultValue={m.content} /></label>
+                </Editor>
+                <Confirm onConfirm={() => change(() => api.deleteBotMemory(w.bot.id, m.id))} />
+              </div>
+            </article>
           ))}
           <form
             className="stack"
             onSubmit={(e) => {
               e.preventDefault();
+              const form = new FormData(e.currentTarget);
               void change(async () => {
-                await api.addMemory(w.bot.id, category, content);
+                await api.addMemory(w.bot.id, category, content, MemoryLayerSchema.parse(form.get("layer")));
                 setContent("");
               });
             }}
           >
+            <LayerSelect key={filter} value={layer ?? "long_term"} />
             <label>
               Category
               <select

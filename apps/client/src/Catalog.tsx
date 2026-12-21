@@ -248,7 +248,7 @@ function PluginRow({ entry, api, actions, secrets }: Pick<CatalogProps, "api" | 
         </span>
       </button>
       {open && (connected ? (
-        <small>Manage this connection in Settings → Advanced → Plugins &amp; Security.</small>
+        <small>Manage this connection in Settings → General → Advanced → Plugins &amp; Security.</small>
       ) : !api || !actions ? (
         <small>Connect a daemon in Settings to set up {name}.</small>
       ) : (

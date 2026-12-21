@@ -2,9 +2,10 @@ import { useState } from "react";
 import { Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed } from "lucide-react";
 import {
   BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
-  CameoArtifactSchema, GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
+  PageArtifactSchema, type PageArtifact, CameoArtifactSchema, GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
   type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
+import { PageIcon } from "./PageBlocks.js";
 import { FileCard, GeneratedChip } from "./ChatFiles.js";
 import { BotMark } from "./Avatar.js";
 import { Faces } from "./Groups.js";
@@ -206,12 +207,26 @@ function CameoCard({ cameo, w }: { cameo: CameoArtifact; w: Workspace }) {
   );
 }
 
-type Artifact = UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
+function PageCard({ page, open }: { page: PageArtifact; open: ((id: string) => void) | undefined }) {
+  return <button type="button" className="page-card" onClick={() => open?.(page.pageId)}>
+    <PageIcon name={page.icon} />
+    <span><strong>{page.title}</strong><small>{page.summary}</small>
+      <small>{page.blockCount} {page.blockCount === 1 ? "block" : "blocks"}
+        {page.pinnedToToday && <span className="badge">Pinned to Today</span>}
+      </small>
+    </span>
+    <span>Open panel <ChevronRight /></span>
+  </button>;
+}
 
-export function ArtifactCard({ artifact, workspace, settled, disabled, reply }: {
+type Artifact = PageArtifact | UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
+
+export function ArtifactCard({ artifact, workspace, settled, disabled, reply, openPage }: {
+  openPage?: ((id: string) => void) | undefined;
   artifact: Artifact; workspace: Workspace; settled: boolean; disabled: boolean; reply: (text: string) => void;
 }) {
   switch (artifact.kind) {
+    case "page": return <PageCard page={artifact} open={openPage} />;
     case "file": return <FileCard file={artifact.file} preview={artifact.preview} w={workspace} />;
     case "cameo": return <CameoCard cameo={artifact} w={workspace} />;
     case "plan": return <PlanCard plan={artifact} workspace={workspace} />;
@@ -316,18 +331,20 @@ interface Row {
 }
 
 function isGeneratedAction(kind: Message["actionKind"]) {
-  return kind === "file_create" || kind === "ask_bot" || kind === "delegate_to_bot";
+  return kind === "page_create" || kind === "file_create" || kind === "ask_bot" || kind === "delegate_to_bot";
 }
 
 function generatedArtifact(message: Message) {
   const { result, actionKind, content } = message;
   if (!isGeneratedAction(actionKind)) return null;
-  const server = actionKind === "file_create" ? "files" : "bots";
-  const tool = actionKind === "file_create" ? "create" : actionKind;
+  const server = actionKind === "page_create" ? "pages" : actionKind === "file_create" ? "files" : "bots";
+  const tool = server === "bots" ? actionKind : "create";
   const { title, status, output } = toolInfo({ content });
   if (status !== "completed" || title !== server + "." + tool) return null;
   if (result && (result.status !== "completed" || result.kind !== actionKind ||
     result.serverId !== server || result.toolName !== tool || result.message.actionKind !== actionKind ||
+    result.message.role !== "tool" || result.sessionId !== message.sessionId || result.turnId !== message.turnId ||
+    result.message.turnId !== message.turnId || result.message.sessionId !== message.sessionId ||
     result.message.id !== message.id || result.message.content !== content)) return null;
   let body: unknown;
   try {
@@ -335,6 +352,7 @@ function generatedArtifact(message: Message) {
   } catch {
     return null;
   }
+  if (actionKind === "page_create") return PageArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "file_create") {
     const artifact = GeneratedFileArtifactSchema.safeParse(body).data;
     return artifact?.file.sessionId === message.sessionId && artifact.file.turnId === message.turnId ? artifact : null;

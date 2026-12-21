@@ -1,6 +1,7 @@
 # Multi-Bot Handoffs, Skills, Routines, Opt-In Proactivity & Pages
 
 ## Entry Points
+- Daily UI in `apps/client/src/Today.tsx`, `apps/client/src/PageBlocks.tsx`, `apps/client/src/Automations.tsx` and `apps/client/src/ChatBlocks.tsx`. The client uses `apps/client/src/daemonClient.ts` and `apps/client/src/governed.ts` for authenticated calls and `apps/client/src/previewControls.ts` for local preview.
 - **Multi-bot handoffs**: `packages/control-plane/src/handoff.ts`, `packages/control-plane/src/durable.ts`
 - **Declarative Skills**: `packages/shared/src/skills.ts`, `packages/control-plane/src/skills.ts`
 - **Daily Skills Pack**: `packages/shared/src/daily-skills.ts` (nine templates), installed by `packages/control-plane/src/skills.ts`
@@ -30,9 +31,12 @@
 
 ## Finding pages
 
-Open **Panels** from the [sidebar or phone tabs](client-and-avatars.md). Choose **Panels** for the page grid or **Files** for generated downloads across chats. Select a panel tile to open the full-screen editor. **Pin to Today** saves the page ID on this device for the current daemon. Preview uses a separate set of pins.
+Open **Panels** from the [sidebar or phone tabs](client-and-avatars.md). Choose **Panels** for the page grid or **Files** for generated downloads across chats. Select a panel tile to open the full-screen editor. **Pin to Today** updates the daemon’s page record. Preview keeps pins only for the current session. Use **Add block** or **Comment / Surgical edit** for a checklist, chart or tabs. Refresh a linked panel to update its source. If a read needs approval, open Today, allow it and retry Refresh.
+
+Open **Settings → Automations** to switch between Routines, Proactivity, Web Watch and Skills. A watch starts with a public HTTPS URL and an interval of at least five minutes. Check now saves the baseline on first use and shows later differences. Skills lists the nine templates and marks installed copies. The original Advanced entries remain available.
 
 ## Verification
+- Client tests in `apps/client/src/handoff.test.tsx`, `apps/client/src/ChatBlocks.test.tsx` and `apps/client/src/Controls.test.tsx` exercise pages, approvals, notifications, watches, templates and artifact provenance.
 - Unit/integration suites: `packages/shared/src/automation.test.ts`, `packages/control-plane/src/automation.test.ts`, `packages/control-plane/src/code-mode.test.ts`, `apps/daemon/src/scheduler.test.ts`, `apps/daemon/src/automation-routes.test.ts`.
 - Daily app suites: `packages/shared/src/pages.test.ts`, `packages/control-plane/src/pages-v2.test.ts`, `packages/control-plane/src/web-watch.test.ts`, `packages/control-plane/src/memory-v2.test.ts` (also the Daily Skills Pack and notifications), `apps/daemon/src/daily-routes.test.ts`. Web pages are simulated; no real site has been watched.
 - End-to-end verification: `pnpm verify:e2e -- --json`.
