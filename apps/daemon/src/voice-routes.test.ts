@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { ProviderRegistry, VoiceError, type VoiceEngines } from "@requena-bots/providers";
 import {
   MAX_VOICE_AUDIO_BYTES,
+  PairingClaimResponseSchema,
+  PairingPollResponseSchema,
+  PairingStartResponseSchema,
   SpeakResponseSchema,
   SwitchVoiceCharacterResponseSchema,
   VoiceCharactersResponseSchema,
@@ -103,6 +106,30 @@ describe("voice routes", () => {
     expect((await call("/api/voice/characters", undefined, "wrong")).status).toBe(401);
     expect((await call("/api/voice/character", { character: "azusa" }, "wrong")).status).toBe(401);
     expect(calls).toEqual(["switch:mihari", "switch:mio"]);
+  });
+
+  it("serves every voice route to a paired phone with its own token", async () => {
+    const calls: string[] = [];
+    const call = await start(calls);
+    const { ticket, id } = PairingStartResponseSchema.parse(await (await call("/api/pairing/start", {})).json());
+    const { code, pollToken } = PairingClaimResponseSchema.parse(await (await call("/api/pairing/claim", { ticket, name: "iPhone" }, "")).json());
+    expect((await call("/api/pairing/approve", { id, code })).status).toBe(200);
+    const paired = PairingPollResponseSchema.parse(await (await call("/api/pairing/poll", { pollToken }, "")).json());
+    if (paired.status !== "approved") throw new Error("The pairing was not approved.");
+    expect(paired.token).not.toBe(TOKEN);
+    expect((await call("/api/pairing", undefined, paired.token)).status).toBe(403);
+    const phone = async (path: string, body?: unknown): Promise<unknown> => {
+      const response = await call(path, body, paired.token);
+      expect(response.status, path).toBe(200);
+      return response.json();
+    };
+    const audio = Buffer.from("RIFF fake wav payload").toString("base64");
+    expect(VoiceStatusSchema.parse(await phone("/api/voice/status")).activeCharacter).toBe("azusa");
+    expect(VoiceCharactersResponseSchema.parse(await phone("/api/voice/characters")).characters).toHaveLength(1);
+    expect(SwitchVoiceCharacterResponseSchema.parse(await phone("/api/voice/character", { character: "azusa" })).activeCharacter).toBe("azusa");
+    expect(await phone("/api/voice/transcribe", { audio, language: "es" })).toMatchObject({ text: "hola" });
+    expect(SpeakResponseSchema.parse(await phone("/api/voice/speak", { text: "はい", voice: "azusa" })).durationMs).toBe(640);
+    expect(calls).toEqual(["switch:azusa", "transcribe:21:es", "speak:はい:azusa:neutral"]);
   });
 
   it("reports a broken characters.json as an engine error", async () => {

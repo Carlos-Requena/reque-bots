@@ -202,6 +202,7 @@ export function createCall(deps: CallDeps) {
     async start() {
       deps.onState(state);
       try {
+        player.unlock?.();
         const opened = await deps.openMicrophone(onFrame);
         if (state.phase === "ended") {
           opened.stop();

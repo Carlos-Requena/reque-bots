@@ -5,6 +5,7 @@
 - **Local engines**: `packages/providers/src/voice.ts`, `packages/providers/src/voice-engine.ts`
 - **Characters and prompts on disk**: `packages/providers/src/voice-registry.ts`
 - **Speech and conversion providers**: `packages/providers/src/voice-providers.ts`
+- **Python workers**: `scripts/rvc-worker/server.py`, `scripts/rvc-worker/rvc_models.py`, `scripts/fish-worker/server.py`
 - **Daemon routes**: `apps/daemon/src/voice-routes.ts`
 - **Prompt**: `packages/control-plane/src/prompt.ts`
 - **Client pipeline**: `apps/client/src/voice/audio.ts`, `apps/client/src/voice/devices.ts`, `apps/client/src/voice/call.ts`, `apps/client/src/voice/useVoice.ts`
@@ -38,10 +39,10 @@ Azusa's base avoids whispered styles, because RVC needs a stable pitch. Other 3D
 
 `speak()` picks one route per character:
 
-1. `fallback_direct_tts.enabled`: `GptSovitsTtsProvider` posts to `/tts` on your GPT-SoVITS server and returns its WAV. VOICEVOX and RVC are not used.
+1. `fallback_direct_tts.enabled`: `GptSovitsTtsProvider` posts to `/tts` and returns the finished WAV. VOICEVOX and RVC are not used. With an `endpoint`, it calls your own server. Without one, the daemon starts its direct speech worker on first use and stops it on close. `engine` is `gpt-sovits` or `fish-speech-mlx`. For `fish-speech-mlx`, and for any managed worker, a missing `ref_audio_path` file makes the character unavailable.
 2. Otherwise `VoicevoxTtsProvider` makes the base speech. If `rvc.enabled`, `RvcVoiceConverter` changes its timbre; if not, the base speech is returned untouched. Both speech providers implement `TTSProvider`, and the converter implements `VoiceConverter`.
 
-The converter talks to a persistent RVC worker: `GET /health`, `POST /load` with `character_id`, `pth_path` and `index_path` (empty if there is none), and `POST /convert` with the WAV as the body and the RVC settings in the query. This repository does not ship that worker yet. One queue runs every load and conversion. The model loads again only when the character, its files or the managed worker process change, or after a failure. If you restart your own `REQUENA_RVC_URL` server, the first phrase may fail before the model loads again.
+The converter talks to a persistent RVC worker: `GET /health`, `POST /load` with `character_id`, `pth_path` and `index_path` (empty if there is none), and `POST /convert` with the WAV as the body and the RVC settings in the query. One queue runs every load and conversion. The model loads again only when the character, its files or the managed worker process change, or after a failure. If the worker answers 409 because it restarted and lost its model, the converter loads the model and repeats that phrase once.
 
 If RVC fails, the phrase fails with a clear error. With `REQUENA_RVC_FALLBACK_TO_BASE=1` the base voice plays instead, and the converter status reports it. The status checks the RVC setup and model files live, so a repair shows at once. A worker failure marks only its own character, until RVC works again or you switch to a character without RVC. A phrase that fails does not change the active character.
 
@@ -49,13 +50,36 @@ If RVC fails, the phrase fails with a clear error. With `REQUENA_RVC_FALLBACK_TO
 | --- | --- |
 | `REQUENA_VOICE_CHARACTERS_FILE` | Another path for `characters.json` |
 | `REQUENA_RVC_URL` | An RVC worker that is already running; it wins over the command |
-| `REQUENA_RVC_COMMAND` | The executable to start on first use, with `--host 127.0.0.1 --port <port>`. No arguments; a relative path starts at `REQUENA_RVC_DIR` |
+| `REQUENA_RVC_COMMAND` | The executable to start on first use, with `--host 127.0.0.1 --port <port>`. No arguments; a relative path starts at `REQUENA_RVC_DIR`. Default: `~/.requena-bots/voice/rvc/run`, if it exists |
 | `REQUENA_RVC_DIR` | Working folder of that command |
+| `REQUENA_DIRECT_TTS_COMMAND` | The same for direct speech without an `endpoint`. Default: `~/.requena-bots/voice/fish/run`, if it exists |
+| `REQUENA_DIRECT_TTS_DIR` | Working folder of that command |
 | `REQUENA_RVC_FALLBACK_TO_BASE` | `1` plays the base voice when RVC fails |
 
-RVC and GPT-SoVITS addresses must be `http://` on loopback, without a user, password, query or fragment, and redirects are refused, so audio cannot leave the Mac.
+RVC and direct speech addresses must be `http://` on loopback, without a user, password, query or fragment, and redirects are refused, so audio cannot leave the Mac.
 
 `GET /api/voice/characters` lists each character with its readiness. `POST /api/voice/character` with `{ "character": "<id>" }` loads its model ahead of time; one caller may run one switch at a time. When a call starts, the client loads its voice without delaying the microphone; only a call with Mio reads the list first. Ending or restarting a call cancels a load or a turn that has not been sent yet.
+
+## Python workers
+
+Both workers bind to loopback only, unless you start them by hand with `--allow-remote`. Each one runs its model on a single thread, so requests queue, and answers 24 kHz mono PCM16 WAV.
+
+**RVC** (`scripts/rvc-worker/server.py`) runs RVC v1 and v2 models with PyTorch on MPS, or on the CPU without it. It needs no `fairseq`: ContentVec comes from `transformers`. The pitch method is `rmvpe` or `fcpe`; `pm`, `harvest` and `crepe` use `fcpe` with a warning. Checkpoints load with `weights_only`, so a downloaded `.pth` cannot run code. Run `scripts/rvc-worker/setup.sh` from the checkout you keep, because it links `~/.requena-bots/voice/rvc/run` to that checkout. It also creates `rvc-venv` and downloads ContentVec, RMVPE and the Azusa model.
+
+**Fish Audio S2 Pro** (`scripts/fish-worker/server.py`) speaks through `mlx-audio` in the voice of `ref_audio_path`, and encodes each clip once. To install it, create `~/.requena-bots/voice/fish-venv` with Python 3.12 and `scripts/fish-worker/requirements.txt`, then link `~/.requena-bots/voice/fish/run` to `scripts/fish-worker/run`. Start it once by hand to download the model (about 6.3 GB), because the daemon waits only 60 s for a worker to start. Then set the character:
+
+```json
+"fallback_direct_tts": {
+  "enabled": true,
+  "engine": "fish-speech-mlx",
+  "ref_audio_path": "./models/fish/azusa/azusa_ref_short.wav",
+  "prompt_text": "<exact transcript of the clip>"
+}
+```
+
+On an M4 Pro, RVC converts a 4 s phrase in about 0.3 s. Fish takes about 1.3 to 1.7 times the length of the speech, so long replies pause between sentences, and a sentence of more than about 18 s can reach the 30 s limit. The first Fish phrase also waits about 20 s for the model, because choosing a character does not start the direct speech worker.
+
+A managed worker gets only the provider environment allowlist. `REQUENA_RVC_PYTHON`, `REQUENA_RVC_HUBERT_DIR`, `REQUENA_FISH_PYTHON` and `REQUENA_FISH_MODEL` therefore work only when you start the worker by hand, or when your own launcher script sets them.
 
 ## In chat
 
@@ -72,7 +96,9 @@ The daemon starts each engine on first use, on a free loopback port, in its own 
 - `whisper-server` from Homebrew `whisper-cpp`, with the model in `~/.requena-bots/voice/whisper/`.
 - The native VOICEVOX engine 0.26.2 for Apple Silicon in `~/.requena-bots/voice/voicevox/macos-arm64/`. No Docker is needed. Credit the voices as "VOICEVOX:<character>" wherever they are published.
 
-The voice routes follow the chat routes: any authenticated caller, including a paired iPhone, may use them. Audio never leaves the Mac. The app asks for the microphone through `NSMicrophoneUsageDescription` on macOS and iOS.
+The voice routes follow the chat routes: any authenticated caller, including a paired iPhone, may use all five with its own device token. Engines and models run only on the Mac. A paired iPhone exchanges the call audio with the daemon.
+
+On iOS, audio output starts suspended. `call.start()` runs `player.unlock()` before it asks for the microphone, which resumes the `AudioContext` (or `webkitAudioContext`) and plays one silent sample. `apps/client/src/VoiceCall.tsx` starts the call after it checks the engines, so this runs shortly after the tap, not inside it. Playback also tries to resume before each sentence. The app asks for the microphone through `NSMicrophoneUsageDescription` on macOS and iOS.
 
 Limits:
 - The daemon admits at most 2 transcriptions and 4 syntheses at once. One caller (a bearer token) gets 1 and 2 of them. It checks this before reading the body and answers 429 rather than queueing.
@@ -86,4 +112,4 @@ The client synthesises one sentence at a time, the next while the current one pl
 
 `apps/client/src/VoiceCall.test.tsx` checks the saved model, the companion's emotion, speech-pause and approval signals, subtitles, microphone states, activity, setup hints and draft insertion. On iPhone, check both themes, the keyboard and safe areas. On desktop, tab through the call and press Escape to return focus to chat.
 
-Run `pnpm check`. `packages/shared/src/voice.test.ts` streams replies in several chunk sizes. `packages/providers/src/voice.test.ts` starts stand-in engines, transcribes and synthesises, and checks that they stop. It also covers `characters.json`, prompts, RVC and GPT-SoVITS with fake servers. `apps/daemon/src/voice-routes.test.ts` covers authentication, size limits and error mapping. `apps/client/src/voice/voice.test.ts` drives a whole call with fakes, including mute, empty transcripts and interruption. For a live check, start a daemon with a scratch database, call `/api/voice/speak` for each companion, convert the WAV to 16 kHz and transcribe it back. Microphone capture inside the Tauri app and on iPhone must be checked by hand.
+Run `pnpm check`. `packages/shared/src/voice.test.ts` streams replies in several chunk sizes. `packages/providers/src/voice.test.ts` starts stand-in engines, transcribes and synthesises, and checks that they stop. It also covers `characters.json`, prompts, RVC and direct speech with fake servers. The Python workers have no automated tests: start one by hand and send it a WAV or a sentence. `apps/daemon/src/voice-routes.test.ts` covers authentication, a paired phone on every route, size limits and error mapping. `apps/client/src/voice/voice.test.ts` drives a whole call with fakes, including mute, empty transcripts and interruption. For a live check, start a daemon with a scratch database, call `/api/voice/speak` for each companion, convert the WAV to 16 kHz and transcribe it back. Microphone capture inside the Tauri app and on iPhone must be checked by hand.

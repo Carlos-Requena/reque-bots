@@ -472,6 +472,59 @@ describe("browser devices", () => {
     }
   });
 
+  it.each(["AudioContext", "webkitAudioContext"])("unlocks %s output in the same task as the call start", async (name) => {
+    const log: string[] = [];
+    class FakeAudioContext {
+      state = "suspended";
+      sampleRate = 48_000;
+      destination = "speakers";
+      constructor() {
+        log.push("context");
+      }
+      createAnalyser = () => ({ fftSize: 0, connect() {} });
+      createBuffer = (channels: number, length: number, rate: number) => `silence:${channels}:${length}:${rate}`;
+      createBufferSource = () => ({
+        buffer: "",
+        connect: (target: string) => log.push("connect:" + target),
+        start(this: { buffer: string }) {
+          log.push("start:" + this.buffer);
+        }
+      });
+      resume = () => {
+        log.push("resume");
+        this.state = "running";
+        return Promise.reject(new Error("not in a gesture"));
+      };
+      close = async () => {};
+    }
+    vi.stubGlobal("AudioContext", undefined);
+    vi.stubGlobal(name, FakeAudioContext);
+    try {
+      let grant: (microphone: { rate: number; level: number; stop(): void }) => void = () => {};
+      const call = createCall({
+        openMicrophone: () => {
+          log.push("microphone");
+          return new Promise((resolve) => (grant = resolve));
+        },
+        createPlayer,
+        transcribe: async () => "",
+        speak: async () => new Uint8Array(new ArrayBuffer(0)),
+        send: async () => {},
+        onState: () => {}
+      });
+      expect(log).toEqual([]);
+      const started = call.start();
+      expect(log).toEqual(["context", "resume", "connect:speakers", "start:silence:1:1:48000", "microphone"]);
+      expect(call.state.phase).toBe("connecting");
+      grant({ rate: RATE, level: 0, stop: () => {} });
+      await started;
+      expect(call.state.phase).toBe("listening");
+      call.end();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("drops audio that finishes decoding after an interrupt", async () => {
     const started: string[] = [];
     let decoded: (buffer: { duration: number }) => void = () => {};

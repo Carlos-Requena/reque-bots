@@ -1,3 +1,13 @@
+function audioContextConstructor(): typeof AudioContext {
+  const { AudioContext: standard, webkitAudioContext: prefixed } = globalThis as {
+    readonly AudioContext?: typeof AudioContext;
+    readonly webkitAudioContext?: typeof AudioContext;
+  };
+  const constructor = standard ?? prefixed;
+  if (!constructor) throw new Error("This browser cannot play or record audio.");
+  return constructor;
+}
+
 export interface Microphone {
   readonly rate: number;
   readonly level: number;
@@ -15,7 +25,7 @@ export async function openMicrophone(onFrame: (frame: Float32Array) => void): Pr
     void context?.close().catch(() => undefined);
   };
   try {
-    context = new AudioContext();
+    context = new (audioContextConstructor())();
     const audio = context;
     const source = audio.createMediaStreamSource(stream);
     const processor = audio.createScriptProcessor(2048, 1, 1);
@@ -54,6 +64,7 @@ export async function openMicrophone(onFrame: (frame: Float32Array) => void): Pr
 export interface Player {
   readonly analyser: AnalyserNode | null;
   readonly playing: boolean;
+  unlock?(): void;
   enqueue(wav: Uint8Array<ArrayBuffer>): Promise<void>;
   stop(): void;
   close(): void;
@@ -62,6 +73,7 @@ export interface Player {
 /**
  * Plays WAV clips back to back through an AnalyserNode, so the 3D companion can lip-sync to the
  * real voice. `onIdle` fires when the queue drains.
+ * iOS keeps output suspended until a tap, so call `unlock` synchronously when one starts playback.
  */
 export function createPlayer(onIdle: () => void = () => {}): Player {
   let context: AudioContext | null = null;
@@ -71,7 +83,7 @@ export function createPlayer(onIdle: () => void = () => {}): Player {
   const sources = new Set<AudioBufferSourceNode>();
   function ensure() {
     if (!context) {
-      context = new AudioContext();
+      context = new (audioContextConstructor())();
       analyser = context.createAnalyser();
       analyser.fftSize = 1024;
       analyser.connect(context.destination);
@@ -84,6 +96,15 @@ export function createPlayer(onIdle: () => void = () => {}): Player {
     },
     get playing() {
       return sources.size > 0;
+    },
+    unlock() {
+      const { context: audio } = ensure();
+      if (audio.state !== "suspended") return;
+      void audio.resume().catch(() => undefined);
+      const silence = audio.createBufferSource();
+      silence.buffer = audio.createBuffer(1, 1, audio.sampleRate);
+      silence.connect(audio.destination);
+      silence.start();
     },
     async enqueue(wav) {
       const mine = epoch;

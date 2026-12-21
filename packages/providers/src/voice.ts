@@ -28,7 +28,8 @@ export { readWav, VoiceError, type WavInfo } from "./voice-engine.js";
 
 /**
  * Without `charactersFile`, only the built-in characters exist. `rvcUrl` connects to a running RVC
- * worker and wins over `rvcCommand`, the executable to start in `rvcDir`.
+ * worker and wins over `rvcCommand`, the executable to start in `rvcDir`. `directTtsCommand` starts the
+ * direct speech worker for characters whose `fallback_direct_tts` has no endpoint.
  */
 export interface VoiceEngineConfig {
   readonly whisperServer: string;
@@ -41,11 +42,24 @@ export interface VoiceEngineConfig {
   readonly rvcCommand?: string | undefined;
   readonly rvcDir?: string | undefined;
   readonly rvcFallbackToBase?: boolean | undefined;
+  readonly directTtsCommand?: string | undefined;
+  readonly directTtsDir?: string | undefined;
 }
 
-/** Defaults: Homebrew `whisper-server`, the large-v3-turbo model and the native VOICEVOX engine under `~/.requena-bots/voice`. */
+function launcher(dir: string, command: string | undefined, commandDir: string | undefined) {
+  const run = join(dir, "run");
+  const installed = command === undefined && existsSync(run);
+  return { command: installed ? run : command, dir: commandDir ?? (installed ? dir : undefined) };
+}
+
+/**
+ * Defaults: Homebrew `whisper-server`, and under `~/.requena-bots/voice` the large-v3-turbo model, the
+ * native VOICEVOX engine and, if they are installed, the `rvc/run` and `fish/run` workers.
+ */
 export function defaultVoiceConfig(env: Readonly<Record<string, string | undefined>> = process.env): VoiceEngineConfig {
   const root = join(env.HOME ?? homedir(), ".requena-bots", "voice");
+  const rvc = launcher(join(root, "rvc"), env.REQUENA_RVC_COMMAND, env.REQUENA_RVC_DIR);
+  const directTts = launcher(join(root, "fish"), env.REQUENA_DIRECT_TTS_COMMAND, env.REQUENA_DIRECT_TTS_DIR);
   return {
     whisperServer: env.REQUENA_WHISPER_SERVER ?? "whisper-server",
     whisperModel: env.REQUENA_WHISPER_MODEL ?? join(root, "whisper", "ggml-large-v3-turbo-q5_0.bin"),
@@ -54,9 +68,11 @@ export function defaultVoiceConfig(env: Readonly<Record<string, string | undefin
     requestTimeoutMs: 30_000,
     charactersFile: env.REQUENA_VOICE_CHARACTERS_FILE ?? join(root, "characters.json"),
     rvcUrl: env.REQUENA_RVC_URL,
-    rvcCommand: env.REQUENA_RVC_COMMAND,
-    rvcDir: env.REQUENA_RVC_DIR,
-    rvcFallbackToBase: env.REQUENA_RVC_FALLBACK_TO_BASE === "1"
+    rvcCommand: rvc.command,
+    rvcDir: rvc.dir,
+    rvcFallbackToBase: env.REQUENA_RVC_FALLBACK_TO_BASE === "1",
+    directTtsCommand: directTts.command,
+    directTtsDir: directTts.dir
   };
 }
 
@@ -92,7 +108,7 @@ export interface VoiceEngines {
 
 /**
  * Local speech-to-text (whisper.cpp server) and text-to-speech for voice calls and dictation. A
- * character speaks through VOICEVOX and then RVC if it is on, or directly through GPT-SoVITS.
+ * character speaks through VOICEVOX and then RVC if it is on, or directly through GPT-SoVITS or Fish Speech.
  * Everything runs only on this Mac, over loopback, and the managed engines start on first use.
  */
 export function createVoiceEngines(config: VoiceEngineConfig = defaultVoiceConfig()): VoiceEngines {

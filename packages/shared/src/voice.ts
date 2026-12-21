@@ -70,12 +70,13 @@ export const RvcCharacterConfigSchema = z
   .strict();
 export type RvcCharacterConfig = z.infer<typeof RvcCharacterConfigSchema>;
 
+/** Without `endpoint`, the daemon starts its own direct speech worker on a free loopback port. */
 export const FallbackDirectTtsConfigSchema = z
   .object({
     enabled: z.boolean(),
-    engine: z.literal("gpt-sovits"),
+    engine: z.enum(["gpt-sovits", "fish-speech-mlx"]),
     model_source: z.string().max(240).optional(),
-    endpoint: z.string().min(1).max(300),
+    endpoint: z.string().min(1).max(300).optional(),
     ref_audio_path: z.string().max(500).default(""),
     prompt_text: z.string().max(1000).default(""),
     prompt_lang: z.enum(["ja", "en", "zh", "ko"]).default("ja")

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+exec "${REQUENA_FISH_PYTHON:-$HOME/.requena-bots/voice/fish-venv/bin/python}" "$here/server.py" "$@"

@@ -456,6 +456,71 @@ require("node:http").createServer((req, res) => {
     expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["/load", "/convert", "/load", "/convert"]);
   }, 30_000);
 
+  it("loads the model again when a restarted external server answers 409, but only once per phrase", async () => {
+    const { file } = folder();
+    write(file, { azusa: character("azusa") });
+    let loaded = false;
+    let forgetful = false;
+    const rvc = await fakeServer((hit) => {
+      if (hit.path === "/load") loaded = !forgetful;
+      return hit.path === "/convert" && !loaded ? { status: 409 } : rvcAnswer(hit);
+    });
+    const engines = open(file, { rvcUrl: rvc.url });
+    await engines.speak("一。", "azusa", "neutral");
+    loaded = false;
+    expect(Buffer.from((await engines.speak("二。", "azusa", "neutral")).wav).equals(Buffer.from(rvcWav))).toBe(true);
+    expect(rvc.hits.map(({ path }) => path)).toEqual(["/load", "/convert", "/convert", "/load", "/convert"]);
+    expect(rvc.hits.at(-1)?.body.equals(baseWav)).toBe(true);
+    expect(engines.status().converter).toMatchObject({ ready: true });
+    loaded = false;
+    forgetful = true;
+    await expect(engines.speak("三。", "azusa", "neutral")).rejects.toThrow("RVC answered 409.");
+    expect(rvc.hits.slice(5).map(({ path }) => path)).toEqual(["/convert", "/load", "/convert"]);
+  }, 20_000);
+
+  it("starts a managed direct speech worker on demand and stops it on dispose", async () => {
+    const { dir, file } = folder();
+    const log = join(dir, "tts.log");
+    const command = script(
+      join(dir, "fake-fish"),
+      `${port}
+require("node:http").createServer((req, res) => {
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    if (req.url === "/health") return res.end("{}");
+    require("node:fs").appendFileSync(${JSON.stringify(log)}, req.url + " " + body + "\\n");
+    res.end(Buffer.from("${fakeWav}", "base64"));
+  });
+}).listen(port, "127.0.0.1");`
+    );
+    write(file, {
+      azusa: character("azusa", {
+        fallback_direct_tts: { enabled: true, engine: "fish-speech-mlx", ref_audio_path: "./ref.wav", prompt_text: "ねえ", prompt_lang: "ja" }
+      })
+    });
+    const engines = open(file, { directTtsCommand: "./fake-fish", directTtsDir: dir, voicevoxDir: join(root, "nowhere") });
+    await expect(engines.speak("はい。", "azusa", "neutral")).rejects.toMatchObject({ kind: "unavailable" });
+    expect(engines.status().speech.detail).toMatch(/^Reference audio of azusa not found/);
+    writeFileSync(join(dir, "ref.wav"), baseWav);
+    expect(open(file).status().speech).toMatchObject({ ready: false });
+    expect(engines.status().speech).toEqual({ ready: true, detail: "Starts on first use" });
+    expect(engines.characters().characters[0]).toMatchObject({ fallbackDirectTtsEnabled: true, ready: true });
+
+    expect(baseWav.equals((await engines.speak("はい。", "azusa", "neutral")).wav)).toBe(true);
+    expect(engines.status().speech).toEqual({ ready: true, detail: "Running" });
+    const [path, body] = readFileSync(log, "utf8").trim().split(/ (.*)/s);
+    expect(path).toBe("/tts");
+    expect(JSON.parse(body ?? "")).toEqual({
+      text: "はい。", text_lang: "ja", ref_audio_path: join(dir, "ref.wav"), prompt_text: "ねえ", prompt_lang: "ja"
+    });
+    const { spawnSync } = await import("node:child_process");
+    expect(spawnSync("pgrep", ["-f", command]).status).toBe(0);
+    await engines.dispose();
+    expect(spawnSync("pgrep", ["-f", command]).status).toBe(1);
+    await expect(engines.speak("はい。", "azusa", "neutral")).rejects.toMatchObject({ kind: "unavailable" });
+  }, 30_000);
+
   it("refuses engines that are not on this Mac and redirects to other servers", async () => {
     expect(assertLoopbackHttpUrl("http://localhost:9876/api/", "RVC")).toBe("http://localhost:9876/api");
     expect(assertLoopbackHttpUrl("http://[::1]:9876", "RVC")).toBe("http://[::1]:9876");
@@ -549,5 +614,23 @@ require("node:http").createServer((req, res) => {
     })).toMatchObject({
       charactersFile: "/v/c.json", rvcUrl: "http://127.0.0.1:9876", rvcCommand: "run", rvcDir: "/v/rvc", rvcFallbackToBase: true
     });
+  });
+
+  it("finds the installed RVC and direct speech workers unless the environment names others", () => {
+    const home = join(root, "home");
+    const voice = join(home, ".requena-bots", "voice");
+    const workers = (env = {}) => {
+      const { rvcCommand, rvcDir, directTtsCommand, directTtsDir } = defaultVoiceConfig({ HOME: home, ...env });
+      return [rvcCommand, rvcDir, directTtsCommand, directTtsDir];
+    };
+    expect(workers()).toEqual([undefined, undefined, undefined, undefined]);
+    for (const name of ["rvc", "fish"]) {
+      mkdirSync(join(voice, name), { recursive: true });
+      script(join(voice, name, "run"), "");
+    }
+    expect(workers()).toEqual([join(voice, "rvc", "run"), join(voice, "rvc"), join(voice, "fish", "run"), join(voice, "fish")]);
+    expect(workers({ REQUENA_RVC_COMMAND: "my-rvc", REQUENA_DIRECT_TTS_COMMAND: "./tts", REQUENA_DIRECT_TTS_DIR: "/v/tts" })).toEqual([
+      "my-rvc", undefined, "./tts", "/v/tts"
+    ]);
   });
 });

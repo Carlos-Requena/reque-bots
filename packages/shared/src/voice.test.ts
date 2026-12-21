@@ -5,6 +5,7 @@ import {
   BOT_ACTION_FENCE,
   createVoiceReplyParser,
   DEFAULT_VOICE_CHARACTERS_FILE,
+  FallbackDirectTtsConfigSchema,
   sanitizeSpoken,
   SendMessageRequestSchema,
   SpeakRequestSchema,
@@ -274,6 +275,16 @@ describe("voice contracts", () => {
     expect(file({ "Bad id": custom, megumin: custom }).success).toBe(false);
     expect(file({ megumin: { ...custom, extra: 1 } }).success).toBe(false);
     expect(file({ megumin: { ...custom, rvc: { enabled: true, protect: 0.9 } } }).success).toBe(false);
+  });
+
+  it("lets a direct speech voice omit the endpoint, so the daemon manages its worker", () => {
+    const managed = { enabled: true, engine: "fish-speech-mlx" };
+    expect(FallbackDirectTtsConfigSchema.parse(managed)).toEqual({ ...managed, ref_audio_path: "", prompt_text: "", prompt_lang: "ja" });
+    expect(FallbackDirectTtsConfigSchema.parse({ ...managed, engine: "gpt-sovits", endpoint: "http://127.0.0.1:9880" }).endpoint).toBe(
+      "http://127.0.0.1:9880"
+    );
+    for (const patch of [{ engine: "elevenlabs" }, { endpoint: "" }, { extra: 1 }])
+      expect(FallbackDirectTtsConfigSchema.safeParse({ ...managed, ...patch }).success).toBe(false);
   });
 
   it("ships valid defaults with RVC off and no whispered base voice", () => {

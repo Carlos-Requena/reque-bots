@@ -1,0 +1,12 @@
+faiss-cpu==1.16.1
+fastapi==0.168.3
+huggingface-hub==2.8.0
+librosa==1.0.1
+numpy==2.5.5
+scipy==1.18.1
+soundfile==0.14.0
+torch==2.16.0
+torchaudio==2.11.1
+torchfcpe==0.0.4
+transformers==5.27.1
+uvicorn==0.58.0

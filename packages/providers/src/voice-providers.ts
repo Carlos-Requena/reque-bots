@@ -119,42 +119,100 @@ export class VoicevoxTtsProvider implements TTSProvider {
   }
 }
 
-/** Finished speech from the owner's own GPT-SoVITS server, for characters with `fallback_direct_tts`. */
+interface WorkerCommand {
+  readonly name: string;
+  readonly command: string | undefined;
+  readonly dir: string | undefined;
+  readonly setupHint: string;
+}
+
+function workerSpec({ name, command, dir, setupHint }: WorkerCommand): EngineSpec {
+  const file = command?.includes("/") ? resolve(dir ?? ".", command) : (command ?? "");
+  return {
+    name,
+    missing() {
+      if (!file) return `${name} is not set up. ${setupHint}`;
+      if (dir && !existsSync(dir)) return `${name} folder not found at ${dir}.`;
+      return executable(file, buildChildEnvironment(process.env)) ? null : `${name} command not found at ${file}.`;
+    },
+    command: (port) => ({
+      file,
+      args: ["--host", "127.0.0.1", "--port", String(port)],
+      ...(dir ? { cwd: dir } : {})
+    }),
+    async ready(origin, signal) {
+      const response = await fetch(origin + "/health", { signal });
+      return response.ok;
+    }
+  };
+}
+
+const DIRECT_TTS_NAMES = { "gpt-sovits": "GPT-SoVITS", "fish-speech-mlx": "Fish Speech" } as const;
+
+export interface DirectTtsConfig extends EngineTimeouts {
+  readonly directTtsCommand?: string | undefined;
+  readonly directTtsDir?: string | undefined;
+}
+
+/**
+ * Finished speech for characters with `fallback_direct_tts`, from the owner's own server at `endpoint`
+ * or, without one, from the worker that this daemon starts. Both answer the GPT-SoVITS `POST /tts`.
+ */
 export class GptSovitsTtsProvider implements TTSProvider {
-  readonly name = "GPT-SoVITS";
+  readonly name = "Direct speech";
+  private readonly spec: EngineSpec;
+  private readonly engine: LocalEngine;
   private readonly closing = new AbortController();
 
-  constructor(private readonly config: Pick<EngineTimeouts, "requestTimeoutMs">) {}
+  constructor(private readonly config: DirectTtsConfig) {
+    this.spec = workerSpec({
+      name: this.name,
+      command: config.directTtsCommand,
+      dir: config.directTtsDir,
+      setupHint: "Set an endpoint or REQUENA_DIRECT_TTS_COMMAND."
+    });
+    this.engine = new LocalEngine(this.spec, config);
+  }
 
   status(character?: ResolvedVoiceCharacter): EngineStatus {
-    const problem = character ? problemOf(() => this.request(character)) : null;
-    return engineStatus(problem, "Uses the character's local server");
+    let managed = false;
+    const problem = character ? problemOf(() => (managed = this.request(character).origin === null)) : null;
+    if (!managed) return engineStatus(problem, "Uses the character's local server");
+    return engineStatus(this.spec.missing(), this.engine.running ? "Running" : "Starts on first use");
   }
 
   async synthesize(text: string, _emotion: VoiceEmotion, character: ResolvedVoiceCharacter): Promise<TtsSynthesisResult> {
-    const { url, voice } = this.request(character);
+    const { name, origin, voice } = this.request(character);
     return callEngine(
-      this.name,
-      url,
+      name,
+      `${origin ?? (await this.engine.ensure())}/tts`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text, ...voice }),
         signal: AbortSignal.any([this.closing.signal, AbortSignal.timeout(this.config.requestTimeoutMs)])
       },
-      (response) => readEngineWav(this.name, response)
+      (response) => readEngineWav(name, response)
     );
   }
 
   async dispose(): Promise<void> {
     this.closing.abort();
+    await this.engine.close();
   }
 
   private request({ id, config, refAudioPath }: ResolvedVoiceCharacter) {
     const direct = config.fallback_direct_tts;
-    if (!direct) throw new VoiceError("unavailable", `${id} has no ${this.name} voice.`);
+    if (!direct) throw new VoiceError("unavailable", `${id} has no direct speech voice.`);
+    const { endpoint, engine } = direct;
+    const name = DIRECT_TTS_NAMES[engine];
+    const origin = endpoint === undefined ? null : assertLoopbackHttpUrl(endpoint, `The ${name} endpoint of ${id}`);
+    const readsClipHere = engine === "fish-speech-mlx" || origin === null;
+    if (readsClipHere && refAudioPath !== null && !isFile(refAudioPath))
+      throw new VoiceError("unavailable", `Reference audio of ${id} not found at ${refAudioPath}, or it is not a file.`);
     return {
-      url: `${assertLoopbackHttpUrl(direct.endpoint, `The ${this.name} endpoint of ${id}`)}/tts`,
+      name,
+      origin,
       voice: {
         text_lang: config.language,
         ref_audio_path: refAudioPath ?? "",
@@ -172,26 +230,7 @@ export interface RvcVoiceConverterConfig extends EngineTimeouts {
   readonly rvcFallbackToBase?: boolean | undefined;
 }
 
-function rvcSpec({ rvcCommand, rvcDir }: RvcVoiceConverterConfig): EngineSpec {
-  const file = rvcCommand?.includes("/") ? resolve(rvcDir ?? ".", rvcCommand) : (rvcCommand ?? "");
-  return {
-    name: "RVC",
-    missing() {
-      if (!file) return "RVC is not set up. Set REQUENA_RVC_URL or REQUENA_RVC_COMMAND.";
-      if (rvcDir && !existsSync(rvcDir)) return `RVC folder not found at ${rvcDir}.`;
-      return executable(file, buildChildEnvironment(process.env)) ? null : `RVC command not found at ${file}.`;
-    },
-    command: (port) => ({
-      file,
-      args: ["--host", "127.0.0.1", "--port", String(port)],
-      ...(rvcDir ? { cwd: rvcDir } : {})
-    }),
-    async ready(origin, signal) {
-      const response = await fetch(origin + "/health", { signal });
-      return response.ok;
-    }
-  };
-}
+const NO_MODEL_LOADED = 409;
 
 function isFile(path: string): boolean {
   try {
@@ -214,6 +253,7 @@ function modelFiles({ id, pthPath, indexPath }: ResolvedVoiceCharacter) {
  * FIFO queue runs every model load and conversion, so requests cannot race for the loaded model. A
  * failure is an error unless `rvcFallbackToBase` allows the base voice, which `status()` then reports.
  * `status()` checks the setup and files live, and keeps a worker failure only for its own character.
+ * A worker that answers 409 has lost its model, such as after a restart, so the model loads once more.
  */
 export class RvcVoiceConverter implements VoiceConverter {
   readonly name = "RVC";
@@ -227,7 +267,12 @@ export class RvcVoiceConverter implements VoiceConverter {
   private failure: { readonly characterId: VoiceCharacterId; readonly detail: string } | null = null;
 
   constructor(private readonly config: RvcVoiceConverterConfig) {
-    this.spec = rvcSpec(config);
+    this.spec = workerSpec({
+      name: this.name,
+      command: config.rvcCommand,
+      dir: config.rvcDir,
+      setupHint: "Set REQUENA_RVC_URL or REQUENA_RVC_COMMAND."
+    });
     this.engine = new LocalEngine(this.spec, config);
   }
 
@@ -269,18 +314,13 @@ export class RvcVoiceConverter implements VoiceConverter {
     });
     return this.enqueue(() =>
       this.attempt(character, async () => {
-        const origin = await this.load(character);
-        return callEngine(
-          this.name,
-          `${origin}/convert?${query}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/octet-stream" },
-            body: Uint8Array.from(wav),
-            signal: this.signal(this.config.requestTimeoutMs)
-          },
-          (response) => readEngineWav(this.name, response)
-        );
+        try {
+          return await this.loadAndConvert(wav, query, character);
+        } catch (error) {
+          if (!(error instanceof VoiceError) || error.engineStatus !== NO_MODEL_LOADED) throw error;
+          this.loadedKey = null;
+          return this.loadAndConvert(wav, query, character);
+        }
       }, base)
     );
   }
@@ -288,6 +328,21 @@ export class RvcVoiceConverter implements VoiceConverter {
   async dispose(): Promise<void> {
     this.closing.abort();
     await this.engine.close();
+  }
+
+  private async loadAndConvert(wav: Uint8Array, query: URLSearchParams, character: ResolvedVoiceCharacter) {
+    const origin = await this.load(character);
+    return callEngine(
+      this.name,
+      `${origin}/convert?${query}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: Uint8Array.from(wav),
+        signal: this.signal(this.config.requestTimeoutMs)
+      },
+      (response) => readEngineWav(this.name, response)
+    );
   }
 
   private signal(timeoutMs: number): AbortSignal {

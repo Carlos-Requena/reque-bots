@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+export PYTORCH_ENABLE_MPS_FALLBACK=1
+exec "${REQUENA_RVC_PYTHON:-$HOME/.requena-bots/voice/rvc-venv/bin/python}" "$here/server.py" "$@"

@@ -13,7 +13,8 @@ export interface TtsSynthesisResult {
 export class VoiceError extends Error {
   constructor(
     readonly kind: "unavailable" | "invalid_audio" | "engine",
-    message: string
+    message: string,
+    readonly engineStatus?: number
   ) {
     super(message);
   }
@@ -242,7 +243,7 @@ export async function callEngine<T>(
 ): Promise<T> {
   try {
     const response = await fetch(url, { ...init, redirect: "error" });
-    if (!response.ok) throw new VoiceError("engine", `${engine} answered ${response.status}.`);
+    if (!response.ok) throw new VoiceError("engine", `${engine} answered ${response.status}.`, response.status);
     return await read(response);
   } catch (error) {
     if (error instanceof VoiceError) throw error;
