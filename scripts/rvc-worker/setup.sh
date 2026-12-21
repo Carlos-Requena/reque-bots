@@ -31,11 +31,15 @@ target = Path(sys.argv[1])
 with zipfile.ZipFile(hf_hub_download("Timur04129/AzusaNakano", "AzusaNakano.zip")) as archive:
     for entry in archive.infolist():
         name = Path(entry.filename).name
-        if name.endswith((".pth", ".index")):
+        if not entry.is_dir() and name.endswith((".pth", ".index")):
             with archive.open(entry) as source, open(target / name, "wb") as output:
                 shutil.copyfileobj(source, output)
 PYTHON
 fi
 
-ln -sfn "$here/run" "$voice/rvc/run"
-echo "RVC worker installed: $voice/rvc/run"
+if [ ! -e "$voice/rvc/run" ] || [ -L "$voice/rvc/run" ]; then
+  ln -sfn "$here/run" "$voice/rvc/run"
+  echo "RVC worker installed: $voice/rvc/run"
+else
+  echo "Keeping existing launcher at $voice/rvc/run"
+fi

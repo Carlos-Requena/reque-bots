@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent } from "@requena-bots/shared";
 import { createVad, encodeWav, fromBase64, resample, toBase64 } from "./audio.js";
 import { createCall, createDictation, MAX_DICTATION_SECONDS, type CallState } from "./call.js";
@@ -523,6 +523,82 @@ describe("browser devices", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  describe("when audio output misbehaves", () => {
+    const log: string[] = [];
+    let state = "suspended";
+    let broken = "";
+    const step = (name: string) => {
+      log.push(name);
+      if (name === broken) throw new Error(name + " failed");
+    };
+    class FakeAudioContext {
+      state = state;
+      sampleRate = 48_000;
+      destination = {};
+      createAnalyser = () => ({ fftSize: 0, connect() {} });
+      createBuffer = () => step("createBuffer");
+      createBufferSource = () => ({ buffer: null, connect: () => step("connect"), start: () => step("start") });
+      resume = async () => step("resume");
+      close = async () => step("close");
+    }
+    const startCall = (open: () => Promise<{ rate: number; level: number; stop(): void }>) => {
+      const call = createCall({
+        openMicrophone: open,
+        createPlayer,
+        transcribe: async () => "",
+        speak: async () => new Uint8Array(new ArrayBuffer(0)),
+        send: async () => {},
+        onState: () => {}
+      });
+      return { call, started: call.start() };
+    };
+    const microphone = { rate: RATE, level: 0, stop: () => {} };
+
+    beforeEach(() => {
+      log.length = 0;
+      state = "suspended";
+      broken = "";
+      vi.stubGlobal("AudioContext", FakeAudioContext);
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it.each([
+      ["interrupted", ["resume", "createBuffer", "connect", "start"]],
+      ["running", []]
+    ])("unlocks an %s context as needed", (initial, expected) => {
+      state = initial;
+      createPlayer().unlock?.();
+      expect(log).toEqual(expected);
+    });
+
+    it.each(["createBuffer", "start"])("starts the call even if %s throws", async (name) => {
+      broken = name;
+      const { call, started } = startCall(async () => microphone);
+      await started;
+      expect(log).toContain(name);
+      expect(call.state).toMatchObject({ phase: "listening", error: "" });
+    });
+
+    it("closes the output when the microphone is refused", async () => {
+      const { call, started } = startCall(() => Promise.reject(new Error("Permission denied")));
+      await started;
+      expect(call.state).toMatchObject({ phase: "failed", error: "Permission denied" });
+      expect(call.analyser).toBeNull();
+      expect(log.filter((entry) => entry === "close")).toEqual(["close"]);
+      call.end();
+      expect(log.filter((entry) => entry === "close")).toEqual(["close"]);
+    });
+
+    it("closes the output of a call that had ended before it started", async () => {
+      const { call, started } = startCall(async () => microphone);
+      await started;
+      call.end();
+      await call.start();
+      expect(call.state.phase).toBe("ended");
+      expect(log.filter((entry) => entry === "close")).toEqual(["close", "close"]);
+    });
   });
 
   it("drops audio that finishes decoding after an interrupt", async () => {

@@ -49,19 +49,28 @@ class Engine:
         self.reference = lru_cache(maxsize=8)(self._encode_reference)
 
     def _encode_reference(self, path: str, _mtime_ns: int, _size: int, prompt_text: str):
-        audio = load_audio(path, sample_rate=self.model.sample_rate)
+        try:
+            audio = load_audio(path, sample_rate=self.model.sample_rate)
+        except Exception as error:
+            raise ValueError(f"Invalid reference audio file: {error}") from error
         prompt = self.model.prepare_reference_prompt(audio, prompt_text)
         mx.eval(prompt[1])
         return prompt
 
     def speak(self, text: str, ref_audio_path: str, prompt_text: str) -> bytes:
-        reference = None
-        if ref_audio_path:
-            stat = os.stat(ref_audio_path)
-            reference = self.reference(ref_audio_path, stat.st_mtime_ns, stat.st_size, prompt_text)
-        segments = [np.array(r.audio) for r in self.model.generate(text=text, reference_prompt=reference)]
-        mx.clear_cache()
-        samples = np.concatenate(segments)
+        try:
+            reference = None
+            if ref_audio_path:
+                stat = os.stat(ref_audio_path)
+                reference = self.reference(ref_audio_path, stat.st_mtime_ns, stat.st_size, prompt_text)
+            segments = [np.array(r.audio) for r in self.model.generate(text=text, reference_prompt=reference)]
+        finally:
+            mx.clear_cache()
+        samples = np.concatenate(segments) if segments else np.empty(0, np.float32)
+        if samples.size == 0:
+            raise ValueError("The model produced no audio")
+        if not np.isfinite(samples).all():
+            raise ValueError("The model produced invalid audio")
         rate = self.model.sample_rate
         if rate != OUTPUT_RATE:
             divisor = gcd(rate, OUTPUT_RATE)
@@ -76,7 +85,7 @@ class SpeakRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     text_lang: str = "ja"
     ref_audio_path: str = ""
-    prompt_text: str = ""
+    prompt_text: str = Field("", max_length=1000)
     prompt_lang: str = "ja"
 
 
@@ -102,9 +111,14 @@ def create_app(model_id: str) -> FastAPI:
 
     @app.post("/tts")
     async def tts(request: SpeakRequest):
+        if not request.text.strip():
+            raise HTTPException(400, "Text must not be empty")
         if request.ref_audio_path and not Path(request.ref_audio_path).is_file():
             raise HTTPException(400, f"Reference audio not found: {request.ref_audio_path}")
-        wav = await run(engine.speak, request.text, request.ref_audio_path, request.prompt_text)
+        try:
+            wav = await run(engine.speak, request.text, request.ref_audio_path, request.prompt_text)
+        except (FileNotFoundError, ValueError) as error:
+            raise HTTPException(400, str(error)) from error
         return Response(wav, media_type="audio/wav")
 
     return app

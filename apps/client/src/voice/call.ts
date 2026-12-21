@@ -206,12 +206,14 @@ export function createCall(deps: CallDeps) {
         const opened = await deps.openMicrophone(onFrame);
         if (state.phase === "ended") {
           opened.stop();
+          player.close();
           return;
         }
         microphone = opened;
         vad = createVad(opened.rate, deps.vad);
         set({ phase: "listening" });
       } catch (error) {
+        player.close();
         set({ phase: "failed", error: message(error) });
       }
     },

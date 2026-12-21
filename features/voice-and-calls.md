@@ -50,9 +50,9 @@ If RVC fails, the phrase fails with a clear error. With `REQUENA_RVC_FALLBACK_TO
 | --- | --- |
 | `REQUENA_VOICE_CHARACTERS_FILE` | Another path for `characters.json` |
 | `REQUENA_RVC_URL` | An RVC worker that is already running; it wins over the command |
-| `REQUENA_RVC_COMMAND` | The executable to start on first use, with `--host 127.0.0.1 --port <port>`. No arguments; a relative path starts at `REQUENA_RVC_DIR`. Default: `~/.requena-bots/voice/rvc/run`, if it exists |
+| `REQUENA_RVC_COMMAND` | The executable to start on first use, with `--host 127.0.0.1 --port <port>`. No arguments; a relative path starts at `REQUENA_RVC_DIR`. Default: `~/.requena-bots/voice/rvc/run`, if it is an executable file |
 | `REQUENA_RVC_DIR` | Working folder of that command |
-| `REQUENA_DIRECT_TTS_COMMAND` | The same for direct speech without an `endpoint`. Default: `~/.requena-bots/voice/fish/run`, if it exists |
+| `REQUENA_DIRECT_TTS_COMMAND` | The same for direct speech without an `endpoint`. Default: `~/.requena-bots/voice/fish/run`, if it is an executable file |
 | `REQUENA_DIRECT_TTS_DIR` | Working folder of that command |
 | `REQUENA_RVC_FALLBACK_TO_BASE` | `1` plays the base voice when RVC fails |
 
@@ -62,9 +62,9 @@ RVC and direct speech addresses must be `http://` on loopback, without a user, p
 
 ## Python workers
 
-Both workers bind to loopback only, unless you start them by hand with `--allow-remote`. Each one runs its model on a single thread, so requests queue, and answers 24 kHz mono PCM16 WAV.
+Both workers bind to loopback only, unless you start them by hand with `--allow-remote`. Each one runs its model on a single thread, so requests queue, and answers 24 kHz mono PCM16 WAV. RVC refuses a body over 32 MiB with 413. Fish answers 400 for blank text, a reference clip it cannot read, or a result with no valid audio.
 
-**RVC** (`scripts/rvc-worker/server.py`) runs RVC v1 and v2 models with PyTorch on MPS, or on the CPU without it. It needs no `fairseq`: ContentVec comes from `transformers`. The pitch method is `rmvpe` or `fcpe`; `pm`, `harvest` and `crepe` use `fcpe` with a warning. Checkpoints load with `weights_only`, so a downloaded `.pth` cannot run code. Run `scripts/rvc-worker/setup.sh` from the checkout you keep, because it links `~/.requena-bots/voice/rvc/run` to that checkout. It also creates `rvc-venv` and downloads ContentVec, RMVPE and the Azusa model.
+**RVC** (`scripts/rvc-worker/server.py`) runs RVC v1 and v2 models with PyTorch on MPS, or on the CPU without it. It needs no `fairseq`: ContentVec comes from `transformers`. The pitch method is `rmvpe` or `fcpe`; `pm`, `harvest` and `crepe` use `fcpe` with a warning. Checkpoints load with `weights_only`, so a downloaded `.pth` cannot run code. Run `scripts/rvc-worker/setup.sh` from the checkout you keep, because it links `~/.requena-bots/voice/rvc/run` to that checkout, unless you put your own launcher file there. It also creates `rvc-venv` and downloads ContentVec, RMVPE and the Azusa model.
 
 **Fish Audio S2 Pro** (`scripts/fish-worker/server.py`) speaks through `mlx-audio` in the voice of `ref_audio_path`, and encodes each clip once. To install it, create `~/.requena-bots/voice/fish-venv` with Python 3.12 and `scripts/fish-worker/requirements.txt`, then link `~/.requena-bots/voice/fish/run` to `scripts/fish-worker/run`. Start it once by hand to download the model (about 6.3 GB), because the daemon waits only 60 s for a worker to start. Then set the character:
 
@@ -98,7 +98,7 @@ The daemon starts each engine on first use, on a free loopback port, in its own 
 
 The voice routes follow the chat routes: any authenticated caller, including a paired iPhone, may use all five with its own device token. Engines and models run only on the Mac. A paired iPhone exchanges the call audio with the daemon.
 
-On iOS, audio output starts suspended. `call.start()` runs `player.unlock()` before it asks for the microphone, which resumes the `AudioContext` (or `webkitAudioContext`) and plays one silent sample. `apps/client/src/VoiceCall.tsx` starts the call after it checks the engines, so this runs shortly after the tap, not inside it. Playback also tries to resume before each sentence. The app asks for the microphone through `NSMicrophoneUsageDescription` on macOS and iOS.
+On iOS, audio output starts suspended. `call.start()` runs `player.unlock()` before it asks for the microphone, which resumes the `AudioContext` (or `webkitAudioContext`) and plays one silent sample. It does the same for the `interrupted` state of iOS, and a failure there does not stop the call. If the microphone cannot open, the call closes the audio output. `apps/client/src/VoiceCall.tsx` starts the call after it checks the engines, so this runs shortly after the tap, not inside it. Playback also tries to resume before each sentence. The app asks for the microphone through `NSMicrophoneUsageDescription` on macOS and iOS.
 
 Limits:
 - The daemon admits at most 2 transcriptions and 4 syntheses at once. One caller (a bearer token) gets 1 and 2 of them. It checks this before reading the body and answers 429 rather than queueing.
@@ -112,4 +112,4 @@ The client synthesises one sentence at a time, the next while the current one pl
 
 `apps/client/src/VoiceCall.test.tsx` checks the saved model, the companion's emotion, speech-pause and approval signals, subtitles, microphone states, activity, setup hints and draft insertion. On iPhone, check both themes, the keyboard and safe areas. On desktop, tab through the call and press Escape to return focus to chat.
 
-Run `pnpm check`. `packages/shared/src/voice.test.ts` streams replies in several chunk sizes. `packages/providers/src/voice.test.ts` starts stand-in engines, transcribes and synthesises, and checks that they stop. It also covers `characters.json`, prompts, RVC and direct speech with fake servers. The Python workers have no automated tests: start one by hand and send it a WAV or a sentence. `apps/daemon/src/voice-routes.test.ts` covers authentication, a paired phone on every route, size limits and error mapping. `apps/client/src/voice/voice.test.ts` drives a whole call with fakes, including mute, empty transcripts and interruption. For a live check, start a daemon with a scratch database, call `/api/voice/speak` for each companion, convert the WAV to 16 kHz and transcribe it back. Microphone capture inside the Tauri app and on iPhone must be checked by hand.
+Run `pnpm check`. `packages/shared/src/voice.test.ts` streams replies in several chunk sizes. `packages/providers/src/voice.test.ts` starts stand-in engines, transcribes and synthesises, and checks that they stop. It also covers `characters.json`, prompts, RVC and direct speech with fake servers. `scripts/rvc-setup.test.ts` runs the RVC installer in a temporary home. `pnpm check` does not run the Python worker tests, because they need the installed environments: in `scripts/rvc-worker` run `~/.requena-bots/voice/rvc-venv/bin/python -m unittest test_server`, and in `scripts/fish-worker` the same with `fish-venv`. They use stand-in models, so also start a worker by hand and send it a WAV or a sentence. `apps/daemon/src/voice-routes.test.ts` covers authentication, a paired phone on every route, size limits and error mapping. `apps/client/src/voice/voice.test.ts` drives a whole call with fakes, including mute, empty transcripts and interruption. For a live check, start a daemon with a scratch database, call `/api/voice/speak` for each companion, convert the WAV to 16 kHz and transcribe it back. Microphone capture inside the Tauri app and on iPhone must be checked by hand.

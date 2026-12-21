@@ -99,12 +99,16 @@ export function createPlayer(onIdle: () => void = () => {}): Player {
     },
     unlock() {
       const { context: audio } = ensure();
-      if (audio.state !== "suspended") return;
+      if (audio.state === "running") return;
       void audio.resume().catch(() => undefined);
-      const silence = audio.createBufferSource();
-      silence.buffer = audio.createBuffer(1, 1, audio.sampleRate);
-      silence.connect(audio.destination);
-      silence.start();
+      try {
+        const silence = audio.createBufferSource();
+        silence.buffer = audio.createBuffer(1, 1, audio.sampleRate);
+        silence.connect(audio.destination);
+        silence.start();
+      } catch {
+        return;
+      }
     },
     async enqueue(wav) {
       const mine = epoch;

@@ -257,6 +257,22 @@ def check_files(request: LoadRequest) -> None:
         raise HTTPException(400, "pth_path is required")
 
 
+async def read_body(request: Request) -> bytes:
+    """Reads at most MAX_WAV_BYTES. A chunked body declares no length, so the bytes are counted too."""
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        raise HTTPException(400, "Invalid Content-Length") from None
+    if declared > MAX_WAV_BYTES:
+        raise HTTPException(413, "The audio is too large")
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_WAV_BYTES:
+            raise HTTPException(413, "The audio is too large")
+    return bytes(body)
+
+
 def create_app(preload: LoadRequest | None) -> FastAPI:
     # One thread owns the models, so requests queue and never share MPS state.
     inference = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rvc")
@@ -296,9 +312,7 @@ def create_app(preload: LoadRequest | None) -> FastAPI:
 
     @app.post("/convert")
     async def convert(request: Request, settings: Annotated[ConvertSettings, Query()]):
-        if int(request.headers.get("content-length") or 0) > MAX_WAV_BYTES:
-            raise HTTPException(413, "The audio is too large")
-        body = await request.body()
+        body = await read_body(request)
         try:
             wav = await run(engine.convert, body, settings)
         except NoModelLoaded:

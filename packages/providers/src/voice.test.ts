@@ -633,4 +633,42 @@ require("node:http").createServer((req, res) => {
       "my-rvc", undefined, "./tts", "/v/tts"
     ]);
   });
+
+  it.each(["directory", "file without execute permission"])("does not take a %s named run for an installed worker", (kind) => {
+    const home = join(root, `home-${kind}`);
+    for (const name of ["rvc", "fish"]) {
+      const run = join(home, ".requena-bots", "voice", name, "run");
+      mkdirSync(kind === "directory" ? run : join(run, ".."), { recursive: true });
+      if (kind !== "directory") writeFileSync(run, "#!/bin/sh\n", { mode: 0o644 });
+    }
+    expect(defaultVoiceConfig({ HOME: home })).toMatchObject({
+      rvcCommand: undefined, rvcDir: undefined, directTtsCommand: undefined, directTtsDir: undefined
+    });
+  });
+
+  it("reports a directory given as a worker command as not ready", () => {
+    const { dir, file } = folder();
+    const command = join(dir, "run");
+    mkdirSync(command);
+    writeFileSync(join(dir, "ref.wav"), "clip");
+    const { fallback_direct_tts } = directTts("");
+    const managed = fallback_direct_tts && { ...fallback_direct_tts, endpoint: undefined };
+    writeFileSync(file, JSON.stringify({
+      active_character: "azusa",
+      characters: { azusa: character("azusa"), mihari: character("mihari", { fallback_direct_tts: managed }) }
+    }));
+    const status = (rvcCommand: string, directTtsCommand: string) => {
+      const engines = createVoiceEngines({
+        whisperServer, whisperModel: model, voicevoxDir, startTimeoutMs: 1, requestTimeoutMs: 1,
+        charactersFile: file, rvcCommand, directTtsCommand
+      });
+      disposals.push(() => engines.dispose());
+      return engines.characters().characters.map(({ id, ready, detail }) => ({ id, ready, detail }));
+    };
+    expect(status(whisperServer, whisperServer).map(({ ready }) => ready)).toEqual([true, true]);
+    expect(status(command, command)).toEqual([
+      { id: "azusa", ready: false, detail: expect.stringContaining(`command not found at ${command}`) },
+      { id: "mihari", ready: false, detail: expect.stringContaining(`command not found at ${command}`) }
+    ]);
+  });
 });

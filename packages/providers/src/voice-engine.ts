@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import type { EngineStatus } from "@requena-bots/shared";
@@ -91,13 +91,13 @@ export interface EngineSpec {
   missing(): string | null;
 }
 
-/** Whether `file`, a path or a name on `PATH`, can be executed. */
+/** Whether `file`, a path or a name on `PATH`, is a file that can be executed. */
 export function executable(file: string, env: Readonly<Record<string, string>>): boolean {
   const candidates = file.includes("/") ? [file] : (env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, file));
   return candidates.some((candidate) => {
     try {
       accessSync(candidate, constants.X_OK);
-      return true;
+      return statSync(candidate).isFile();
     } catch {
       return false;
     }

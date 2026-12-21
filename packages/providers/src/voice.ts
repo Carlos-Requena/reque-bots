@@ -48,7 +48,7 @@ export interface VoiceEngineConfig {
 
 function launcher(dir: string, command: string | undefined, commandDir: string | undefined) {
   const run = join(dir, "run");
-  const installed = command === undefined && existsSync(run);
+  const installed = command === undefined && executable(run, {});
   return { command: installed ? run : command, dir: commandDir ?? (installed ? dir : undefined) };
 }
 
