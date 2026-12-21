@@ -28,6 +28,10 @@
 - **Notifications**: routine runs that succeed with output, proactive findings (once while unread), watch changes, memory proposals, and evening check-ins. Titles and bodies are scrubbed plain text, and the newest 500 are kept. The kind `approval` is reserved: pending approvals already have their own list in `GET /api/today`.
 - **Daily view**: `GET /api/today` holds the pending approvals, pinned pages, checklists (pinned pages first, then other pages with an open item), recent notifications, and active watches.
 
+## Finding pages
+
+Open **Panels** from the [sidebar or phone tabs](client-and-avatars.md). Choose **Panels** for the page grid or **Files** for generated downloads across chats. Select a panel tile to open the full-screen editor. **Pin to Today** saves the page ID on this device for the current daemon. Preview uses a separate set of pins.
+
 ## Verification
 - Unit/integration suites: `packages/shared/src/automation.test.ts`, `packages/control-plane/src/automation.test.ts`, `packages/control-plane/src/code-mode.test.ts`, `apps/daemon/src/scheduler.test.ts`, `apps/daemon/src/automation-routes.test.ts`.
 - Daily app suites: `packages/shared/src/pages.test.ts`, `packages/control-plane/src/pages-v2.test.ts`, `packages/control-plane/src/web-watch.test.ts`, `packages/control-plane/src/memory-v2.test.ts` (also the Daily Skills Pack and notifications), `apps/daemon/src/daily-routes.test.ts`. Web pages are simulated; no real site has been watched.

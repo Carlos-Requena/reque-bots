@@ -8,12 +8,15 @@ import {
 import { daemonOrigin, type Connection, type Daemon } from "./daemonClient.js";
 import { themes, type Theme } from "./preferences.js";
 import { describe, providers, type Workspace } from "./useWorkspace.js";
+import { ShortcutCard } from "./ShortcutCard.js";
 import { DeviceJoin, DeviceManager } from "./Pairing.js";
+import { Plugins } from "./Plugins.js";
 import { Providers, Routing } from "./Providers.js";
 import { SchedulerStatus, Tabs } from "./Controls.js";
 import { tokenLabel } from "./preview.js";
 
 export interface SettingsProps {
+  children?: ReactNode;
   workspace: Workspace;
   connection: Connection;
   remember: boolean;
@@ -22,8 +25,8 @@ export interface SettingsProps {
   setTheme: (theme: Theme) => void;
 }
 
-export function Settings({ workspace: w, connection, remember, connect, theme, setTheme }: SettingsProps) {
-  const tabs = ["General", "Providers", "Fallback"] as const;
+export function Settings({ workspace: w, connection, remember, connect, theme, setTheme, children }: SettingsProps) {
+  const tabs = ["General", "Plugins", "Providers", "Fallback"] as const;
   const [tab, select] = useState<(typeof tabs)[number]>("General");
   const props = { w, settings: () => select("General") };
   const [url, setUrl] = useState(connection.url);
@@ -35,6 +38,8 @@ export function Settings({ workspace: w, connection, remember, connect, theme, s
       <Tabs active={tab} items={tabs} select={select} />
       {tab !== "General" && w.connecting ? (
         <small role="status">Connecting…</small>
+      ) : tab === "Plugins" ? (
+        <Plugins {...props} />
       ) : tab === "Providers" ? (
         <Providers {...props} />
       ) : tab === "Fallback" ? (
@@ -47,6 +52,12 @@ export function Settings({ workspace: w, connection, remember, connect, theme, s
             ) : (
               <DeviceJoin connection={connection} connect={connect} />
             ))}
+          {!w.connecting && <ShortcutCard api={w.api} url={w.connected?.url ?? connection.url} />}
+          <details className="advanced">
+            <summary>Advanced</summary>
+            {children}
+            {w.api && <SchedulerStatus scheduler={w.scheduler} />}
+          </details>
           <h3>Appearance</h3>
           <div className="segment">
             {themes.map((t) => (
@@ -126,7 +137,6 @@ export function Settings({ workspace: w, connection, remember, connect, theme, s
               </button>
             </>
           )}
-          {w.api && <SchedulerStatus scheduler={w.scheduler} />}
           <h3>Local subscriptions</h3>
           {w.providers.map((p) => (
             <div key={p.provider} className="item">

@@ -429,7 +429,6 @@ export function ContextMeter({ w, more }: { w: Workspace; more: () => void }) {
   return (
     <Popup
       label={`Context window, ${count} of ${limit} tokens`}
-      above
       className="context-trigger"
       button={
         <>

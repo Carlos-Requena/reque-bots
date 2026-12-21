@@ -13,9 +13,13 @@ import { clampTuning, DEFAULT_FACE_TUNING, type FaceTuning } from "./scene/compa
 export const themes = ["System", "Light", "Dark"] as const;
 export type Theme = (typeof themes)[number];
 
-export function readTheme(storage: Pick<Storage, "getItem">) {
-  const value = storage.getItem("requena.theme");
-  return themes.find((theme) => theme === value) ?? "System";
+export function readTheme(storage: Pick<Storage, "getItem">): Theme {
+  try {
+    const value = storage.getItem("requena.theme");
+    return themes.find((theme) => theme === value) ?? "System";
+  } catch {
+    return "System";
+  }
 }
 
 export function resolveTheme(theme: Theme, dark: boolean) {

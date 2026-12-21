@@ -212,16 +212,18 @@ export function Editor({
   title,
   submit,
   children,
+  initiallyOpen = false,
   primary = false,
   save = "Save"
 }: {
   title: string;
   submit: (data: FormData, form: HTMLFormElement) => Promise<boolean>;
   children: ReactNode;
+  initiallyOpen?: boolean;
   primary?: boolean;
   save?: string;
 }) {
-  const [open, toggle] = useState(false);
+  const [open, toggle] = useState(initiallyOpen);
   const button = useRef<HTMLButtonElement>(null);
   function close() {
     toggle(false);

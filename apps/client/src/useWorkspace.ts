@@ -1,9 +1,10 @@
 import { defaultCharacterSelection, useResolvedCharacter, type CharacterSelection } from "./avatar/characterSchedule.js";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type ApprovalUserAction,
   type BotProfile,
   type Effort,
+  type GeneratedFileRecord,
   type BotPatch,
   type BotVisualMood,
   type PendingApprovalRecord,
@@ -18,6 +19,7 @@ import {
 import {
   canDecide,
   daemonClient,
+  DaemonError,
   desktopConnection,
   type Scheduler,
   type Connection,
@@ -25,6 +27,7 @@ import {
 } from "./daemonClient.js";
 import {
   applyEvent,
+  resumeConversation,
   conversation,
   groupRequest,
   previewGroup,
@@ -46,6 +49,7 @@ import {
   type AvatarStyle,
   type Character
 } from "./preferences.js";
+import { encodeFiles, previewAttachment } from "./attachments.js";
 import { previewControls } from "./previewControls.js";
 import { fleet, primary, updateTokens } from "./preview.js";
 
@@ -66,6 +70,7 @@ export function latest(sessions: SessionRecord[], botId: string) {
 }
 
 export interface SendOptions {
+  files?: File[];
   voice?: VoiceReplyRequest;
   onEvent?: (event: ChatStreamEvent) => void;
   signal?: AbortSignal;
@@ -83,6 +88,9 @@ interface WorkspaceData {
   sessions: SessionRecord[];
   providers: ProviderHealthStatus[];
   approvals: PendingApprovalRecord[];
+  files: GeneratedFileRecord[];
+  filesError: string;
+  loadingFiles: boolean;
   selected: string;
   current: Conversation | null;
   sampleGroup?: Conversation;
@@ -116,6 +124,9 @@ function preview(): WorkspaceData {
     ...avatarPreferences(fleet, true),
     sessions: [thread.session, sampleGroup.session],
     sampleGroup,
+    files: [],
+    filesError: "",
+    loadingFiles: false,
     activity: new Map(),
     providers: [],
     approvals: [approval],
@@ -133,6 +144,9 @@ async function live(api: Daemon, previous: string): Promise<WorkspaceData> {
   const detail = session && (await api.session(session.id));
   return {
     api,
+    files: [],
+    filesError: "",
+    loadingFiles: false,
     activity: new Map(),
     providers,
     scheduler,
@@ -164,6 +178,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   const [snippets, setSnippets] = useState(new Map<string, string>());
   const [decidingId, setDeciding] = useState<string | null>(null);
   const deciding = decidingId !== null;
+  const localFiles = useRef(new Map<string, File>());
   const cache = useRef(new Map<string, Conversation>());
   const revision = useRef(0);
   const { api, current, sessions, bots, selected, approvals } = data;
@@ -183,7 +198,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   const pending = approvals.filter((item) => item.sessionId === session?.id);
   const mood: BotVisualMood = pending.some((item) => item.botId === selected)
     ? "waiting_approval"
-    : (current?.mood ?? "idle");
+    : current?.mood === "waiting_approval" ? "idle" : (current?.mood ?? "idle");
   const provider = data.providers.find((p) => p.provider === bot.provider);
 
   useEffect(() => {
@@ -198,6 +213,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
         const result = await live(daemonClient(connected, controller.signal), selected);
         if (controller.signal.aborted) return;
         cache.current.clear();
+        localFiles.current.clear();
         setSnippets(new Map());
         setData({ ...result, connected });
       })
@@ -216,23 +232,61 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     return () => controller.abort();
   }, [connection]);
 
+  const filesRevision = useRef(0);
+  const refreshFiles = useCallback(async () => {
+    if (!api) return;
+    const version = ++filesRevision.current;
+    setData((d) => d.api === api ? { ...d, loadingFiles: true, filesError: "" } : d);
+    try {
+      const files = await api.files();
+      if (version === filesRevision.current)
+        setData((d) => d.api === api ? { ...d, files, loadingFiles: false } : d);
+    } catch (failure) {
+      if (version !== filesRevision.current) return;
+      const expired = failure instanceof DaemonError && failure.status === 401;
+      setData((d) => d.api === api ? {
+        ...d, files: expired ? [] : d.files, filesError: describe(failure), loadingFiles: false
+      } : d);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    void refreshFiles();
+  }, [refreshFiles]);
+
+  async function downloadFile(id: string) {
+    if (!api) throw new Error("Connect a daemon to download generated files.");
+    return api.downloadFile(id);
+  }
+
+  async function deleteFile(id: string) {
+    if (!api) return;
+    try {
+      await api.deleteFile(id);
+      setData((d) => d.api === api ? { ...d, files: d.files.filter((file) => file.id !== id) } : d);
+      void refreshFiles();
+    } catch (failure) {
+      setError(describe(failure));
+    }
+  }
+
+  async function refreshApprovals(client: Daemon, pollActive?: () => boolean) {
+    const version = ++revision.current;
+    try {
+      const approvals = await client.approvals();
+      if (revision.current !== version || (pollActive && !pollActive())) return;
+      setData((d) => d.api === client ? { ...d, approvals } : d);
+      if (pollActive) setConnectionError("");
+    } catch (failure) {
+      if (pollActive?.() && revision.current === version) setConnectionError(describe(failure));
+    }
+  }
+
   useEffect(() => {
     if (!api || connecting) return;
     let active = true;
-    async function refresh(client: Daemon) {
-      const version = ++revision.current;
-      try {
-        const approvals = await client.approvals();
-        if (active && revision.current === version) {
-          setData((d) => ({ ...d, approvals }));
-          setConnectionError("");
-        }
-      } catch (failure) {
-        if (active && revision.current === version) setConnectionError(describe(failure));
-      }
-    }
     const poll = () => {
-      if (!document.hidden) void refresh(api);
+      if (!document.hidden) void refreshApprovals(api, () => active);
     };
     if (inspectingApprovals) poll();
     const timer = window.setInterval(poll, 15000);
@@ -380,6 +434,41 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       });
     });
   }
+  function receive(id: string | undefined, event: ChatStreamEvent, resumed?: PendingApprovalRecord) {
+    const approval = event.type === "approval_required" || event.type === "tool_approval_required"
+      ? event.approval : undefined;
+    if (resumed || approval) revision.current++;
+    if (event.type === "tool_result" && event.status === "completed" &&
+      (event.kind === "file_create" || event.kind === "delegate_to_bot" || event.kind === "ask_bot") &&
+      event.message.actionKind === event.kind) void refreshFiles();
+    if (event.type === "turn_completed")
+      setSnippets((old) => new Map(old).set(event.sessionId, event.message.content.slice(0, 200)));
+    if (event.type === "error" && id !== session?.id) setError(event.message);
+    setData((d) => {
+      if (d.api !== api) return d;
+      let approvals = resumed ? d.approvals.filter((a) => a.id !== resumed.id) : d.approvals;
+      if (approval) approvals = [approval, ...approvals.filter((a) => a.id !== approval.id)];
+      if (!d.current || d.current.session.id !== id) return { ...d, approvals };
+      const current = applyEvent(resumed ? resumeConversation(d.current, resumed) : d.current, event);
+      return {
+        ...d, approvals, current,
+        selected: current.speaker ?? d.selected,
+        sessions: event.type === "turn_completed" ? replaceSession(d.sessions, current.session) : d.sessions
+      };
+    });
+  }
+  async function refreshCompacted(client: Daemon, id: string, signal: AbortSignal) {
+    const detail = await client.session(id, signal);
+    setData((d) =>
+      d.api === client && d.current?.session.id === id
+        ? {
+            ...d,
+            current: { ...d.current, session: detail.session, messages: detail.messages },
+            sessions: replaceSession(d.sessions, detail.session)
+          }
+        : d
+    );
+  }
   function send(
     text: string,
     accepted: () => void,
@@ -391,6 +480,13 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
         const thread = current ?? (await create());
         const sessionId = thread.session.id;
         const ask = localMessage(sessionId, text);
+        if (options.files?.length) {
+          ask.attachments = await Promise.all(options.files.map(async (file) => {
+            const attachment = await previewAttachment(file);
+            localFiles.current.set(attachment.id, file);
+            return attachment;
+          }));
+        }
         const speaker =
           bots
             .filter((b) => thread.session.botIds.includes(b.id))
@@ -430,6 +526,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       let compacted = false;
       let sessionId = session?.id;
       try {
+        const attachments = options.files?.length ? await encodeFiles(options.files) : undefined;
         sessionId ??= (await create(controller.signal)).session.id;
         await api.send(
           sessionId,
@@ -441,44 +538,16 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
               started = true;
               accepted();
             }
-            if (event.type === "approval_required" || event.type === "tool_approval_required")
-              revision.current++;
             if (event.type === "compaction_triggered") compacted = true;
-            if (event.type === "turn_completed")
-              setSnippets((old) => new Map(old).set(event.sessionId, event.message.content.slice(0, 200)));
-            setData((d) => {
-              if (!d.current || d.current.session.id !== sessionId) return d;
-              const current = applyEvent(d.current, event);
-              return {
-                ...d,
-                current,
-                selected: current.speaker ?? d.selected,
-                approvals:
-                  event.type === "approval_required" || event.type === "tool_approval_required"
-                    ? [event.approval, ...d.approvals.filter((a) => a.id !== event.approval.id)]
-                    : d.approvals,
-                sessions:
-                  event.type === "turn_completed" ? replaceSession(d.sessions, current.session) : d.sessions
-              };
-            });
+            receive(sessionId, event);
           },
           options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
           session?.botIds ?? [selected],
           effort,
-          options.voice
+          options.voice,
+          attachments
         );
-        if (compacted) {
-          const detail = await api.session(sessionId, controller.signal);
-          setData((d) =>
-            d.current?.session.id === detail.session.id
-              ? {
-                  ...d,
-                  current: { ...d.current, session: detail.session, messages: detail.messages },
-                  sessions: replaceSession(d.sessions, detail.session)
-                }
-              : d
-          );
-        }
+        if (compacted) await refreshCompacted(api, sessionId, controller.signal);
       } catch (failure) {
         const stopped = controller.signal.aborted || options.signal?.aborted === true;
         if (!sessionId) {
@@ -510,34 +579,68 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     });
   }
   async function decide(record: PendingApprovalRecord, action: ApprovalUserAction) {
-    if (deciding || connecting || !canDecide(record, action))
+    if (busy || deciding || connecting || !canDecide(record, action))
       throw new Error("This approval action is unavailable.");
     setDeciding(record.id);
     setError("");
     try {
+      if (api && action !== "deny" && !record.isBackgroundRoutine && !record.isProactiveBackground) {
+        const controller = new AbortController();
+        setTurn(controller);
+        setBusy(true);
+        let resumed = false;
+        let compacted = false;
+        try {
+          const members = sessions.find((item) => item.id === record.sessionId)?.botIds;
+          await api.resumeApproval(record.sessionId, record.id, action, (event) => {
+            if (event.type === "compaction_triggered") compacted = true;
+            receive(record.sessionId, event, resumed ? undefined : record);
+            resumed = true;
+          }, controller.signal, { turnId: record.turnId, botId: record.botId, ...(members && { members }) });
+          if (compacted && record.sessionId === session?.id)
+            await refreshCompacted(api, record.sessionId, controller.signal);
+          return;
+        } catch (failure) {
+          const stopped = controller.signal.aborted;
+          if (!resumed) await refreshApprovals(api);
+          if (stopped || resumed) {
+            setData((d) => d.current?.session.id === record.sessionId ? {
+              ...d,
+              current: { ...d.current, mood: "idle", delta: "", status: "",
+                error: stopped ? "Stopped. Reload this session to check the result." : "" }
+            } : d);
+            if (stopped) return;
+            throw new Error("Stream interrupted. Reload this session to check the result.", { cause: failure });
+          }
+          if (!(failure instanceof DaemonError) || failure.status !== 409 ||
+            failure.message !== "No paused turn is waiting for this approval.") throw failure;
+        } finally {
+          setTurn(null);
+          setBusy(false);
+        }
+      }
       if (api) await api.decide(record, action);
-      const followUp = current?.requests.has(record.id) ? " · Ask the bot to retry in this chat." : "";
       revision.current++;
       setData((d) => ({
         ...d,
         approvals: d.approvals.filter((a) => a.id !== record.id),
-        current:
-          d.current && d.current.session.id === record.sessionId
-            ? {
-                ...d.current,
-                notice:
-                  action === "deny"
-                    ? "Request denied"
-                    : action === "allow_once"
-                      ? "Allowed once" + followUp
-                      : "Always allowed" + followUp,
-                mood: d.current.mood === "waiting_approval" ? (busy ? "working" : "idle") : d.current.mood
-              }
-            : d.current
+        current: d.current?.session.id === record.sessionId
+          ? {
+              ...d.current,
+              notice: action === "deny" ? "Request denied" : action === "allow_once" ? "Allowed once" : "Always allowed",
+              mood: d.current.mood === "waiting_approval" ? "idle" : d.current.mood
+            }
+          : d.current
       }));
     } finally {
       setDeciding(null);
     }
+  }
+  async function attachment(id: string) {
+    if (api) return api.attachment(id);
+    const file = localFiles.current.get(id);
+    if (!file) throw new Error("Preview file unavailable.");
+    return file;
   }
   const autoCharacter = useResolvedCharacter("azusa-auto");
   function videoCharacter(id: string) {
@@ -666,6 +769,10 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     send,
     stop: turn ? () => turn.abort() : null,
     decide,
+    attachment,
+    refreshFiles,
+    downloadFile,
+    deleteFile,
     saveBot,
     chooseAvatar,
     videoCharacter,

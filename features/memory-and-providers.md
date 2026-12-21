@@ -25,7 +25,7 @@
 
 ## How to get to it (user POV)
 
-1. Open `Memory` from the header/sidebar to inspect or add `About you` facts, bot-specific rules, or review `Knowledge -> To review` proposals.
+1. Open **Settings → General → Advanced → Memory** to inspect or add `About you` facts, bot-specific rules, or review `Knowledge -> To review` proposals.
 2. Open `Settings` to inspect live provider health (`Codex`, `Claude`, `Antigravity`) and manage [paired devices](device-pairing.md).
 3. Select the usage ring at the bottom of the sidebar to see subscription windows and reset times. The chat header switches the selected bot’s model.
 

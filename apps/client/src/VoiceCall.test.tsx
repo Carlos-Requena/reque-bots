@@ -41,7 +41,7 @@ function Surface({ chat, group }: { chat: boolean; group: boolean }) {
     ...preview, current, session: current?.session, pending: group ? [] : preview.pending,
     connecting: false, busy: false
   };
-  if (chat) return <Chat workspace={workspace} mobile studio={false} open={vi.fn()} back={vi.fn()} domain="localhost" />;
+  if (chat) return <Chat workspace={workspace} mobile studio={false} open={vi.fn()} domain="localhost" />;
   return <VoiceCall workspace={workspace} paused={false} close={vi.fn()} />;
 }
 

@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { MessageSquare, Plus, RefreshCw, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { FileText, MessageSquare, Pin, Plus, RefreshCw, X } from "lucide-react";
 import {
   PageBlockSchema,
   type PageActionResult,
@@ -9,6 +9,7 @@ import {
   type CommentOnPageBlockRequest,
   type TriggerPageActionRequest
 } from "@requena-bots/shared";
+import { FileCard } from "./ChatFiles.js";
 import { toolOptions } from "./Computer.js";
 import {
   args,
@@ -16,6 +17,7 @@ import {
   Editor,
   Outcome,
   Resource,
+  Tabs,
   stamp,
   text,
   type Actions,
@@ -453,36 +455,163 @@ function PageTile({ w, run, page, block, targets }: BlockProps) {
   );
 }
 
-export function Pages(props: ToolProps) {
-  const { w } = props;
-  const [id, choose] = useState("");
+function readPins(key: string) {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    if (Array.isArray(value)) return new Set(value.filter((id): id is string => typeof id === "string"));
+  } catch {
+    return new Set<string>();
+  }
+  return new Set<string>();
+}
+
+function PanelDialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    dialog?.focus({ preventScroll: true });
+    return () => dialog?.close();
+  }, []);
   return (
-    <Resource
-      {...props}
-      load={(api) => Promise.all([api.pages(w.selected), api.routines(w.selected), api.mcpServers()])}
-    >
-      {([pages, routines, servers], { run }) => {
-        const page = pages.find((p) => p.id === id) ?? pages[0];
-        const targets = { routines, tools: toolOptions(servers) };
+    <dialog ref={ref} className="panel-editor" aria-label={title} tabIndex={-1} onCancel={close}>
+      <div className="sheet">
+        <div className="row sheet-head">
+          <h2>{title}</h2>
+          <button type="button" className="icon" aria-label="Close panel" onClick={close}><X /></button>
+        </div>
+        {children}
+      </div>
+    </dialog>
+  );
+}
+
+function Files({ w }: ToolProps) {
+  useEffect(() => {
+    void w.refreshFiles();
+  }, [w.refreshFiles]);
+  if (!w.api) return <small>Connect a daemon in Settings to see generated files.</small>;
+  return (
+    <section aria-label="Generated files" className="stack gallery">
+      <div className="row">
+        <small role="status">{w.loadingFiles ? "Loading files…" : w.files.length === 1 ? "1 file" : w.files.length + " files"}</small>
+        <button className="icon" aria-label="Refresh files" disabled={w.loadingFiles}
+          onClick={() => void w.refreshFiles()}><RefreshCw /></button>
+      </div>
+      {w.filesError && <small role="alert">{w.filesError}</small>}
+      {!w.loadingFiles && !w.filesError && !w.files.length && <small>Files your agents create will appear here.</small>}
+      {w.files.map((file) => <FileCard key={file.id} file={file} w={w} />)}
+    </section>
+  );
+}
+
+export function Panels(props: ToolProps) {
+  const [tab, select] = useState<"Panels" | "Files">("Panels");
+  return (
+    <>
+      <Tabs items={["Panels", "Files"]} active={tab} select={select} />
+      {tab === "Files" ? <Files {...props} /> : <Pages {...props} />}
+    </>
+  );
+}
+
+export function Pages({ pinnedOnly = false, ...props }: ToolProps & { pinnedOnly?: boolean }) {
+  const { w } = props;
+  const storageKey = "requena.pins." + (w.connected?.url ?? "preview");
+  const [pins, setPins] = useState(() => readPins(storageKey));
+  const [id, choose] = useState("");
+  function pin(pageId: string) {
+    const next = new Set(pins);
+    if (next.has(pageId)) next.delete(pageId);
+    else next.add(pageId);
+    setPins(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify([...next]));
+    } catch {
+      w.setError("Could not save pinned panels on this device.");
+    }
+  }
+  if (pinnedOnly && !pins.size) return <small>Pin a panel to see it here.</small>;
+  return (
+    <Resource {...props} load={(api) => api.pages()}>
+      {(pages, { run }) => {
+        const page = pages.find((item) => item.id === id);
+        const visible = pages.filter((item) => !pinnedOnly || pins.has(item.id));
+        const owner = (item: PageRecord) => w.bots.find((bot) => bot.id === item.botId)?.name ?? item.botId;
         return (
           <>
+            {!pinnedOnly && <div className="row">
+              <small>New pages belong to {w.bot.name}</small>
+              <button className="primary" onClick={() => choose("new")}><Plus /> New panel</button>
+            </div>}
+            {!visible.length && <small>{pinnedOnly ? "Pin a panel to see it here." : "Create your first panel."}</small>}
+            <div className="panel-grid">
+              {visible.map((item) => {
+                const metric = item.blocks.find((block) => block.kind === "metric");
+                const pinned = pins.has(item.id);
+                return (
+                  <article className="panel-tile" key={item.id}>
+                    <button className="panel-open" onClick={() => choose(item.id)}>
+                      <span><FileText />{owner(item)}</span>
+                      <b>{item.title}</b>
+                      {metric ? <span className="panel-metric">{metric.value} <small>{metric.label}</small></span>
+                        : <small>{item.summary}</small>}
+                      <small>{item.blocks.length} {item.blocks.length === 1 ? "block" : "blocks"} · {" "}
+                        {new Date(item.updatedAtIso).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</small>
+                    </button>
+                    <button className="pin icon" aria-pressed={pinned} title={pinned ? "Unpin from Today" : "Pin to Today"}
+                      aria-label={(pinned ? "Unpin from Today" : "Pin to Today") + " · " + item.title}
+                      onClick={() => pin(item.id)}><Pin /></button>
+                  </article>
+                );
+              })}
+            </div>
+            {(page || id === "new") && (
+              <PanelDialog key={id} title={page?.title ?? "New panel"} close={() => choose("")}>
+                <PanelContent {...props} page={page} created={(next) => { choose(next); void run(); }}
+                  refresh={() => run()} />
+              </PanelDialog>
+            )}
+          </>
+        );
+      }}
+    </Resource>
+  );
+}
+
+function PanelContent({ page, created, refresh, ...props }: ToolProps & {
+  page: PageRecord | undefined; created: (id: string) => void; refresh: () => Promise<boolean>;
+}) {
+  const { w } = props;
+  return (
+    <Resource {...props}
+      load={(api) => Promise.all([api.routines(page?.botId ?? w.selected), api.mcpServers()])}>
+      {([routines, servers], actions) => {
+        const targets = { routines, tools: toolOptions(servers) };
+        const run: Actions["run"] = async (task, reload = true) => {
+          const saved = await actions.run(task, false);
+          if (saved && reload) await refresh();
+          return saved;
+        };
+        if (!page) return (
             <Editor
               primary
               title="New page"
+              initiallyOpen
               save="Create page"
               submit={(data) =>
                 run(async (api) => {
                   const blocks = data
                     .getAll("blocks")
                     .map((value) => buildBlock(data, String(value), targets));
-                  const created = await api.createPage({
+                  const result = await api.createPage({
                     botId: w.selected,
                     title: text(data, "title"),
                     summary: text(data, "summary"),
                     blocks
                   });
-                  choose(created.id);
-                })
+                  created(result.id);
+                }, false)
               }
             >
               <label>
@@ -495,26 +624,11 @@ export function Pages(props: ToolProps) {
               </label>
               <Builder targets={targets} />
             </Editor>
-            {page ? (
+        );
+        return (
               <div key={page.id} className="stack">
-                <label>
-                  Pages for {w.bot.name}
-                  <select
-                    value={page.id}
-                    onChange={(e) => {
-                      const selected = e.target.value;
-                      void run(async (api) => choose((await api.page(selected)).id));
-                    }}
-                  >
-                    {pages.map((p) => (
-                      <option value={p.id} key={p.id}>
-                        {p.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
                 <div className="row wrap">
-                  <h2>{page.title}</h2>
+                  <b>{w.bots.find((bot) => bot.id === page.botId)?.name ?? page.botId}</b>
                   <span className="badge">v{page.version}</span>
                 </div>
                 {page.summary && <p>{page.summary}</p>}
@@ -559,10 +673,6 @@ export function Pages(props: ToolProps) {
                   <NewBlock targets={targets} />
                 </Editor>
               </div>
-            ) : (
-              <small>No pages yet. Build a dashboard for {w.bot.name}.</small>
-            )}
-          </>
         );
       }}
     </Resource>
