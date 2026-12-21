@@ -92,11 +92,14 @@ export function buildTodaySnapshot(input: TodayInput): TodaySnapshot {
 export function describeToday(today: TodaySnapshot): string {
   const list = (title: string, lines: readonly string[]): readonly string[] =>
     lines.length === 0 ? [] : ["", `**${title}**`, ...lines.map((line) => `- ${line}`)];
+  const openChecklistCount =
+    today.openChecklistCount ??
+    today.activeChecklists.reduce((open, { doneCount, totalCount }) => open + totalCount - doneCount, 0);
   return [
     `- Pending approvals: ${today.pendingApprovals.length}`,
     `- Unread notifications: ${today.unreadNotifications}`,
     `- Pinned pages: ${today.pinnedPages.length}`,
-    `- Open checklist items: ${today.activeChecklists.reduce((open, { doneCount, totalCount }) => open + totalCount - doneCount, 0)}`,
+    `- Open checklist items: ${openChecklistCount}`,
     `- Active watches: ${today.activeWatches.length}`,
     ...list(
       "Pinned pages",

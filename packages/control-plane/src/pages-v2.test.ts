@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { toInertPageText } from "./inert-text.js";
 import { DurableControlPlane, type McpTransportRequest } from "./index.js";
 import { SqliteStore } from "./sqlite-store.js";
-import { buildTodaySnapshot } from "./today.js";
+import { buildTodaySnapshot, describeToday } from "./today.js";
 
 const SECRET = "sk_live_abcdefghijklmnop";
 const LINEAR: CreateMcpServerRequest = {
@@ -445,6 +445,9 @@ describe("daily analytics", () => {
     const plain = TodaySnapshotSchema.parse(buildTodaySnapshot(input));
     expect(plain.activeChecklists).toHaveLength(12);
     expect(plain).toMatchObject({ doneChecklistCount: 14, openChecklistCount: 13 });
+    expect(describeToday(plain)).toContain("- Open checklist items: 13\n");
+    const { openChecklistCount: _, ...withoutCount } = plain;
+    expect(describeToday(withoutCount)).toContain("- Open checklist items: 12\n");
     expect(plain.notificationBreakdown).toEqual([
       { kind: "routine", count: 2 },
       { kind: "approval", count: 1 },
@@ -496,6 +499,44 @@ describe("daily analytics", () => {
       { day: "2026-12-18", sent: 2, received: 1 },
       { day: "2026-12-20", sent: 0, received: 1 }
     ]);
+  });
+
+  it("compares the instants of messages and buckets them by UTC day, whatever their offset", () => {
+    const sessionId = open().createSession({ botIds: ["azusa"] }).id;
+    const messages = openStore();
+    for (const [index, createdAtIso] of [
+      "2026-12-20T23:44:59.999Z",
+      "2026-12-21T00:30:00+01:00",
+      "2026-12-20T23:45:00.000Z",
+      "2026-12-20T23:45:00Z",
+      "2026-12-21T00:45:00+01:00",
+      "2026-12-20T18:45:00-05:00",
+      "2026-12-20T19:00:00-05:00"
+    ].entries()) {
+      messages.appendMessage({
+        id: `m${index}`,
+        sessionId,
+        turnId: "turn",
+        role: "user",
+        content: "Hi",
+        estimatedTokens: 1,
+        createdAtIso
+      });
+    }
+    for (const cutoff of ["2026-12-20T23:45:00.000Z", "2026-12-20T23:45:00Z", "2026-12-21T00:45:00+01:00"]) {
+      expect(messages.listDailyMessageCounts(cutoff)).toEqual([
+        { day: "2026-12-20", sent: 0, received: 4 },
+        { day: "2026-12-21", sent: 0, received: 1 }
+      ]);
+    }
+    expect(messages.listDailyMessageCounts("2026-12-21T00:30:00+01:00")).toEqual([
+      { day: "2026-12-20", sent: 0, received: 6 },
+      { day: "2026-12-21", sent: 0, received: 1 }
+    ]);
+    expect(messages.listDailyMessageCounts("2026-12-20T23:45:00.001Z")).toEqual([
+      { day: "2026-12-21", sent: 0, received: 1 }
+    ]);
+    expect(() => messages.listDailyMessageCounts("yesterday")).toThrow("not a valid date");
   });
 
   it("summarizes enabled routines and their earliest enabled schedule", () => {
