@@ -363,7 +363,8 @@ function createRoutes(
           { ...request, ...(user === undefined ? {} : { user }) },
           {
             allowActions: context.hasGovernedAccess,
-            allowVaultEndpoints: context.hasGovernedAccess
+            allowVaultEndpoints: context.hasGovernedAccess,
+            allowAttachments: context.hasGovernedAccess
           }
         )
       };
@@ -379,7 +380,12 @@ function createRoutes(
           param(context, "id"),
           param(context, "approvalId"),
           { ...request, user },
-          { allowActions: true, allowVaultEndpoints: true, signal: cancel.signal }
+          {
+            allowActions: true,
+            allowVaultEndpoints: true,
+            allowAttachments: true,
+            signal: cancel.signal
+          }
         ),
         onDisconnect: () => cancel.abort()
       };
@@ -717,7 +723,11 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
         onDisconnect?.();
       }
     };
-    response.once("close", onClose);
+    if (response.closed || response.destroyed) {
+      onClose();
+    } else {
+      response.once("close", onClose);
+    }
     try {
       await streamEvents(response, events);
     } finally {

@@ -18,13 +18,14 @@ import {
   type GovernanceContext
 } from "./context.js";
 import { parseEgressUrl, readBoundedText, sendEgress } from "./egress.js";
-import { ControlPlaneError, describeError, parseInput } from "./errors.js";
+import { assertNotAborted, ControlPlaneError, describeError, parseInput } from "./errors.js";
 import { generateHookSecret, signInferenceHookPayload } from "./hook-signature.js";
 import type { HookTrial, SealedInferenceHook } from "./sqlite-store.js";
 import type { VaultCipher } from "./vault-cipher.js";
 
 const MAX_DECISION_BYTES = 8 * 1024 * 1024;
 const TRIAL_LEASE_GRACE_MS = 5_000;
+const HOOK_CANCELLED = "The turn was cancelled while its inference hooks ran.";
 
 /** The enabled hooks of one stage, as they were when the snapshot was taken. */
 export type InferenceHookSnapshot = readonly SealedInferenceHook[];
@@ -56,6 +57,7 @@ export type InferenceHookEvent =
 export interface InferenceHookScope {
   readonly botId: string;
   readonly correlation: CorrelationInput;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export type InferenceHookVerdict =
@@ -84,6 +86,8 @@ function hookBinding(hookId: string): string {
  * - The kill switch skips the hook, even a `fail_closed` one, from the next snapshot on.
  * - `run` works on one immutable snapshot, so a change in between never applies to half of a
  *   decision. Only the circuit breaker state is read live.
+ * - When the `signal` of the scope aborts, `run` throws a `conflict` at once and starts no further
+ *   hook. An abandoned call is no failure of the hook, so it never moves the circuit breaker.
  * - `probe` measures an endpoint with a signed `health_probe` that carries no conversation data.
  *
  * An event that names a `routineId` concerns a script draft. It holds only metadata, because the
@@ -195,6 +199,7 @@ export class InferenceHookEngine {
     let current = event;
     let redactedText: string | undefined;
     for (const hook of hooks) {
+      assertNotAborted(scope.signal, HOOK_CANCELLED);
       const verdict = await this.runOne(hook, current, scope);
       if (verdict.outcome === "block") {
         return verdict;
@@ -204,6 +209,7 @@ export class InferenceHookEngine {
         current = { stage: "post_response", text: redactedText };
       }
     }
+    assertNotAborted(scope.signal, HOOK_CANCELLED);
     return redactedText === undefined
       ? { outcome: "allow" }
       : { outcome: "redact", text: redactedText };
@@ -229,6 +235,7 @@ export class InferenceHookEngine {
 
     const result = await this.callRemote(sealed, { event, scope });
     if (!result.ok) {
+      assertNotAborted(scope.signal, HOOK_CANCELLED);
       this.countFailure(hook, admission, scope, result.error);
       return this.applyFailurePolicy(hook, scope, result.error, result.latencyMs);
     }
@@ -384,7 +391,8 @@ export class InferenceHookEngine {
       const timestampSec = Math.floor(now.getTime() / 1000);
       const signal = AbortSignal.any([
         AbortSignal.timeout(hook.timeoutMs),
-        this.context.shutdown
+        this.context.shutdown,
+        ...(scope?.signal === undefined ? [] : [scope.signal])
       ]);
       const response = await sendEgress(this.context, {
         url: hook.endpointUrl,

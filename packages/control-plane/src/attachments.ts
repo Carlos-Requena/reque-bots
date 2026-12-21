@@ -3,7 +3,6 @@ import {
   chmodSync,
   closeSync,
   constants,
-  existsSync,
   fchmodSync,
   fstatSync,
   lstatSync,
@@ -234,8 +233,9 @@ function readRegularFile(path: string, expectedBytes: number): Buffer | undefine
 
 /**
  * Private files under `<database dir>/attachments/<session>/<attachment id><ext>`: directories are
- * 0700 and files 0600. A file name never comes from the upload, and every read resolves symbolic
- * links and must stay inside the root. Files are opened with `O_NOFOLLOW` and checked through their
+ * 0700 and files 0600. A file name never comes from the upload. A stored path must be canonical and
+ * name an entry of a real directory inside the root; an entry that is a symbolic link, wherever it
+ * points, is neither read nor removed. Files are opened with `O_NOFOLLOW` and checked through their
  * descriptor, and new files are created with `O_EXCL`, so a link swapped in after a check is never
  * followed. A `:memory:` database has no attachment storage.
  */
@@ -255,17 +255,20 @@ export class AttachmentStorage {
     return realpathSync(this.root);
   }
 
-  private resolveStored(storagePath: string): string {
+  private locateStored(storagePath: string): string | undefined {
     const root = this.requireRoot();
     const candidate = resolve(root, storagePath);
-    if (!existsSync(candidate)) {
-      throw new ControlPlaneError("not_found", "The attachment file is missing.");
-    }
-    const path = realpathSync(candidate);
-    if (isAbsolute(storagePath) || !isInside(root, path)) {
+    if (!isInside(root, candidate) || relative(root, candidate) !== storagePath) {
       throw new ControlPlaneError("forbidden", "An attachment path left its storage directory.");
     }
-    return path;
+    const stats = lstatSync(candidate, { throwIfNoEntry: false });
+    if (stats === undefined) {
+      return undefined;
+    }
+    if (stats.isSymbolicLink() || realpathSync(dirname(candidate)) !== dirname(candidate)) {
+      throw new ControlPlaneError("forbidden", "A stored attachment cannot be a symbolic link.");
+    }
+    return candidate;
   }
 
   write(sessionId: string, attachment: VerifiedAttachment): string {
@@ -285,7 +288,8 @@ export class AttachmentStorage {
   }
 
   read(stored: Pick<StoredAttachment, "record" | "storagePath">): Uint8Array {
-    const bytes = readRegularFile(this.resolveStored(stored.storagePath), stored.record.sizeBytes);
+    const path = this.locateStored(stored.storagePath);
+    const bytes = path === undefined ? undefined : readRegularFile(path, stored.record.sizeBytes);
     if (bytes === undefined) {
       throw new ControlPlaneError("not_found", `Attachment ${stored.record.id} is missing.`);
     }
@@ -293,8 +297,9 @@ export class AttachmentStorage {
   }
 
   remove(storagePath: string): void {
-    if (this.root !== undefined && existsSync(resolve(this.root, storagePath))) {
-      rmSync(this.resolveStored(storagePath), { force: true });
+    const path = this.locateStored(storagePath);
+    if (path !== undefined) {
+      rmSync(path, { force: true });
     }
   }
 

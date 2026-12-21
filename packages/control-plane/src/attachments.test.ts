@@ -301,7 +301,7 @@ describe("attachment storage on disk", () => {
     const target = join(directory, "attachments", file.storagePath);
     rmSync(target);
     symlinkSync(outside, target);
-    expect(() => storage.read(file)).toThrow(/left its storage directory|missing/);
+    expect(() => storage.read(file)).toThrow("symbolic link");
     rmSync(target);
     writeFileSync(target, Buffer.concat([PNG, PNG]), { mode: 0o600 });
     expect(() => storage.read(file)).toThrow("is missing");
@@ -311,6 +311,30 @@ describe("attachment storage on disk", () => {
     symlinkSync(directory, join(workspace, ".attachments"));
     expect(() => storage.copyToWorkspace(workspace, stored(storage))).toThrow("symbolic link");
     expect(openDescriptors()).toBe(before);
+  });
+
+  it("neither reads nor removes through a link to another stored file", () => {
+    const storage = new AttachmentStorage(join(directory, "state.sqlite"));
+    const root = join(directory, "attachments");
+    const [victim, linked] = [stored(storage), stored(storage)];
+    const link = join(root, linked.storagePath);
+    rmSync(link);
+    symlinkSync(join(root, victim.storagePath), link);
+    expect(() => storage.read(linked)).toThrow("symbolic link");
+    expect(() => storage.remove(linked.storagePath)).toThrow("symbolic link");
+
+    symlinkSync(join(root, "session_1"), join(root, "session_2"));
+    const viaDirectory = victim.storagePath.replace("session_1", "session_2");
+    expect(() => storage.read({ ...victim, storagePath: viaDirectory })).toThrow("symbolic link");
+    expect(() => storage.remove(viaDirectory)).toThrow("symbolic link");
+    for (const storagePath of [`session_1/../${victim.storagePath}`, "../state.sqlite", join(root, victim.storagePath)]) {
+      expect(() => storage.remove(storagePath)).toThrow("left its storage directory");
+    }
+    expect(Buffer.from(storage.read(victim))).toEqual(PNG);
+
+    storage.remove(victim.storagePath);
+    expect(() => storage.read(victim)).toThrow("is missing");
+    expect(() => storage.remove(victim.storagePath)).not.toThrow();
   });
 });
 
@@ -331,7 +355,7 @@ describe("attachments in a chat", () => {
       throw new Error("No turn_started event.");
     }
     const [photo, text] = started.userMessage.attachments ?? [];
-    expect(started.userMessage.content).toBe("Shared 2 attachments: photo.png, notes.txt");
+    expect(started.userMessage.content).toBe("Shared 2 attachments.");
     expect(photo).toMatchObject({ name: "photo.png", mimeType: "image/png", sizeBytes: PNG.length });
     expect(text?.textExcerpt).toContain("Call Ana.");
 
@@ -466,6 +490,53 @@ describe("inbox capture", () => {
       { type: "document", source: { type: "base64", media_type: "application/pdf", data: PDF.toString("base64") } }
     ]);
     expect(JSON.stringify(second)).not.toContain(PNG.toString("base64"));
+  });
+
+  it("keeps an image inline when newer text captures follow it", async () => {
+    const controlPlane = open({ withWorkspace: false });
+    const anthropic = controlPlane.createProviderEndpoint({
+      name: "Anthropic",
+      preset: "anthropic",
+      kind: "anthropic_api",
+      baseUrl: "https://api.anthropic.com",
+      defaultModel: "claude-sonnet-4-5"
+    });
+    controlPlane.patchBot("azusa", { providerEndpointId: anthropic.id });
+    const { sessionId } = await controlPlane.captureInbox({
+      attachments: [upload("map.png", "image/png", PNG)]
+    });
+    for (const name of ["1.txt", "2.txt", "3.txt", "4.txt"]) {
+      await controlPlane.captureInbox({
+        sessionId,
+        attachments: [upload(name, "text/plain", Buffer.from(name))]
+      });
+    }
+    await collect(controlPlane.sendMessage(sessionId, { content: "What did I send?" }));
+    const [body] = egress.map((request) => JSON.parse(request.body ?? "{}"));
+    expect(body.messages[0].content.slice(1)).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data: PNG.toString("base64") } }
+    ]);
+  });
+
+  it("keeps stored files from every provider when attachments are not allowed", async () => {
+    const controlPlane = open();
+    const { sessionId } = await controlPlane.captureInbox({
+      attachments: [
+        upload("secret-map.png", "image/png", PNG),
+        upload("secret-plan.txt", "text/plain", Buffer.from("launch at dawn"))
+      ]
+    });
+    const ungoverned = () =>
+      collect(controlPlane.sendMessage(sessionId, { content: "Hi" }, { allowAttachments: false }));
+    await ungoverned();
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.attachments).toBeUndefined();
+    expect(turns[0]?.prompt).not.toMatch(/<attachments>|secret-|launch at dawn/);
+    expect(existsSync(join(directory, "workspace", ".attachments"))).toBe(false);
+
+    await collect(controlPlane.sendMessage(sessionId, { content: "Hi" }));
+    expect(turns[1]?.attachments).toHaveLength(2);
+    expect(turns[1]?.prompt).toContain("launch at dawn");
   });
 
   it("audits a capture only once it is saved", async () => {

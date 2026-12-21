@@ -35,7 +35,7 @@ import {
   type GovernanceContext
 } from "./context.js";
 import { canonicalizeEgressHosts, parseEgressUrl } from "./egress.js";
-import { ControlPlaneError, describeError, parseInput } from "./errors.js";
+import { assertNotAborted, ControlPlaneError, describeError, parseInput } from "./errors.js";
 import { isGoogleServerId, readGoogleGrantRef } from "./google-services.js";
 import type { InferenceHookEngine } from "./hooks.js";
 import type { McpTransport } from "./mcp-transport.js";
@@ -46,6 +46,7 @@ import type { ApprovalRequestOutcome } from "./workflow.js";
 export const CAPABILITY_TOKEN_TTL_MS = 60_000;
 
 const CALL_TIMEOUT_MS = 60_000;
+const CALL_CANCELLED = "The turn was cancelled before this MCP call was sent.";
 const MAX_AUDIT_ERROR_CHARS = 500;
 /** The server id that tool events of the built-in UI actions use. No MCP server may take it. */
 export const UI_SERVER_ID = "ui";
@@ -604,7 +605,7 @@ export class McpGateway {
             arguments: invocation.arguments
           }
         },
-        { botId: invocation.botId, correlation }
+        { botId: invocation.botId, correlation, signal }
       );
       if (verdict.outcome === "block") {
         throw new ControlPlaneError(
@@ -613,7 +614,9 @@ export class McpGateway {
         );
       }
 
-      this.authorizeEffect(call, approval?.id, capabilityToken);
+      assertNotAborted(signal, CALL_CANCELLED);
+      this.authorizeEffect(call, approval?.id, capabilityToken, signal);
+      assertNotAborted(signal, CALL_CANCELLED);
     } catch (error) {
       record("blocked", `was blocked: ${describeError(error)}`);
       throw error;
@@ -660,7 +663,8 @@ export class McpGateway {
   private authorizeEffect(
     call: PreparedCall,
     approvalId: string | undefined,
-    capabilityToken: string | undefined
+    capabilityToken: string | undefined,
+    signal: AbortSignal | undefined
   ): void {
     const { context, evaluateToolCall, getApproval, recordStandingGrant } = this.deps;
     const { invocation, binding, toolClass } = call;
@@ -698,6 +702,7 @@ export class McpGateway {
       if (!isGranted(approval) || !isSameAction) {
         throw new ControlPlaneError("forbidden", "The approval does not cover this exact call.");
       }
+      assertNotAborted(signal, CALL_CANCELLED);
       const fullBinding: CapabilityBinding = { ...binding, approvalId: approval.id };
       this.consumeToken(
         capabilityToken ?? this.issueToken(fullBinding).capabilityToken,

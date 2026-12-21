@@ -31,7 +31,7 @@ import { canonicalJson } from "./canonical.js";
 import { SANDBOX_UNAVAILABLE, type SandboxExecutor } from "./code-mode.js";
 import { newId, type CorrelationInput, type GovernanceContext } from "./context.js";
 import { raceAbort } from "./egress.js";
-import { ControlPlaneError, parseInput } from "./errors.js";
+import { assertNotAborted, ControlPlaneError, parseInput } from "./errors.js";
 import { splitFencedBlocks } from "./fences.js";
 import type { InferenceHookEngine } from "./hooks.js";
 import { UI_SERVER_ID } from "./mcp-gateway.js";
@@ -82,7 +82,8 @@ export interface BotActionScope {
 
 /**
  * `claimedApproval` is the approval that a resumed turn claimed: the action runs under exactly that
- * record or not at all. `signal` cancels a command or an MCP call that is still running.
+ * record or not at all. `signal` cancels a hook, a command, or an MCP call that is still running, and
+ * once it aborts, no approval is spent and no page changes.
  */
 export interface BotActionRunOptions {
   readonly claimedApproval?: PendingApprovalRecord | undefined;
@@ -419,11 +420,11 @@ export class ChatActionBridge {
       case "sandbox_exec":
         return this.runCommand(scope, action, identity, signal);
       case "page_update":
-        return this.updatePage(scope, action, identity);
+        return this.updatePage(scope, action, identity, signal);
       case "mermaid":
       case "plan":
       case "choice":
-        return this.renderUiTool(scope, action, identity);
+        return this.renderUiTool(scope, action, identity, signal);
     }
   }
 
@@ -573,10 +574,10 @@ export class ChatActionBridge {
       return authorization;
     }
     const { correlation } = authorization;
-    await this.checkToolHooks(scope, correlation, "sandbox", "exec", effect.toolClass, { argv });
-    if (signal?.aborted === true) {
-      throw new ControlPlaneError("conflict", "The turn was cancelled before this command ran.");
-    }
+    await this.checkToolHooks({ ...scope, signal }, correlation, "sandbox", "exec", effect.toolClass, {
+      argv
+    });
+    assertNotAborted(signal, "The turn was cancelled before this command ran.");
     this.spend(authorization, effect);
 
     const startedAt = performance.now();
@@ -726,7 +727,8 @@ export class ChatActionBridge {
   private async updatePage(
     scope: BotActionScope,
     action: Effect<"page_update">,
-    identity: ActionIdentity
+    identity: ActionIdentity,
+    signal: AbortSignal | undefined
   ): Promise<EffectResult> {
     const { context, commentOnBlock } = this.deps;
     const { bot } = scope;
@@ -737,13 +739,14 @@ export class ChatActionBridge {
       return authorization;
     }
     const { correlation } = authorization;
-    await this.checkToolHooks(scope, correlation, "pages", "update", effect.toolClass, {
+    await this.checkToolHooks({ ...scope, signal }, correlation, "pages", "update", effect.toolClass, {
       ...action
     });
     const page = context.store.transaction(() => {
       if (!isSameEffect(this.describePageUpdate(bot, action), effect)) {
         throw new ControlPlaneError("conflict", "The block changed in the meantime. Ask again.");
       }
+      assertNotAborted(signal, "The turn was cancelled before this page changed.");
       this.spend(authorization, effect);
       return commentOnBlock(pageId, blockId, effect.request);
     });
@@ -762,7 +765,8 @@ export class ChatActionBridge {
   private async renderUiTool(
     scope: BotActionScope,
     action: UiToolAction,
-    { toolCallId }: ActionIdentity
+    { toolCallId }: ActionIdentity,
+    signal: AbortSignal | undefined
   ): Promise<EffectResult> {
     const correlation = { conversationId: scope.sessionId, turnId: scope.turnId, toolCallId };
     const redacted = parseInput(UiToolActionSchema, redactStrings(action));
@@ -770,7 +774,7 @@ export class ChatActionBridge {
     if (Buffer.byteLength(serialized, "utf8") > MAX_UI_ARTIFACT_BYTES) {
       throw new ControlPlaneError("invalid", "UI artifact exceeds the maximum serialized byte limit.");
     }
-    await this.checkToolHooks(scope, correlation, UI_SERVER_ID, action.kind, "read", {
+    await this.checkToolHooks({ ...scope, signal }, correlation, UI_SERVER_ID, action.kind, "read", {
       ...redacted
     });
     this.deps.context.audit(
@@ -782,7 +786,7 @@ export class ChatActionBridge {
   }
 
   private async checkToolHooks(
-    { bot }: BotActionScope,
+    { bot, signal }: BotActionScope & Pick<BotActionRunOptions, "signal">,
     correlation: CorrelationInput,
     serverId: string,
     name: string,
@@ -791,7 +795,7 @@ export class ChatActionBridge {
   ): Promise<void> {
     const verdict = await this.deps.hooks.run(
       { stage: "pre_tool", tool: { serverId, name, toolClass, arguments: toolArguments } },
-      { botId: bot.id, correlation }
+      { botId: bot.id, correlation, signal }
     );
     if (verdict.outcome === "block") {
       throw new ControlPlaneError(

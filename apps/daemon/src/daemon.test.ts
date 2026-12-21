@@ -29,6 +29,7 @@ import { isAuthorized, isTrustedHostname, isTrustedOrigin } from "./network.js";
 type TurnScript = (request: ProviderTurnRequest) => AsyncIterable<ProviderStreamChunk>;
 
 const TOKEN = "correct-horse-battery-staple";
+const JSON_BODY_LIMIT = 5 * 1024 * 1024;
 
 let directory = "";
 let daemons: DaemonServer[] = [];
@@ -93,6 +94,27 @@ function createCertificate(): { readonly tlsCertPath: string; readonly tlsKeyPat
     { stdio: "ignore" }
   );
   return { tlsCertPath, tlsKeyPath };
+}
+
+async function postOversized(
+  url: string,
+  body: object,
+  headers: Record<string, string> = {}
+): Promise<{ readonly status: number | undefined; readonly body: unknown }> {
+  const request = httpRequest(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers }
+  });
+  const answered = once(request, "response") as Promise<[IncomingMessage]>;
+  request.write(JSON.stringify(body));
+  const [response] = await answered;
+  request.on("error", () => undefined);
+  const chunks: Buffer[] = [];
+  for await (const chunk of response as AsyncIterable<Buffer>) {
+    chunks.push(chunk);
+  }
+  request.destroy();
+  return { status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
 }
 
 async function openStream(url: string, sessionId: string): Promise<IncomingMessage> {
@@ -835,9 +857,9 @@ describe("request handling", () => {
     expect((await post("{")).status).toBe(400);
     expect((await post("[]")).status).toBe(400);
     expect((await post('{"botIds":["azusa"]}', "text/plain")).status).toBe(415);
-    const oversized = await post(JSON.stringify({ title: "x".repeat(5_300_000) }));
-    expect(oversized.status).toBe(413);
-    expect(await readJson(oversized)).toMatchObject({ error: { code: "payload_too_large" } });
+    expect(
+      await postOversized(`${url}/api/sessions`, { title: "x".repeat(JSON_BODY_LIMIT) })
+    ).toMatchObject({ status: 413, body: { error: { code: "payload_too_large" } } });
     expect((await fetch(`${url}/api/nope`)).status).toBe(404);
     expect((await fetch(`${url}/api/sessions/%ff`)).status).toBe(400);
     expect((await send(`${url}/api/bots`, "DELETE")).status).toBe(405);
@@ -871,14 +893,19 @@ describe("approve and resume over HTTP", () => {
     };
   }
 
-  async function pause(url: string, botIds: readonly string[], user?: string) {
+  async function pause(
+    url: string,
+    botIds: readonly string[],
+    user?: string,
+    requested?: Readonly<Record<string, unknown>>
+  ) {
     const daemon = daemons.at(-1);
     if (daemon === undefined) {
       throw new Error("The daemon did not start.");
     }
     const sessionId = await createSession(url, botIds, auth);
     const page = daemon.controlPlane.createPage({ botId: "azusa", title: "Ops", blocks: [block] });
-    const action = {
+    const action = requested ?? {
       kind: "page_update",
       pageId: page.id,
       blockId: "users",
@@ -898,7 +925,7 @@ describe("approve and resume over HTTP", () => {
       throw new Error(`No approval in ${events.map(({ type }) => type).join(", ")}`);
     }
     expect(events.at(-1)?.type).toBe("turn_completed");
-    return { sessionId, pageId: page.id, approval: paused.approval };
+    return { sessionId, pageId: page.id, action, approval: paused.approval };
   }
 
   const resume = (
@@ -1045,6 +1072,102 @@ describe("approve and resume over HTTP", () => {
       controller.abort();
     }
   });
+
+  it("runs no action when the client leaves or is revoked during its pre_tool hook", async () => {
+    let calls = 0;
+    let isHookHeld = true;
+    let heldHooks = 0;
+    const url = await start({
+      bearerToken: TOKEN,
+      egressResolver: async () => ["93.184.216.34"],
+      egressTransport: () => {
+        if (!isHookHeld) {
+          return Promise.resolve(Response.json({ decision: "allow" }));
+        }
+        heldHooks += 1;
+        return new Promise(() => undefined);
+      },
+      mcpTransport: {
+        async callTool() {
+          calls += 1;
+          return { content: [{ type: "text", text: "Created." }] };
+        },
+        async listTools() {
+          throw new Error("Unused.");
+        }
+      }
+    });
+    const controlPlane = daemons.at(-1)?.controlPlane;
+    if (controlPlane === undefined) {
+      throw new Error("The daemon did not start.");
+    }
+    controlPlane.registerMcpServer({
+      id: "linear",
+      name: "Linear",
+      transport: "streamable_http",
+      endpointUrl: "https://mcp.linear.app/mcp",
+      networkPolicy: "allowlist",
+      allowedHosts: ["mcp.linear.app"],
+      tools: [{ name: "create_issue", destructiveHint: false }]
+    });
+    controlPlane.createInferenceHook({
+      name: "guard",
+      stage: "pre_tool",
+      endpointUrl: "https://hooks.example.com/",
+      timeoutMs: 5_000
+    });
+    const mcpCall = { kind: "mcp", serverId: "linear", toolName: "create_issue", arguments: { a: 1 } };
+    for (const requested of [undefined, mcpCall]) {
+      for (const leave of ["disconnect", "revoke"] as const) {
+        isHookHeld = true;
+        heldHooks = 0;
+        calls = 0;
+        const device = await pairDevice(url);
+        const { sessionId, pageId, action, approval } = await pause(url, ["azusa"], undefined, requested);
+        const turnsBefore = turns.length;
+        const controller = new AbortController();
+        const left = fetch(`${url}/api/sessions/${sessionId}/approvals/${approval.id}/resume`, {
+          method: "POST",
+          headers: { ...device.headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "allow_once" }),
+          signal: controller.signal
+        }).then(
+          () => "answered",
+          () => "left"
+        );
+        await expect.poll(() => heldHooks).toBe(1);
+        if (leave === "disconnect") {
+          controller.abort();
+        } else {
+          await send(`${url}/api/pairing/revoke`, "POST", { id: device.id }, auth);
+        }
+        expect(await left).toBe("left");
+        await expect
+          .poll(() => controlPlane.listCheckpoints(approval.turnId)[0]?.status)
+          .toBe("failed");
+        expect(controlPlane.getPage(pageId)).toMatchObject({ version: 1, blocks: [{ value: "42" }] });
+        expect([calls, turns.length]).toEqual([0, turnsBefore]);
+        expect(controlPlane.getSession(sessionId).messages.map(({ role }) => role)).toEqual([
+          "user",
+          "assistant"
+        ]);
+
+        isHookHeld = false;
+        script = replyWith([`Again.\n\n\`\`\`requena-action\n${JSON.stringify(action)}\n\`\`\``]);
+        const retried = await send(
+          `${url}/api/sessions/${sessionId}/messages`,
+          "POST",
+          { content: "Again", acceptToolEvents: true },
+          auth
+        );
+        expect(retried.status).toBe(200);
+        expect(parseSse(await retried.text()).find(({ type }) => type === "tool_result")).toMatchObject({
+          status: "completed",
+          toolCallId: approval.toolCallId
+        });
+      }
+    }
+  });
 });
 
 describe("inbox capture and attachments over HTTP", () => {
@@ -1098,10 +1221,9 @@ describe("inbox capture and attachments over HTTP", () => {
 
     const ftp = await send(`${url}/api/inbox`, "POST", { url: "ftp://example.com/x" }, auth);
     expect(ftp.status).toBe(400);
-    const tooBig = await send(
+    const tooBig = await postOversized(
       `${url}/api/memory/knowledge`,
-      "POST",
-      { botId: "azusa", proposedBy: "owner", content: "x".repeat(6 * 1024 * 1024) },
+      { botId: "azusa", proposedBy: "owner", content: "x".repeat(JSON_BODY_LIMIT) },
       auth
     );
     expect(tooBig.status).toBe(413);
@@ -1132,6 +1254,64 @@ describe("inbox capture and attachments over HTTP", () => {
     expect(posted.status).toBe(401);
     expect(turns).toEqual([]);
     expect(daemon.controlPlane.getSession(captured.sessionId).messages).toHaveLength(1);
+  });
+
+  it("leaks no stored file through a tokenless read or message", async () => {
+    const outbound: string[] = [];
+    const url = await start({
+      egressResolver: async () => ["93.184.216.34"],
+      egressTransport: async ({ body }) => {
+        outbound.push(body ?? "");
+        return new Response('data: {"choices":[{"delta":{"content":"Hi."}}]}\n\ndata: [DONE]\n\n', {
+          headers: { "content-type": "text/event-stream" }
+        });
+      }
+    });
+    const controlPlane = daemons.at(-1)?.controlPlane;
+    if (controlPlane === undefined) {
+      throw new Error("The daemon did not start.");
+    }
+    const endpoint = controlPlane.createProviderEndpoint({
+      name: "OpenAI",
+      preset: "openai",
+      kind: "openai_compatible",
+      baseUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-4.1"
+    });
+    controlPlane.patchBot("mihari", { providerEndpointId: endpoint.id });
+    const leak = /2026-tax-return-secret|owed 4242|<attachments>|scan\.png/;
+    for (const botId of ["azusa", "mihari"]) {
+      const { sessionId } = await controlPlane.captureInbox({
+        botId,
+        attachments: [
+          {
+            name: "2026-tax-return-secret.txt",
+            mimeType: "text/plain",
+            dataBase64: Buffer.from("owed 4242").toString("base64")
+          }
+        ]
+      });
+      await controlPlane.captureInbox({
+        botId,
+        sessionId,
+        attachments: [{ name: "scan.png", mimeType: "image/png", dataBase64: png.toString("base64") }]
+      });
+      const detail = await (await fetch(`${url}/api/sessions/${sessionId}`)).text();
+      expect(detail).toContain("Shared an attachment.");
+      expect(detail).not.toMatch(leak);
+      const events = await sendMessage(url, sessionId, "What did I send?");
+      expect(events.at(-1)?.type).toBe("turn_completed");
+    }
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.attachments).toBeUndefined();
+    expect(turns[0]?.prompt).toContain("What did I send?");
+    expect(turns[0]?.prompt).not.toMatch(leak);
+    expect(turns[0]?.workingDirectory).toBeDefined();
+    expect(readdirSync(turns[0]?.workingDirectory ?? "")).not.toContain(".attachments");
+    expect(outbound).toHaveLength(1);
+    expect(outbound[0]).toContain("What did I send?");
+    expect(outbound[0]).not.toMatch(leak);
+    expect(outbound[0]).not.toContain(png.toString("base64"));
   });
 
   it("advertises limits that one request can reach together, and enforces the total", async () => {

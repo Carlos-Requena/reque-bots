@@ -47,9 +47,11 @@ let toolCalls: McpTransportRequest[] = [];
 let listings: unknown[] = [];
 let commands: { readonly botId: string; readonly zoneId: string; readonly command: SandboxExecCommandInput }[] = [];
 let replies: string[] = [];
-let toolResult: () => Readonly<Record<string, unknown>>;
-let runCommand: () => { readonly exitCode: number; readonly stdout: string };
-let hookAnswer: (body: Readonly<Record<string, unknown>>) => object;
+type Json = Readonly<Record<string, unknown>>;
+type CommandResult = { readonly exitCode: number; readonly stdout: string };
+let toolResult: () => Json | Promise<Json>;
+let runCommand: () => CommandResult | Promise<CommandResult>;
+let hookAnswer: (body: Json) => Json | Promise<Json>;
 
 function ask(action: object, text = "On it."): string {
   return `${text}\n\n\`\`\`requena-action\n${JSON.stringify(action)}\n\`\`\``;
@@ -77,7 +79,7 @@ function open(options: { readonly withSandbox?: boolean } = {}): DurableControlP
     now: () => clock,
     egressResolver: async () => ["93.184.216.34"],
     egressTransport: async ({ body }) =>
-      Response.json(hookAnswer(JSON.parse(body ?? "{}") as Record<string, unknown>)),
+      Response.json(await hookAnswer(JSON.parse(body ?? "{}") as Json)),
     mcpTransport: {
       async callTool(request) {
         toolCalls.push(request);
@@ -93,7 +95,7 @@ function open(options: { readonly withSandbox?: boolean } = {}): DurableControlP
       : {
           sandboxExecutor: async (botId, zoneId, command) => {
             commands.push({ botId, zoneId, command });
-            return { stderr: "", isTruncated: false, ...runCommand() };
+            return { stderr: "", isTruncated: false, ...(await runCommand()) };
           }
         })
   });
@@ -1445,6 +1447,98 @@ describe("resuming a turn that waits for approval", () => {
       types(await collect(controlPlane.resumeApproval(id, next.id, { action: "allow_once" })))
     ).toEqual(["tool_result", "text_delta", "turn_completed"]);
     expect(toolCalls).toHaveLength(2);
+  });
+
+  it("mutates nothing and spends nothing when a resume is cancelled during a pre_tool hook", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const block = { id: "users", kind: "metric", label: "Users", value: "42" } as const;
+    let page = controlPlane.createPage({ botId: "azusa", title: "Ops", blocks: [block] });
+    const change = {
+      kind: "page_update",
+      pageId: page.id,
+      blockId: "users",
+      comment: "Recounted.",
+      updatedBlock: { ...block, value: "43" }
+    };
+    const hook = controlPlane.createInferenceHook({
+      name: "guard",
+      stage: "pre_tool",
+      endpointUrl: "https://hooks.example.com/",
+      failurePolicy: "fail_open",
+      failureThreshold: 1
+    }).hook;
+    for (const action of [change, WRITE, COMMAND]) {
+      const approval = await pause(controlPlane, id, action);
+      const cancel = new AbortController();
+      hookAnswer = () => {
+        cancel.abort();
+        return new Promise(() => undefined);
+      };
+      const before = [turns.length, roles(controlPlane, id)];
+      const events = await collect(
+        controlPlane.resumeApproval(id, approval.id, { action: "allow_once" }, { signal: cancel.signal })
+      );
+      expect(events).toMatchObject([{ type: "error", code: "aborted" }]);
+      expect([turns.length, roles(controlPlane, id)]).toEqual(before);
+      expect(controlPlane.listCheckpoints(approval.turnId)).toMatchObject([{ status: "failed" }]);
+      expect(controlPlane.getPage(page.id)).toEqual(page);
+      expect([toolCalls, commands]).toEqual([[], []]);
+
+      hookAnswer = () => ({ decision: "allow" });
+      replies = [ask(action), "Done."];
+      expect(results(await send(controlPlane, id))).toMatchObject([
+        { status: "completed", toolCallId: approval.toolCallId }
+      ]);
+      toolCalls = [];
+      commands = [];
+      if (action === change) {
+        page = controlPlane.getPage(page.id);
+        expect(page.version).toBe(2);
+      }
+    }
+    expect(controlPlane.listInferenceHooks().find(({ id: hookId }) => hookId === hook.id)).toMatchObject({
+      consecutiveFailures: 0
+    });
+  });
+
+  it("stores no tool message and runs no pre_model hook after an action is cancelled midway", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    controlPlane.createInferenceHook({
+      name: "prompts",
+      stage: "pre_model",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    let promptChecks = 0;
+    hookAnswer = () => {
+      promptChecks += 1;
+      return { decision: "allow" };
+    };
+    for (const action of [WRITE, COMMAND]) {
+      const approval = await pause(controlPlane, id, action);
+      const cancel = new AbortController();
+      const hang = (): Promise<never> =>
+        new Promise((_resolve, reject) => {
+          const { signal } = toolCalls.at(-1) ?? {};
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+          setImmediate(() => cancel.abort());
+        });
+      toolResult = hang;
+      runCommand = hang;
+      const before = [promptChecks, turns.length, roles(controlPlane, id)];
+      const events = await collect(
+        controlPlane.resumeApproval(id, approval.id, { action: "allow_once" }, { signal: cancel.signal })
+      );
+      expect(events).toMatchObject([
+        { type: "error", code: "aborted", message: "The turn was cancelled while its action was running." }
+      ]);
+      expect([promptChecks, turns.length, roles(controlPlane, id)]).toEqual(before);
+    }
+    expect([toolCalls.length, commands.length]).toEqual([1, 1]);
+    expect((await send(controlPlane, id)).at(-1)?.type).toBe("turn_completed");
   });
 
   it("closes the paused turn on deny and never runs a denied action", async () => {

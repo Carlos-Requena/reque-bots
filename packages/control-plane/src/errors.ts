@@ -44,6 +44,13 @@ export function parseInput<T>(schema: InputSchema<T>, value: unknown): T {
   throw new ControlPlaneError("invalid", `Invalid input: ${issues.join("; ")}`, issues);
 }
 
+/** Throws a `conflict` when `signal` already aborted, so a cancelled turn causes no more effects. */
+export function assertNotAborted(signal: AbortSignal | undefined, message: string): void {
+  if (signal?.aborted === true) {
+    throw new ControlPlaneError("conflict", message);
+  }
+}
+
 export function describeError(error: unknown): string {
   if (error instanceof AggregateError) {
     if (error.message.trim().length > 0) {

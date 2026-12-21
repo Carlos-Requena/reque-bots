@@ -241,12 +241,14 @@ export interface DurableControlPlaneOptions {
 /**
  * With `allowActions: false`, the bots of this message can only talk, even if the message sets
  * `acceptToolEvents`. With `allowVaultEndpoints: false`, vault-backed HTTP provider endpoints are
- * refused so ungoverned callers cannot spend stored API keys. Both are on by default. `signal`
- * cancels a resumed turn, its provider call, and its running action as soon as it aborts.
+ * refused so ungoverned callers cannot spend stored API keys. With `allowAttachments: false`, no
+ * provider sees the names, excerpts, or bytes of files stored in the session. All are on by default.
+ * `signal` cancels a resumed turn, its provider call, and its running action as soon as it aborts.
  */
 export interface SendMessageOptions {
   readonly allowActions?: boolean;
   readonly allowVaultEndpoints?: boolean;
+  readonly allowAttachments?: boolean;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -286,6 +288,7 @@ interface ActiveTurn {
   readonly user: string;
   readonly allowActions: boolean;
   readonly allowVaultEndpoints: boolean;
+  readonly allowAttachments: boolean;
   readonly voice?: SendMessageRequest["voice"];
   readonly events: AsyncEventQueue<ChatStreamEvent>;
   readonly controller: AbortController;
@@ -376,10 +379,8 @@ function replayedEvaluation(approval: PendingApprovalRecord): PolicyEvaluationRe
   }
 }
 
-function describeUploads(attachments: readonly VerifiedAttachment[]): string {
-  return `Shared ${attachments.length === 1 ? "an attachment" : `${attachments.length} attachments`}: ${attachments
-    .map(({ record }) => record.name)
-    .join(", ")}`;
+function describeUploads(count: number): string {
+  return count === 1 ? "Shared an attachment." : `Shared ${count} attachments.`;
 }
 
 function isBinaryAttachment({ mimeType }: MessageAttachment): boolean {
@@ -957,7 +958,7 @@ export class DurableControlPlane {
     }
     const uploads = this.saveUploads(session.id, verified);
     const attachments = uploads.map(({ record }) => record);
-    const messageContent = content.length > 0 ? content : describeUploads(verified);
+    const messageContent = content.length > 0 ? content : describeUploads(verified.length);
     const message: MessageRecord = {
       id: newId("message"),
       sessionId: session.id,
@@ -1683,7 +1684,12 @@ export class DurableControlPlane {
     sessionId: string,
     approvalId: string,
     input: ResumeApprovalRequest = {},
-    { allowActions = true, allowVaultEndpoints = true, signal }: SendMessageOptions = {}
+    {
+      allowActions = true,
+      allowVaultEndpoints = true,
+      allowAttachments = true,
+      signal
+    }: SendMessageOptions = {}
   ): AsyncGenerator<ChatStreamEvent, void, undefined> {
     const request = parseInput(ResumeApprovalRequestSchema, input);
     if (!allowActions) {
@@ -1694,7 +1700,10 @@ export class DurableControlPlane {
     }
     this.expireStaleApprovals();
     const { turn, state, approval } = this.store.transaction(() =>
-      this.claimSuspendedTurn(sessionId, approvalId, request, allowVaultEndpoints)
+      this.claimSuspendedTurn(sessionId, approvalId, request, {
+        allowVaultEndpoints,
+        allowAttachments
+      })
     );
     this.busySessions.add(sessionId);
     const cancel = (): void => turn.controller.abort();
@@ -1729,7 +1738,10 @@ export class DurableControlPlane {
     sessionId: string,
     approvalId: string,
     request: ReturnType<typeof ResumeApprovalRequestSchema.parse>,
-    allowVaultEndpoints: boolean
+    {
+      allowVaultEndpoints,
+      allowAttachments
+    }: Pick<ActiveTurn, "allowVaultEndpoints" | "allowAttachments">
   ): {
     readonly turn: ActiveTurn;
     readonly state: SuspendedChatTurnState;
@@ -1792,6 +1804,7 @@ export class DurableControlPlane {
         effort: session.isGroupChat ? undefined : effort,
         allowActions: true,
         allowVaultEndpoints: allowVaultEndpoints && state.allowVaultEndpoints,
+        allowAttachments,
         events: new AsyncEventQueue(),
         controller: new AbortController()
       }
@@ -2262,14 +2275,18 @@ export class DurableControlPlane {
   async *sendMessage(
     sessionId: string,
     input: SendMessageRequest,
-    { allowActions = true, allowVaultEndpoints = true }: SendMessageOptions = {}
+    {
+      allowActions = true,
+      allowVaultEndpoints = true,
+      allowAttachments = true
+    }: SendMessageOptions = {}
   ): AsyncGenerator<ChatStreamEvent, void, undefined> {
     const request = parseInput(SendMessageRequestSchema, input);
     const session = this.requireSession(sessionId);
     const defaultBot = this.respondingBot(session, request.botId);
     const verified = verifyAttachments(request.attachments);
     const content =
-      request.content.trim().length > 0 ? request.content : describeUploads(verified);
+      request.content.trim().length > 0 ? request.content : describeUploads(verified.length);
     const bots = session.isGroupChat ? session.botIds.map((id) => this.getBot(id)) : [];
     const mentions = findMentions(content, bots);
     const turn: ActiveTurn = {
@@ -2280,6 +2297,7 @@ export class DurableControlPlane {
       effort: session.isGroupChat ? undefined : request.effort,
       allowActions: allowActions && request.acceptToolEvents === true,
       allowVaultEndpoints,
+      allowAttachments,
       ...(request.voice ? { voice: request.voice } : {}),
       events: new AsyncEventQueue(),
       controller: new AbortController()
@@ -2557,7 +2575,8 @@ export class DurableControlPlane {
     },
     claimedApproval?: PendingApprovalRecord
   ): Promise<MessageRecord | undefined> {
-    if (turn.controller.signal.aborted) {
+    const isCancelled = (): boolean => turn.controller.signal.aborted;
+    if (isCancelled()) {
       this.failTurn(turn, "aborted", "The turn was cancelled before its action ran.");
       return undefined;
     }
@@ -2566,6 +2585,16 @@ export class DurableControlPlane {
       action,
       { claimedApproval, signal: turn.controller.signal }
     );
+    if (isCancelled() && outcome.status !== "approval_required") {
+      this.failTurn(
+        turn,
+        "aborted",
+        outcome.status === "completed"
+          ? "The turn was cancelled after its action completed."
+          : "The turn was cancelled while its action was running."
+      );
+      return undefined;
+    }
     const result = this.reportAction(turn, outcome);
     if (outcome.status === "approval_required") {
       await this.completeTurn(turn, asked.reply, asked.usage, false, asked.auditTarget, {
@@ -2842,6 +2871,7 @@ export class DurableControlPlane {
 
   private buildPrompt(turn: ActiveTurn, currentMessageId: string, canAct: boolean): TurnPrompt {
     const session = this.requireSession(turn.session.id);
+    const messages = this.store.listActiveMessages(session.id);
     return buildTurnPrompt({
       bot: turn.bot,
       participants: session.botIds.map((id) => this.getBot(id)),
@@ -2851,7 +2881,9 @@ export class DurableControlPlane {
         .listKnowledge()
         .filter((proposal) => proposal.status === "approved"),
       compactedSummary: session.compactedSummary,
-      messages: this.store.listActiveMessages(session.id),
+      messages: turn.allowAttachments
+        ? messages
+        : messages.map(({ attachments: _attachments, ...message }) => message),
       currentMessageId,
       maxTokens: turn.bot.compaction.autoCompactAtTokens,
       availableActions: canAct ? this.actions.describeActions(turn.bot) : undefined,
@@ -2934,6 +2966,9 @@ export class DurableControlPlane {
   }
 
   private providerUploads(turn: ActiveTurn): ProviderUploads {
+    if (!turn.allowAttachments) {
+      return NO_UPLOADS;
+    }
     const messages = this.store.listActiveMessages(turn.session.id);
     const stored = this.store.listSessionAttachments(turn.session.id);
     if (stored.length === 0) {
@@ -2953,7 +2988,9 @@ export class DurableControlPlane {
       }
       inlineIds.add(message.id);
     }
-    const newestFirst = stored.filter(({ messageId }) => inlineIds.has(messageId)).toReversed();
+    const newestFirst = stored
+      .filter(({ messageId, record }) => inlineIds.has(messageId) && isBinaryAttachment(record))
+      .toReversed();
     const inline: StoredAttachment[] = [];
     let totalBytes = 0;
     for (const upload of newestFirst) {
@@ -3093,9 +3130,7 @@ export class DurableControlPlane {
         };
         const attachments = uploads.inline.map((upload) => ({
           ...toProviderAttachment(upload.record),
-          ...(isBinaryAttachment(upload.record)
-            ? { dataBase64: Buffer.from(this.attachments.read(upload)).toString("base64") }
-            : {})
+          dataBase64: Buffer.from(this.attachments.read(upload)).toString("base64")
         }));
         chunks = adapter.runTurn({
           ...request,
