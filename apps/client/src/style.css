@@ -2590,7 +2590,6 @@ dialog:has(.connection-settings) {
 .browse { font-size: 14px; gap: 2px; min-height: 38px; }
 .browse svg, .pin svg { width: 16px; }
 .daily .feedback:empty { display: none; }
-.daily .row + .resource { margin-top: -8px; }
 .panel-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(205px, 100%), 1fr));
@@ -2642,6 +2641,7 @@ dialog:has(.connection-settings) {
 .panel-editor .sheet { max-width: 1068px; margin: auto; }
 .panel-editor .sheet-head h2 { font-size: 28px; }
 .panel-editor .sheet-head { padding-top: calc(var(--top) + 14px); overflow-wrap: anywhere; }
+.panel-editor .sheet-head + .resource { margin-top: 8px; }
 .advanced summary, .shortcut summary { cursor: pointer; font-weight: 550; }
 .advanced summary { padding: 12px 0; border-block: 1px solid var(--line); }
 .shortcut { display: grid; gap: 10px; }
@@ -3242,10 +3242,16 @@ dialog:has(.connection-settings) {
 @media (max-width: 760px), (pointer: coarse) {
   :is(.icon, .choices button, .choice-option, .queue-buttons button, .batch-bar button,
     .ring-key [tabindex], .mermaid-card a, .mermaid-card button, .chat .utilities > button),
-  #call-events .choices button {
+  #call-events .choices button,
+  .quick-agent .pill,
+  .daily :is(.segment button, .pill, .primary),
+  .panel-editor :is(.pill, .primary),
+  .scroll-anchor button {
     min-width: 44px;
     min-height: 44px;
   }
+  .scroll-anchor button { left: -22px; }
+  .reaction::after { content: ""; position: absolute; inset: -11px; }
   .chat > header { min-height: 52px; }
   .diagram-canvas img { padding-bottom: 64px; }
   .composer textarea { padding-block: 11px; }
