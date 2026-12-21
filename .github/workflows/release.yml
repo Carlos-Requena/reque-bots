@@ -76,13 +76,21 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: rustup target add aarch64-apple-ios
       - run: pnpm --filter @requena-bots/client tauri ios init --ci
-      - name: Avoid non-TTY pnpm purge inside Xcode build phase
+      - name: Call tauri binary directly from Xcode build phase
         run: |
-          printf '%s\n' 'verify-deps-before-run=false' 'confirm-modules-purge=false' >> "$HOME/.npmrc"
-      - env:
-          pnpm_config_verify_deps_before_run: "false"
-          pnpm_config_confirm_modules_purge: "false"
-        run: pnpm --filter @requena-bots/client tauri ios build --ci --no-sign --archive-only
+          node -e '
+            const fs = require("node:fs");
+            const pbx = "apps/client/src-tauri/gen/apple/requena-bots.xcodeproj/project.pbxproj";
+            const text = fs.readFileSync(pbx, "utf8");
+            const next = text.replaceAll(
+              "pnpm tauri ios xcode-script",
+              "\\\"$SRCROOT/../../../node_modules/.bin/tauri\\\" ios xcode-script"
+            );
+            if (next === text) throw new Error("xcode-script phase not found in project.pbxproj");
+            fs.writeFileSync(pbx, next);
+          '
+          test -x apps/client/node_modules/.bin/tauri
+      - run: pnpm --filter @requena-bots/client tauri ios build --ci --no-sign --archive-only
       - name: Package the unsigned .ipa
         run: |
           mkdir -p release Payload
