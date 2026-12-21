@@ -22,7 +22,7 @@ The desktop dock and [mobile PiP](client-and-avatars.md) in `apps/client/src/Com
 
 ## Choose a companion
 
-1. Select **Customize** in the desktop dock or open **Settings → General → Advanced → Studio** on a phone. **New bot** has the same selectors. Choose Light, Dark or System under Appearance in Settings.
+1. Select **Customize** in the desktop dock or open **Settings → General → Advanced → Studio** on a phone. **New bot** has the same selectors. Choose Light, Dark or System under Appearance in Settings. In **Avatar Debug**, **Restore original settings** resets the preview and keeps the debug controls open.
 2. Choose **Ralsei**, **Megumin**, **Azusa**, **Mio**, **Mihari** or **Mahiro**. Ralsei, Megumin and Mio are articulated procedural Three.js models. Azusa, Mihari and Mahiro are rigged GLB companions (see below). The old Ralsei 3D selection opens Ralsei automatically.
 3. Open **Customize** to pick a variant, toggle an accessory and adjust six colors. **Restore preset** resets the selected character. **Save changes** saves that palette. Switching models keeps unsaved edits while Studio stays open.
 

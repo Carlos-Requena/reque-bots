@@ -13,7 +13,7 @@
 
 Chat opens first. On a phone, tap the name in the header to switch agents or rooms. Use the bottom tabs to return to Chat, review pending approvals and pinned panels in Today, or browse Panels. On desktop the sidebar lists Today, Panels, agents and rooms. Select an agent or room to return to Chat.
 
-On a phone, tap the floating companion to collapse it to a portrait. Tap again to expand it. This device remembers the choice. The video pauses when a drawer covers chat or the document is hidden. Wide desktop windows show a companion dock with a Customize button.
+On a phone, tap the floating companion to collapse it to a portrait. Tap again to expand it. This device remembers the choice. If storage reads fail, the companion starts expanded and the app follows the system theme. The video pauses when a drawer covers chat or the document is hidden. Wide desktop windows show a companion dock with a Customize button.
 
 Open Settings → General for pairing, the iPhone Share Sheet and appearance. Expand Advanced for Studio, Context window, Memory, Approvals, Audit log and management tools.
 
@@ -21,7 +21,8 @@ Open Settings → General for pairing, the iPhone Share Sheet and appearance. Ex
 
 - Use **Add to chat** to attach images, PDFs, plain text or Markdown. Remove a file by tapping its preview. Send with or without text. Each draft holds up to four files of at most 10 MiB each and 16 MiB combined. Validation runs before base64 encoding. The [daemon](runtime-core.md) checks the bytes.
 - The Shortcut card shows the decoded file limits and the 24 MiB limit for the encoded JSON request. Copy the endpoint and payload separately. Supply the paired credential in the Authorization header. Downloads use the same header and a temporary blob URL.
-- Allowing a paused action opens an authenticated stream for the original turn. The first result continues the existing transcript without repeating the user message. Stop closes that stream. A denial or background approval uses the decision endpoint directly. If the daemon reports no paused turn, the client sends a standalone decision. Busy sessions and access failures keep the request pending.
+- Allowing a paused action opens an authenticated stream for the original turn. The first result continues the existing transcript without repeating the user message. Stop closes that stream. A denial or background approval uses the decision endpoint directly. If the daemon reports no paused turn, the client sends a standalone decision.
+- If resuming fails or you tap Stop before the first event, Chat and Today refresh pending approvals immediately. If the refresh fails, the client keeps the last known list and shows the original error. An interrupted stream shows one alert.
 
 ## Verification
 

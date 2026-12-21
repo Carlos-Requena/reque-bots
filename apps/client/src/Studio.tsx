@@ -294,7 +294,7 @@ export function Studio({
                     : w.bot.proactivity.enabled
                       ? "Read-only"
                       : "Off"}{" "}
-                · Manage in Tools
+                · Manage in Settings
               </small>
               <label>
                 Preview mood
@@ -323,7 +323,7 @@ export function Studio({
                 setDrafts({});
                 choose(initialStyle, initialPortrait);
                 selectCharacter(initialCharacter);
-                setDebug(null);
+                setDebug(debugging ? DEFAULT_DEBUG : null);
                 setSaved(false);
                 setThreshold(String(original.compaction.autoCompactAtTokens));
                 preview("idle");

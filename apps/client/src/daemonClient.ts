@@ -348,10 +348,10 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
           413: "Message too long. Send a shorter message."
         };
         if (connection.paired && response.status === 401)
-          throw new DaemonError("Access expired or revoked. Forget this Mac and scan a new code.");
+          throw new DaemonError("Access expired or revoked. Forget this Mac and scan a new code.", 401);
         if (path.startsWith("google") || path.startsWith("pairing")) {
           if (response.status === 401 || response.status === 403)
-            throw new DaemonError("Access denied. Check the Mac connection or start a new pairing.");
+            throw new DaemonError("Access denied. Check the Mac connection or start a new pairing.", response.status);
           if (response.status === 429) throw new DaemonError("Too many attempts. Please wait and try again.");
           throw new DaemonError(message[response.status] ?? "Request failed. Check the Mac and try again.");
         }

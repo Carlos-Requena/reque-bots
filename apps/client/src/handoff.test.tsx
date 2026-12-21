@@ -37,10 +37,17 @@ class ElementStub extends EventTarget {
     this.children.splice(this.children.indexOf(next), 0, child);
   }
   setAttribute(name: string, value: string) {
-    this.attributes.set(name, value);
+    this.attributes.set(name, String(value));
   }
   removeAttribute(name: string) {
     this.attributes.delete(name);
+  }
+  contains(target: ElementStub | null) {
+    return !!this.find((node) => node === target);
+  }
+  countRole(role: string): number {
+    return this.children.reduce((sum, child) => sum + child.countRole(role),
+      this.attributes.get("role") === role ? 1 : 0);
   }
   find(test: (element: ElementStub) => boolean): ElementStub | undefined {
     if (test(this)) return this;
@@ -93,6 +100,7 @@ function mount(
     createTextNode: (textContent: string) => Object.assign(createElement("#text"), { textContent })
   });
   vi.stubGlobal("document", doc);
+  vi.stubGlobal("Node", ElementStub);
   vi.stubGlobal(
     "window",
     Object.assign(new EventTarget(), {
@@ -118,7 +126,9 @@ function mount(
   }
   async function dispatch(target: ElementStub, type: string) {
     await act(async () => {
-      container.dispatchEvent(Object.defineProperty(new Event(type), "target", { value: target }));
+      const event = Object.defineProperty(new Event(type), "target", { value: target });
+      if (type === "focusout") Object.defineProperty(event, "relatedTarget", { value: null });
+      container.dispatchEvent(event);
     });
   }
   function named(label: string) {
@@ -415,6 +425,24 @@ it("shows tool results and one-time approval decisions inline during a chat", as
   }
 });
 
+it("restores the Avatar Debug defaults without closing the panel", async () => {
+  const { root, click, dispatch, named, get } = mount(new Map());
+  try {
+    await act(async () => root.render(<App />));
+    await click("Settings");
+    await dispatch(get("summary", "Advanced"), "click");
+    await click("Avatar Debug");
+    expect(get("dialog").text).toContain("Manage in Settings");
+    await click("happy");
+    expect(get("button", "happy").attributes.get("aria-pressed")).toBe("true");
+    await dispatch(named("Restore original settings"), "click");
+    expect(get("button", "neutral").attributes.get("aria-pressed")).toBe("true");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it("preserves unsaved Ralsei edits when switching to another character before saving", async () => {
   const patches: unknown[] = [];
   const storage = new Map<string, string>();
@@ -645,6 +673,82 @@ it.each(["deny", "allow_once"] as const)("routes %s from Today for an approval w
   }
 });
 
+function mountPendingChat(resume: Response, refresh = Response.json({ approvals: [] })) {
+  const { approval, thread: { session } } = sampleConversation();
+  const requests: string[] = [];
+  const ui = mount(new Map<string, unknown>([
+    ["sessions", { sessions: [session] }],
+    ["sessions/" + session.id, { session, messages: [], activeMessageIds: [] }]
+  ]), (path, method) => {
+    if (path === "approvals?status=pending") {
+      requests.push(method + " " + path);
+      return requests.length === 1 ? Response.json({ approvals: [approval] }) : refresh;
+    }
+    if (path === "sessions/" + session.id + "/approvals/sample/resume") {
+      requests.push(method + " /resume");
+      return resume;
+    }
+  }, true);
+  return { ...ui, requests };
+}
+
+it.each(["expired", "stopped"] as const)("refreshes pending approvals before the first resume event (%s)", async (reason) => {
+  const response = reason === "expired"
+    ? Response.json({ error: { code: "conflict", message: "Approval expired." } }, { status: 409 })
+    : new Response(new ReadableStream(), { headers: { "Content-Type": "text/event-stream" } });
+  const { root, click, get, named, dispatch, requests } = mountPendingChat(response);
+  try {
+    await act(async () => root.render(<App />));
+    expect(get("main").text).toContain("Needs your OK");
+    expect(get("button", "Today").text).toBe("Today1");
+    await click("Allow once");
+    if (reason === "stopped") await dispatch(named("Stop"), "click");
+    expect(requests).toEqual(["GET approvals?status=pending", "POST /resume", "GET approvals?status=pending"]);
+    expect(get("main").text).not.toMatch(/Needs your OK|Saving decision/);
+    expect(get("button", "Today").text).toBe("Today");
+    expect(get("header").find((node) => node.attributes.has("data-mood"))?.attributes.get("data-mood")).toBe("idle");
+    expect(get("DIV").text).toContain(reason === "expired" ? "Approval expired." : "Stopped.");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("retains the original resume failure and pending card if the refresh also fails", async () => {
+  const { root, click, get, requests } = mountPendingChat(
+    Response.json({ error: { code: "conflict", message: "Session busy." } }, { status: 409 }),
+    new Response(null, { status: 503 })
+  );
+  try {
+    await act(async () => root.render(<App />));
+    await click("Allow once");
+    expect(requests.at(-1)).toBe("GET approvals?status=pending");
+    expect(get("main").text).toContain("Needs your OK");
+    expect(get("DIV").text).toContain("Session busy.");
+    expect(get("DIV").text).not.toContain("Service unavailable");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows just one alert when a resumed stream disconnects after its first event", async () => {
+  const event = { type: "text_delta", turnId: "sample-turn", text: "Continuing" };
+  const { root, click, get } = mountPendingChat(new Response("data: " + JSON.stringify(event) + "\n\n", {
+    headers: { "Content-Type": "text/event-stream" }
+  }));
+  try {
+    await act(async () => root.render(<App />));
+    await click("Allow once");
+    expect(get("DIV").countRole("alert")).toBe(1);
+    expect(get("DIV").text).toContain("Stream interrupted");
+    expect(get("main").text).not.toMatch(/Continuing|Needs your OK/);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([401, 403, 409])("keeps a failed resume pending without sending a second decision on %i", async (status) => {
   const { approval } = sampleConversation();
   const posts: string[] = [];
@@ -661,6 +765,21 @@ it.each([401, 403, 409])("keeps a failed resume pending without sending a second
     await click("Allow once");
     expect(posts).toEqual(["sessions/" + approval.sessionId + "/approvals/sample/resume"]);
     expect(get("main").text).toContain("Needs your OK");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([true, false])("renders the companion when storage reads throw SecurityError (mobile = %s)", async (mobile) => {
+  const { root, get, named } = mount(new Map(), undefined, mobile);
+  const getItem = vi.fn(() => { throw new DOMException("Storage blocked", "SecurityError"); });
+  vi.stubGlobal("localStorage", { getItem });
+  try {
+    await act(async () => root.render(<App />));
+    expect(getItem).toHaveBeenCalledWith("requena.chat.pipCollapsed");
+    if (mobile) expect(named("Collapse avatar").attributes.get("aria-expanded")).toBe("true");
+    else expect(get("aside", "Customize")).toBeDefined();
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
@@ -712,6 +831,31 @@ it("lands in mobile Chat, switches bot and room, saves PiP and reopens a pinned 
     expect(advanced.attributes.has("open")).toBe(false);
     for (const label of ["Computer", "Hooks", "Team scope", "Vault", "Audit log", "Context window", "Avatar Debug"])
       expect(advanced.text).toContain(label);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps Add to chat open across a null blur until selection or an outside pointerdown", async () => {
+  const { root, get, named, dispatch, click } = mount(new Map(), undefined, true);
+  const pick = vi.fn();
+  try {
+    await act(async () => root.render(<App />));
+    Object.assign(named("Choose attachments"), { click: pick });
+    const trigger = named("Add to chat");
+    await dispatch(trigger, "click");
+    const pointerDown = (target: ElementStub) => act(async () => {
+      document.dispatchEvent(Object.defineProperty(new Event("pointerdown"), "target", { value: target }));
+    });
+    await pointerDown(get("button", "Attach photo or PDF"));
+    await dispatch(trigger, "focusout");
+    await click("Attach photo or PDF");
+    expect(pick).toHaveBeenCalledOnce();
+    expect(trigger.attributes.get("aria-expanded")).toBe("false");
+    await dispatch(trigger, "click");
+    await pointerDown(get("main"));
+    expect(trigger.attributes.get("aria-expanded")).toBe("false");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

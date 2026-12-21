@@ -284,6 +284,16 @@ describe("daemon HTTP contract", () => {
     await expect(daemonClient(localDaemon, undefined, transport).health()).rejects.toThrow(/token/);
     expect(new Headers(transport.mock.calls[0]?.[1]?.headers).has("Authorization")).toBe(false);
   });
+  it("preserves HTTP 401 for revoked devices and denied pairing requests", async () => {
+    const { client, transport } = mock(new Response(null, { status: 401 }), new Response(null, { status: 401 }));
+    const paired = daemonClient({ ...connection, paired: true }, undefined, transport);
+    await expect(paired.approvals()).rejects.toMatchObject({
+      name: "DaemonError", status: 401, message: expect.stringContaining("Access expired or revoked")
+    });
+    await expect(client.access.devices()).rejects.toMatchObject({
+      name: "DaemonError", status: 401, message: expect.stringContaining("Access denied")
+    });
+  });
   it.each([401, 403, 409, 500])("keeps echoed credentials out of errors for HTTP %i", async (status) => {
     const { client } = mock(
       Response.json(

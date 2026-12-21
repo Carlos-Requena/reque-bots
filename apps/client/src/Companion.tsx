@@ -7,7 +7,13 @@ import type { Workspace } from "./useWorkspace.js";
 const storageKey = "requena.chat.pipCollapsed";
 
 export function Companion({ w, paused, mobile = false }: { w: Workspace; paused: boolean; mobile?: boolean }) {
-  const [collapsed, collapse] = useState(() => localStorage.getItem(storageKey) === "true");
+  const [collapsed, collapse] = useState(() => {
+    try {
+      return localStorage.getItem(storageKey) === "true";
+    } catch {
+      return false;
+    }
+  });
   const video = (
     <VideoAvatar character={w.videoCharacter(w.selected)} paused={paused}
       emotion={w.mood === "happy" ? "happy" : w.mood === "error" ? "sad" : "neutral"}

@@ -188,7 +188,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   const pending = approvals.filter((item) => item.sessionId === session?.id);
   const mood: BotVisualMood = pending.some((item) => item.botId === selected)
     ? "waiting_approval"
-    : (current?.mood ?? "idle");
+    : current?.mood === "waiting_approval" ? "idle" : (current?.mood ?? "idle");
   const provider = data.providers.find((p) => p.provider === bot.provider);
 
   useEffect(() => {
@@ -222,23 +222,23 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     return () => controller.abort();
   }, [connection]);
 
+  async function refreshApprovals(client: Daemon, pollActive?: () => boolean) {
+    const version = ++revision.current;
+    try {
+      const approvals = await client.approvals();
+      if (revision.current !== version || (pollActive && !pollActive())) return;
+      setData((d) => d.api === client ? { ...d, approvals } : d);
+      if (pollActive) setConnectionError("");
+    } catch (failure) {
+      if (pollActive?.() && revision.current === version) setConnectionError(describe(failure));
+    }
+  }
+
   useEffect(() => {
     if (!api || connecting) return;
     let active = true;
-    async function refresh(client: Daemon) {
-      const version = ++revision.current;
-      try {
-        const approvals = await client.approvals();
-        if (active && revision.current === version) {
-          setData((d) => ({ ...d, approvals }));
-          setConnectionError("");
-        }
-      } catch (failure) {
-        if (active && revision.current === version) setConnectionError(describe(failure));
-      }
-    }
     const poll = () => {
-      if (!document.hidden) void refresh(api);
+      if (!document.hidden) void refreshApprovals(api, () => active);
     };
     if (inspectingApprovals) poll();
     const timer = window.setInterval(poll, 15000);
@@ -550,16 +550,18 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
             await refreshCompacted(api, record.sessionId, controller.signal);
           return;
         } catch (failure) {
-          if (controller.signal.aborted || resumed) {
+          const stopped = controller.signal.aborted;
+          if (!resumed) await refreshApprovals(api);
+          if (stopped || resumed) {
             setData((d) => d.current?.session.id === record.sessionId ? {
               ...d,
               current: { ...d.current, mood: "idle", delta: "", status: "",
-                error: controller.signal.aborted ? "Stopped. Reload this session to check the result." :
-                  "Stream interrupted. Reload this session to check the result." }
+                error: stopped ? "Stopped. Reload this session to check the result." : "" }
             } : d);
-            if (controller.signal.aborted) return;
+            if (stopped) return;
+            throw new Error("Stream interrupted. Reload this session to check the result.", { cause: failure });
           }
-          if (resumed || !(failure instanceof DaemonError) || failure.status !== 409 ||
+          if (!(failure instanceof DaemonError) || failure.status !== 409 ||
             failure.message !== "No paused turn is waiting for this approval.") throw failure;
         } finally {
           setTurn(null);

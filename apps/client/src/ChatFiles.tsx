@@ -55,9 +55,18 @@ export function AddMenu({ files, change, w, disabled }: {
   const input = useRef<HTMLInputElement>(null);
   const [open, toggle] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    function outside(event: PointerEvent) {
+      if (event.target instanceof Node && !menu.current?.contains(event.target)) toggle(false);
+    }
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
   return (
-    <div className="add-menu" onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) toggle(false);
+    <div ref={menu} className="add-menu" onBlur={(event) => {
+      if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) toggle(false);
     }} onKeyDown={(event) => {
       if (event.key === "Escape") {
         toggle(false);
