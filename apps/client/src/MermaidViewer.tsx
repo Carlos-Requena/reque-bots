@@ -160,12 +160,11 @@ export const MermaidViewer = memo(function MermaidViewer({ code, title, caption 
             <button aria-pressed={source} onClick={() => setSource(true)}>Source</button>
           </div>}
           <button onClick={copy} title="Copy Mermaid source">{copied === "Copied" ? <Check /> : <Copy />}{copied}</button>
-          {!problem && <>
-            <a aria-label="Export SVG" title="Export SVG" download="diagram.svg" href={result || undefined}
-              aria-disabled={!result}><Download /><span>Export SVG</span></a>
-            <button title="Expand" aria-label="Expand" disabled={!result} onClick={() => expand(true)}><Maximize2 /></button>
-          </>}
+          {!problem && <a aria-label="Export SVG" title="Export SVG" download="diagram.svg" href={result || undefined}
+            aria-disabled={!result}><Download /><span>Export SVG</span></a>}
         </div>
+        {!problem && <button className="diagram-expand" title="Expand" aria-label="Expand" aria-haspopup="dialog"
+          disabled={!result} onClick={() => expand(true)}><Maximize2 /><span>Expand</span></button>}
       </div>
       {problem && <div className="diagram-warning" role="status"><AlertCircle />{problem}</div>}
       {source || problem ? <pre><code>{code}</code></pre> : <DiagramCanvas url={result ?? ""} title={label} />}

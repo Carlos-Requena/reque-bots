@@ -75,7 +75,14 @@ export function BatchActionBar({ items, clear, disabled = false }: {
     }
   }
 
-  if (!items.length) return alert ? <small role="alert">{alert}</small> : null;
+  if (!items.length) return alert ? <div className="row">
+    <small role="alert">{alert}</small>
+    <button type="button" className="icon" aria-label="Dismiss status" onClick={() => {
+      setAlert("");
+      show(false);
+      clear();
+    }}><X /></button>
+  </div> : null;
   const showIds = new Set(items.map((item) => item.label)).size < items.length;
   return <aside className="batch-bar" aria-label="Selected actions">
     <button type="button" className="icon" disabled={running} aria-label="Clear selection" onClick={() => clear()}><X /></button>

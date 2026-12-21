@@ -372,7 +372,7 @@ export function Outcome({
   resume
 }: {
   outcome: McpInvocationOutcome;
-  w: Workspace;
+  w: Pick<Workspace, "api" | "deciding" | "decide">;
   run: Actions["run"];
   clear: () => void;
   resume: (api: Controls) => Promise<void>;
@@ -390,8 +390,9 @@ export function Outcome({
   const record = outcome.approval;
   function decide(allow: boolean) {
     return run(async (api) => {
+      const result = await w.decide(record, allow ? "allow_once" : "deny");
+      if (result !== "decided") return;
       clear();
-      await w.decide(record, allow ? "allow_once" : "deny");
       if (allow) await resume(api);
     }, false);
   }

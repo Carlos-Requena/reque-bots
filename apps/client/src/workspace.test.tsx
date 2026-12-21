@@ -121,7 +121,10 @@ describe("workspace controls", () => {
     expect(markup).not.toContain('title="Send message"');
     expect(markup).not.toContain("18.4K");
     expect(markup).toContain('title="Bots &amp; Rooms"');
+    expect(markup).toContain('aria-label="Bots &amp; Rooms, Azusa"');
+    expect(markup).not.toContain("sidebar-toggle");
     expect(markup).toContain('aria-label="Collapse avatar"');
+    expect(markup).toMatch(/<\/header>.*class="pip".*class="chat-body"><section class="stream"/s);
     expect(markup).toContain('aria-label="Settings"');
     expect(markup.match(/class="mark character-portrait" data-character="azusa(-sleepy)?" data-mood="thinking"/g)).toHaveLength(2);
   });

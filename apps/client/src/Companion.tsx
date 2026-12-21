@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { VIDEO_CHARACTERS } from "./avatar/manifest.js";
 import { VideoAvatar } from "./avatar/VideoAvatar.js";
@@ -6,6 +6,39 @@ import { BotMark } from "./Avatar.js";
 import type { Workspace } from "./useWorkspace.js";
 
 const storageKey = "requena.chat.pipCollapsed";
+
+export function useScreen(query: string) {
+  const match = typeof window === "undefined" ? null : window.matchMedia(query);
+  return useSyncExternalStore(
+    (callback) => {
+      match?.addEventListener("change", callback);
+      return () => match?.removeEventListener("change", callback);
+    },
+    () => match?.matches ?? false,
+    () => false
+  );
+}
+
+export function useCollapsedPreference(key: string, fallback: boolean, setError: Workspace["setError"]) {
+  const [preference, save] = useState(() => {
+    try {
+      const value = localStorage.getItem(key);
+      return value === "true" || value === "false" ? value === "true" : null;
+    } catch {
+      return null;
+    }
+  });
+  const collapsed = preference ?? fallback;
+  const toggle = useCallback(() => {
+    save(!collapsed);
+    try {
+      localStorage.setItem(key, String(!collapsed));
+    } catch {
+      setError("Layout preference applies to this session only.");
+    }
+  }, [collapsed, key, setError]);
+  return [collapsed, toggle] as const;
+}
 
 export function Presence({ w, id }: { w: Workspace; id: string }) {
   const mood = w.selected === id ? w.mood : "idle";
@@ -16,13 +49,8 @@ export function Presence({ w, id }: { w: Workspace; id: string }) {
 }
 
 export function Companion({ w, paused, mobile = false }: { w: Workspace; paused: boolean; mobile?: boolean }) {
-  const [collapsed, collapse] = useState(() => {
-    try {
-      return localStorage.getItem(storageKey) === "true";
-    } catch {
-      return false;
-    }
-  });
+  const compact = useScreen("(width < 440px)");
+  const [collapsed, toggle] = useCollapsedPreference(storageKey, compact, w.setError);
   const character = w.videoCharacter(w.selected);
   const video = (
     <span className="portrait-frame">
@@ -36,18 +64,10 @@ export function Companion({ w, paused, mobile = false }: { w: Workspace; paused:
   if (!mobile) return <>{video}<Presence w={w} id={w.selected} /></>;
   return (
     <button className="pip" aria-expanded={!collapsed} aria-label={collapsed ? "Expand avatar" : "Collapse avatar"}
-      onClick={() => {
-        collapse(!collapsed);
-        try {
-          localStorage.setItem(storageKey, String(!collapsed));
-        } catch {
-          w.setError("Avatar preference applies to this session only.");
-        }
-      }}>
-      {collapsed ? <>
-        <BotMark character={w.videoCharacter(w.selected)} appearance={w.markAppearance(w.bot)} mood={w.mood} />
-        <Maximize2 />
-      </> : <>{video}<Minimize2 /></>}
+      onClick={toggle}>
+      {collapsed ? <BotMark character={character} appearance={w.markAppearance(w.bot)} mood={w.mood} /> : video}
+      <Presence w={w} id={w.selected} />
+      {collapsed ? <Maximize2 /> : <Minimize2 />}
     </button>
   );
 }

@@ -7,10 +7,11 @@ import {
   TodaySnapshotSchema,
   type PageBlock
 } from "@requena-bots/shared";
-import { SecretBanner, TokenNotice } from "./Controls.js";
+import { Outcome, SecretBanner, TokenNotice } from "./Controls.js";
+import { sampleConversation } from "./conversation.js";
 import { PasswordField, takePassword } from "./Plugins.js";
 import { BlockView, buildBlock, commentRequest, correlation } from "./Pages.js";
-import { tokenPrompt } from "./daemonClient.js";
+import { daemonClient, localDaemon, tokenPrompt } from "./daemonClient.js";
 import { previewControls, previewToday } from "./previewControls.js";
 
 function buttonAction(node: ReactNode): (() => void) | undefined {
@@ -23,6 +24,24 @@ function buttonAction(node: ReactNode): (() => void) | undefined {
 }
 
 describe("governed controls", () => {
+  it.each(["stopped", "decided"] as const)("only clears and resumes an allowed action after a decision (%s)", async (result) => {
+    const { approval } = sampleConversation();
+    const decide = vi.fn(async () => result);
+    const clear = vi.fn();
+    const resume = vi.fn(async () => undefined);
+    const api = previewControls();
+    const card = Outcome({
+      outcome: { status: "approval_required", approval, toolClass: "write" },
+      w: { api: daemonClient(localDaemon), deciding: false, decide },
+      run: async (task) => { await task?.(api); return true; },
+      clear, resume
+    });
+    await buttonAction(card)?.();
+    expect(decide).toHaveBeenCalledWith(approval, "allow_once");
+    expect(clear).toHaveBeenCalledTimes(result === "decided" ? 1 : 0);
+    expect(resume).toHaveBeenCalledTimes(result === "decided" ? 1 : 0);
+    if (result === "decided") expect(resume).toHaveBeenCalledWith(api);
+  });
   it("offers a one-click Settings prompt without a loading spinner", () => {
     const settings = vi.fn();
     const notice = TokenNotice({ settings });

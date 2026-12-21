@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useMemo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Settings, Phone, UserRound, Square } from "lucide-react";
 import {
   ApprovalUserActionSchema,
@@ -199,6 +199,7 @@ function Computer({ workspace: w, domain }: { workspace: Workspace; domain: stri
 interface Props {
   workspace: Workspace;
   mobile: boolean;
+  sidebarToggle?: ReactNode;
   visible?: boolean;
   covered?: boolean;
   studio: boolean;
@@ -208,7 +209,7 @@ interface Props {
   domain: string;
 }
 
-export function Chat({ workspace: w, mobile, studio, open, openPage, paused, domain, visible = true, covered }: Props) {
+export function Chat({ workspace: w, mobile, sidebarToggle, studio, open, openPage, paused, domain, visible = true, covered }: Props) {
   const { bot, current, session, busy } = w;
   const [drafts, setDrafts] = useState(new Map<string, string>());
   const [uploads, setUploads] = useState(new Map<string, File[]>());
@@ -289,7 +290,9 @@ export function Chat({ workspace: w, mobile, studio, open, openPage, paused, dom
   return (
     <main className="chat">
       <header>
+        {sidebarToggle}
         <button className="identity" title={mobile ? "Bots & Rooms" : "Open Studio"}
+          aria-label={mobile ? "Bots & Rooms, " + title : undefined}
           aria-haspopup="dialog" onClick={() => open(mobile ? "Bots & Rooms" : "Studio")}>
           {mark}
           <b>
@@ -348,8 +351,8 @@ export function Chat({ workspace: w, mobile, studio, open, openPage, paused, dom
           </button>
         </div>
       )}
-      <div className="chat-body">
       {mobile && <Companion w={w} mobile paused={!!paused || !!covered} />}
+      <div className="chat-body">
       <section
         className="stream"
         ref={stream}

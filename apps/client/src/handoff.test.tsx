@@ -222,7 +222,7 @@ function noPausedTurn() {
   );
 }
 
-it("clears a stale inline decision and shows the daemon failure without retrying the page action", async () => {
+it("keeps a rejected inline decision until the panel closes without retrying the page action", async () => {
   const api = previewControls();
   const { approval } = sampleConversation();
   const { sessionId, toolCallId, turnId } = approval;
@@ -257,6 +257,10 @@ it("clears a stale inline decision and shows the daemon failure without retrying
     await dispatch(named("Run Check headlines"), "click");
     await click("Allow once");
     expect(get("dialog").text).toContain("Approval already decided.");
+    expect(get("dialog").text).toContain("Allow once");
+    expect(named("Run Check headlines").attributes.has("disabled")).toBe(true);
+    await dispatch(named("Close panel"), "click");
+    await click("Launch report");
     expect(get("dialog").text).not.toContain("Allow once");
     expect(named("Run Check headlines").attributes.has("disabled")).toBe(false);
     expect(trigger).toHaveBeenCalledOnce();
@@ -774,6 +778,92 @@ it.each([401, 403, 409])("keeps a failed resume pending without sending a second
     await click("Send");
     expect(posts).toEqual(["sessions/" + approval.sessionId + "/approvals/sample/resume"]);
     expect(get("main").text).toContain("Needs your OK");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+function sidebarShortcut(modifier: "ctrlKey" | "metaKey") {
+  const event = Object.assign(new Event("keydown", { cancelable: true }), { key: "b", [modifier]: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+it("persists the sidebar across mounts and reopens it from Chat, Today and Panels", async () => {
+  const { root, get, named, dispatch, click } = mount(new Map());
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value)
+  });
+  vi.stubGlobal("HTMLElement", ElementStub);
+  try {
+    await act(async () => root.render(<App />));
+    await dispatch(named("Hide sidebar"), "click");
+    expect(storage.get("requena.sidebar.collapsed")).toBe("true");
+    await act(async () => root.render(<App key="reload" />));
+    expect(get("header").children[0]).toBe(named("Show sidebar"));
+    expect(named("Show sidebar").attributes.get("aria-expanded")).toBe("false");
+    expect(() => named("Sidebar width")).toThrow();
+    await act(async () => { expect(sidebarShortcut("ctrlKey")).toBe(true); });
+    expect(named("Sidebar width").attributes.get("aria-valuenow")).toBe("276");
+    for (const view of ["Today", "Panels"]) {
+      await click(view);
+      await act(async () => { expect(sidebarShortcut("metaKey")).toBe(true); });
+      expect(get("main").find((n) => n.attributes.get("aria-label") === "Show sidebar")).toBeDefined();
+      await dispatch(named("Show sidebar"), "click");
+      expect(named("Hide sidebar").attributes.get("aria-expanded")).toBe("true");
+      expect(storage.get("requena.sidebar.collapsed")).toBe("false");
+    }
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("leaves editing and modal shortcuts alone and can hide the sidebar with storage blocked", async () => {
+  const { root, named, dispatch } = mount(new Map());
+  vi.stubGlobal("HTMLElement", ElementStub);
+  const blocked = () => { throw new DOMException("Storage blocked", "SecurityError"); };
+  vi.stubGlobal("localStorage", { getItem: blocked, setItem: blocked });
+  try {
+    await act(async () => root.render(<App />));
+    for (const tag of ["input", "textarea", "select", "div"]) {
+      const focus = Object.assign(document.createElement(tag), {
+        matches: (selector: string) => selector.split(/,\s*/).includes(tag),
+        isContentEditable: tag === "div"
+      });
+      focus.focus();
+      expect(sidebarShortcut("ctrlKey")).toBe(false);
+    }
+    Object.assign(document, { activeElement: null });
+    const query = vi.spyOn(document, "querySelector").mockReturnValue(document.createElement("dialog"));
+    expect(sidebarShortcut("metaKey")).toBe(false);
+    expect(query).toHaveBeenCalledWith("dialog[open]");
+    query.mockRestore();
+    await dispatch(named("Hide sidebar"), "click");
+    expect(named("Show sidebar").attributes.get("aria-expanded")).toBe("false");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([null, "true", "false"])("defaults to a collapsed PiP on narrow phones unless explicitly expanded (%s)", async (preference) => {
+  const { root, named } = mount(new Map(), undefined, true);
+  const match = window.matchMedia;
+  vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+    query === "(width < 440px)" ? match("(max-width: 760px)") : match(query));
+  vi.stubGlobal("localStorage", { getItem: (key: string) => key === "requena.chat.pipCollapsed" ? preference : null });
+  try {
+    await act(async () => root.render(<App />));
+    const expanded = preference === "false";
+    const chip = named(expanded ? "Collapse avatar" : "Expand avatar");
+    expect(chip.attributes.get("aria-expanded")).toBe(String(expanded));
+    expect(!!chip.find((node) => node.attributes.get("class") === "portrait-frame")).toBe(expanded);
+    expect(sidebarShortcut("ctrlKey")).toBe(false);
+    expect(() => named("Show sidebar")).toThrow();
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
@@ -1717,6 +1807,24 @@ it("locks Send before the next render and releases it after completion", async (
     expect(send).toHaveBeenCalledOnce();
     await click("Send");
     expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("dismisses the stopped status after the last approval leaves the queue", async () => {
+  const { root, get, click, dispatch, named } = mount(new Map());
+  const clear = vi.fn();
+  const items = [{ id: "one", label: "First", send: async () => "stopped" as const }];
+  try {
+    await act(async () => root.render(<BatchActionBar items={items} clear={clear} />));
+    await click("Send");
+    await act(async () => root.render(<BatchActionBar items={[]} clear={clear} />));
+    expect(get("small").text).toContain("Stopped");
+    await dispatch(named("Dismiss status"), "click");
+    expect(clear.mock.calls).toEqual([[]]);
+    expect(get("DIV").text).toBe("");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

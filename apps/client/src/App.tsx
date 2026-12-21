@@ -1,11 +1,11 @@
 import { Quota } from "./ChatControls.js";
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   BookOpen, CalendarDays, ChevronRight, ChevronLeft, PanelsTopLeft, Plug, LibraryBig, Radar,
   Square, ClipboardList, Gauge, Monitor, Plus, Settings as Gear, ShieldCheck, X, UserRound,
-  Webhook, LockKeyhole, Users, MessageCircle, Phone, ScanFace, SlidersHorizontal
+  Webhook, LockKeyhole, Users, MessageCircle, Phone, ScanFace, SlidersHorizontal, PanelLeftClose, PanelLeftOpen
 } from "lucide-react";
-import { Companion, Presence } from "./Companion.js";
+import { Companion, Presence, useCollapsedPreference, useScreen } from "./Companion.js";
 import { BotMark } from "./Avatar.js";
 import { Approval, Chat, type Panel } from "./Chat.js";
 import { Audit, Context, Memory, Online, Settings } from "./Inspectors.js";
@@ -41,17 +41,6 @@ const tools = [
   ["Audit log", ClipboardList],
   ["Avatar Debug", ScanFace]
 ] as const;
-
-function useScreen(query: string) {
-  const match = window.matchMedia(query);
-  return useSyncExternalStore(
-    (callback) => {
-      match.addEventListener("change", callback);
-      return () => match.removeEventListener("change", callback);
-    },
-    () => match.matches
-  );
-}
 
 function subscribeVisibility(callback: () => void) {
   document.addEventListener("visibilitychange", callback);
@@ -202,9 +191,10 @@ function Roster(props: Navigation) {
   );
 }
 
-function Sidebar(props: Navigation) {
+function Sidebar(props: Navigation & { collapsed: boolean }) {
   const { w, open } = props;
   const [width, resize] = useState(276);
+  if (props.collapsed) return null;
   function adjust(n: number) {
     resize(Math.min(460, Math.max(252, n)));
   }
@@ -236,14 +226,15 @@ function Sidebar(props: Navigation) {
   );
 }
 
-function Daily(props: Navigation & { pageId: string; openPage: (id: string) => void }) {
+function Daily(props: Navigation & { pageId: string; openPage: (id: string) => void; sidebarToggle: ReactNode }) {
   const { w, open, view, go } = props;
   const today = view === "Today";
   return (
     <main className="daily">
       <div className="daily-content">
         <div className="row">
-          <div>
+          {props.sidebarToggle}
+          <div className="daily-title">
             {today && <small>{new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</small>}
             <h1>{view}</h1>
           </div>
@@ -283,11 +274,26 @@ export function App() {
   const [pageId, setPageId] = useState("");
   const chat = view === "Chat";
   const [generation, advance] = useState(0);
-  const mobile = useScreen("(max-width: 760px), (max-height: 510px) and (max-width: 1000px)");
+  const mobile = useScreen("(max-width: 760px)");
   const narrow = !useScreen("(min-width: 1180px)");
   const dark = useScreen("(prefers-color-scheme: dark)");
   const hidden = useSyncExternalStore(subscribeVisibility, () => document.hidden);
   const live = useWorkspace(connection, panel === "Approvals" || view === "Today");
+  const [collapsed, toggleSidebar] = useCollapsedPreference("requena.sidebar.collapsed", false, live.setError);
+  useEffect(() => {
+    if (mobile) return;
+    function shortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.shiftKey ||
+        !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "b") return;
+      const focus = document.activeElement;
+      if (focus?.matches("input, textarea, select") || (focus instanceof HTMLElement && focus.isContentEditable) ||
+        document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      toggleSidebar();
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [mobile, toggleSidebar]);
   const w = panel === "Call" ? live : forBot(live, drawer?.botId);
   const activeTheme = resolveTheme(theme, dark);
   useLayoutEffect(() => {
@@ -334,6 +340,10 @@ export function App() {
     setPageId(id);
   }
   const navigation = { w: live, view, go, open };
+  const sidebarLabel = collapsed ? "Show sidebar" : "Hide sidebar";
+  const sidebarToggle = !mobile && <button className="icon sidebar-toggle" aria-label={sidebarLabel}
+    title={sidebarLabel + " (⌘B / Ctrl+B)"} aria-keyshortcuts="Meta+B Control+B" aria-expanded={!collapsed}
+    onClick={toggleSidebar}>{collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</button>;
   const Managed = management.find(([name]) => name === panel)?.[2];
   const settings = () => open("Settings");
   const problem =
@@ -352,13 +362,13 @@ export function App() {
   const key = generation + ":" + (live.api ? "live" : "preview");
   return (
     <>
-      {!mobile && <Sidebar {...navigation} />}
+      {!mobile && <Sidebar {...navigation} collapsed={collapsed} />}
       {w.connecting ? <main className="empty" role="status">Connecting…</main> : <>
         <Chat openPage={openPage} key={generation} visible={chat} covered={panel !== null} paused={hidden}
-          workspace={live} mobile={mobile} studio={studio && !narrow}
+          workspace={live} mobile={mobile} sidebarToggle={sidebarToggle} studio={studio && !narrow}
           open={(next) => next === "Studio" && !narrow && !studio ? showStudio(true) : open(next)}
           domain={new URL(connection.url).host} />
-        {!chat && <Daily pageId={pageId} openPage={openPage} key={key + view} {...navigation} />}
+        {!chat && <Daily pageId={pageId} openPage={openPage} sidebarToggle={sidebarToggle} key={key + view} {...navigation} />}
       </>}
       {mobile && <NavigationBar {...navigation} mobile />}
       {chat && studio && !narrow && !mobile && (

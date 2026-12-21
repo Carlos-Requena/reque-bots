@@ -12,9 +12,11 @@
 
 ## Navigation
 
-Chat opens first. On a phone, tap the name in the header to switch agents or rooms. Use the bottom tabs to return to Chat, review pending approvals and pinned panels in Today, or browse Panels. On desktop the sidebar lists Today, Panels, agents and rooms. Select an agent or room to return to Chat.
+Chat opens first. On desktop and tablet (761px and wider), use the sidebar button in Chat, Today or Panels, or press ⌘B / Ctrl+B to hide or show the sidebar. This device remembers the choice. Select an agent or room to return to Chat.
 
-On a phone, tap the floating companion to collapse it to a portrait. Tap again to expand it. This device remembers the choice. If storage reads fail, the companion starts expanded and the app follows the system theme. The video pauses when a drawer covers chat or the document is hidden. The desktop dock shows the selected portrait while its video loads, the agent status, and Call, Customize and Memory buttons.
+On phones, tap the name and chevron in the header to switch agents or rooms. Use the bottom tabs to return to Chat, review approvals in Today or browse Panels. Tap **Expand** on a Mermaid diagram to open it full screen.
+
+The mobile PiP sits below the header and starts collapsed on phones narrower than 440px. Tap it to switch between portrait and video. A saved choice overrides the width default. If storage is unavailable, the app uses the width default and system theme. The video pauses when a drawer covers chat or the document is hidden. The desktop dock shows the selected portrait while its video loads, the agent status, and Call, Customize and Memory buttons.
 
 Open Settings → General for pairing, the iPhone Share Sheet and appearance. Use Settings → Plugins for [guided connections](sandboxes-mcp-vault-and-hooks.md). Select Memory to search notes and review proposals, or Automations to manage watches, skills, routines and proactivity. Expand General → Advanced for Studio, Context window, Memory, Approvals, Audit log and management tools.
 
