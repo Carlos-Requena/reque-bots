@@ -94,11 +94,12 @@ function collectToolCalls(collector: ToolCallCollector, choice: unknown, isStrea
       continue;
     }
     const argumentValue = target["arguments"];
+    const isText = typeof argumentValue === "string" || (isStreaming && argumentValue === null);
     collector.add({
       index: isStreaming ? call["index"] : position,
       callId: call["id"],
       name: target["name"],
-      argumentText: isRecord(argumentValue) ? JSON.stringify(argumentValue) : argumentValue
+      argumentText: isText ? argumentValue : JSON.stringify(argumentValue)
     });
   }
 }

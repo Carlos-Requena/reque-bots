@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -374,6 +374,93 @@ describe("delegate_to_bot", () => {
     expect(controlPlane.listCheckpoints(started?.turnId ?? "")).toMatchObject([
       { status: "failed", stateJson: expect.stringContaining("cancelled") }
     ]);
+  });
+
+  it.each(["a provider error", "a hook block", "an abort"])(
+    "deletes the files of a delegation that ends in %s",
+    async (failure) => {
+      const controlPlane = open();
+      const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+      controlPlane.createInferenceHook({
+        name: "dlp",
+        stage: "post_response",
+        endpointUrl: "https://hooks.example.com/"
+      });
+      hookAnswer = (event) =>
+        event["text"] === "Leak" ? { decision: "block", reason: "No." } : { decision: "allow" };
+      const savedFiles = (): readonly string[] => readdirSync(join(directory, "artifacts", id));
+      const seen: unknown[] = [];
+      let leave = (): void => undefined;
+      scripts = {
+        azusa: [act(delegate()), "Fine."],
+        mihari: [
+          act(FILE),
+          act({ ...FILE, filename: "second.csv" }),
+          ({ signal }) => {
+            seen.push(controlPlane.listGeneratedFiles(id).length, savedFiles().length);
+            if (failure === "a provider error") {
+              throw new Error("down");
+            }
+            if (failure === "a hook block") {
+              return "Leak";
+            }
+            return new Promise((finish) => {
+              signal?.addEventListener("abort", () => finish("Late."));
+              leave();
+            });
+          }
+        ]
+      };
+      const stream = controlPlane.sendMessage(id, { content: "Go", acceptToolEvents: true });
+      if (failure === "an abort") {
+        const reached = new Promise<void>((resolve) => {
+          leave = resolve;
+        });
+        await stream.next();
+        await reached;
+        await stream.return();
+      } else {
+        const events = await collect(stream);
+        expect(results(events)).toMatchObject([{ kind: "delegate_to_bot", status: "blocked" }]);
+        expect(events.at(-1)).toMatchObject({ type: "turn_completed", message: { content: "Fine." } });
+      }
+      expect(seen).toEqual([2, 2]);
+      expect(controlPlane.listGeneratedFiles(id)).toEqual([]);
+      expect(savedFiles()).toEqual([]);
+    }
+  );
+
+  it("hides a cameo with files from ungoverned prompts and compaction summaries", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    scripts = {
+      azusa: [act(delegate()), "Here.", act(consult()), "Ok."],
+      mihari: [act(FILE), "Severance is 4242.", "Plain answer."]
+    };
+    await send(controlPlane, id);
+    await send(controlPlane, id);
+    const [created] = controlPlane.listGeneratedFiles(id);
+    const [withFile, withoutFile] = controlPlane
+      .getSession(id)
+      .messages.filter(({ role }) => role === "tool");
+    expect(cameoOf(withFile)).toMatchObject({ reply: "Severance is 4242.", fileIds: [created?.id] });
+    expect(cameoOf(withoutFile).fileIds).toEqual([]);
+
+    await collect(
+      controlPlane.sendMessage(id, { content: "And?" }, { allowActions: false, allowAttachments: false })
+    );
+    const ungoverned = promptsOf("azusa").at(-1) ?? "";
+    expect(ungoverned).toContain("[A bot created a private file here.]");
+    expect(ungoverned).toContain("Plain answer.");
+    expect(ungoverned).not.toMatch(/Severance|4242/);
+    expect(ungoverned).not.toContain(created?.id);
+
+    const other = controlPlane.createSession({ botIds: ["azusa"] });
+    scripts = { azusa: [act(delegate()), "Here."], mihari: [act(FILE), "Severance is 4242."] };
+    await send(controlPlane, other.id);
+    const { session } = await controlPlane.compactSession(other.id);
+    expect(session.compactedSummary).toContain("private file");
+    expect(session.compactedSummary).not.toMatch(/Severance|4242|fileIds|file_/);
   });
 
   it("runs every hook stage for the helping bot and obeys a block", async () => {

@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ProviderRegistry } from "@requena-bots/providers";
+import { MAX_TOOL_ARGUMENT_BYTES, ProviderRegistry } from "@requena-bots/providers";
 import {
   BotActionSchema,
   ChatStreamEventSchema,
+  MAX_GENERATED_FILE_CONTENT_CHARS,
   type ChatStreamEvent,
   type CreateMcpServerRequest,
   type ProviderStreamChunk,
@@ -37,6 +38,7 @@ const LINEAR: CreateMcpServerRequest = {
     { name: "create.issue", destructiveHint: false }
   ]
 };
+const SECRET = "sk_live_abcdefghijklmnop";
 const PLAN = { title: "Week", steps: [{ id: "1", label: "Plan", status: "pending" }] };
 
 interface SentTool {
@@ -82,6 +84,15 @@ function open(): DurableControlPlane {
     providers,
     egressResolver: async () => ["93.184.216.34"],
     egressTransport: async ({ url, body }) => {
+      if (url.endsWith("/messages")) {
+        const { text, calls = [] } = nativeReplies.shift() ?? { text: "Done." };
+        return Response.json({
+          content: [
+            ...(text === undefined ? [] : [{ type: "text", text }]),
+            ...calls.map(([name, input], index) => ({ type: "tool_use", id: `t${index}`, name, input }))
+          ]
+        });
+      }
       if (!url.endsWith("/chat/completions")) {
         const { event } = JSON.parse(body ?? "{}") as { event: Record<string, unknown> };
         return Response.json(hookAnswer(event));
@@ -112,12 +123,16 @@ function open(): DurableControlPlane {
   return controlPlane;
 }
 
-function connect(controlPlane: DurableControlPlane, botIds: readonly string[] = ["azusa"]): void {
+function connect(
+  controlPlane: DurableControlPlane,
+  botIds: readonly string[] = ["azusa"],
+  kind: "openai_compatible" | "anthropic_api" = "openai_compatible"
+): void {
   const endpoint = controlPlane.createProviderEndpoint({
-    name: "OpenAI",
-    preset: "openai",
-    kind: "openai_compatible",
-    baseUrl: "https://api.openai.com/v1",
+    name: "Endpoint",
+    preset: kind === "anthropic_api" ? "anthropic" : "openai",
+    kind,
+    baseUrl: kind === "anthropic_api" ? "https://api.anthropic.com" : "https://api.openai.com/v1",
     defaultModel: "test-model"
   });
   for (const botId of botIds) {
@@ -346,6 +361,106 @@ describe("native tool calls in a chat", () => {
     expect(events.at(-1)).toMatchObject({ type: "error", code: "policy_blocked" });
     expect(JSON.stringify(events)).not.toContain("Falcon");
     expect(results(events)).toEqual([]);
+  });
+
+  it.each(["openai_compatible", "anthropic_api"] as const)(
+    "saves a large file from an %s call and refuses one over the argument limit",
+    async (kind) => {
+      const controlPlane = open();
+      connect(controlPlane, ["azusa"], kind);
+      const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+      const create = (size: number): NativeReply => ({
+        calls: [["file_create", { filename: "big.md", format: "md", content: "x".repeat(size) }]]
+      });
+      for (const size of [70 * 1024, MAX_GENERATED_FILE_CONTENT_CHARS]) {
+        nativeReplies = [create(size), { text: "Saved." }];
+        const events = await send(controlPlane, id);
+        expect(results(events)).toMatchObject([{ kind: "file_create", status: "completed" }]);
+        expect(events.at(-1)).toMatchObject({ type: "turn_completed", message: { content: "Saved." } });
+        const created = controlPlane.listGeneratedFiles(id).find(({ sizeBytes }) => sizeBytes === size);
+        expect(controlPlane.getGeneratedFile(created?.id ?? "").bytes).toHaveLength(size);
+        expect(existsSync(join(directory, "artifacts", id, `${created?.id ?? ""}.md`))).toBe(true);
+      }
+
+      nativeReplies = [{ ...create(MAX_TOOL_ARGUMENT_BYTES), text: "Too big." }];
+      const refused = await send(controlPlane, id);
+      expect(results(refused)).toEqual([]);
+      expect(refused).toContainEqual(
+        expect.objectContaining({ type: "status", message: expect.stringContaining("are larger than") })
+      );
+      expect(refused.at(-1)).toMatchObject({ type: "turn_completed", message: { content: "Too big." } });
+      expect(controlPlane.listGeneratedFiles(id)).toHaveLength(2);
+    }
+  );
+
+  it.each([
+    ["allows", { decision: "allow" }, `Saving ${SECRET}.`, "Saving [REDACTED]."],
+    ["allows a call without text in", { decision: "allow" }, undefined, undefined],
+    ["redacts", { decision: "redact", reason: "DLP." }, "Internal.", "Hidden."]
+  ])("never streams the block of a native call that a hook %s", async (_name, answer, text, shown) => {
+    const controlPlane = open();
+    connect(controlPlane);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    controlPlane.createInferenceHook({
+      name: "dlp",
+      stage: "post_response",
+      endpointUrl: "https://hooks.example.com/"
+    });
+    hookAnswer = (event) => ({
+      ...answer,
+      ...(answer.decision === "redact"
+        ? { redactedText: String(event["text"]).replace("Internal.", "Hidden.") }
+        : {})
+    });
+    nativeReplies = [
+      {
+        ...(text === undefined ? {} : { text }),
+        calls: [["file_create", { filename: "a.md", format: "md", content: `Key ${SECRET}` }]]
+      },
+      { text: "Saved." }
+    ];
+    const events = await send(controlPlane, id);
+    const deltas = events.flatMap((event) => (event.type === "text_delta" ? [event.text] : []));
+    expect(deltas).toEqual([...(shown === undefined ? [] : [shown]), "Saved."]);
+    expect(JSON.stringify(events)).not.toContain(SECRET);
+    expect(results(events)).toMatchObject([{ kind: "file_create", status: "completed" }]);
+    const [created] = controlPlane.listGeneratedFiles(id);
+    expect(Buffer.from(controlPlane.getGeneratedFile(created?.id ?? "").bytes).toString()).toBe(
+      "Key [REDACTED]"
+    );
+  });
+
+  it("runs an MCP call with its exact arguments but never stores or replays a credential", async () => {
+    const controlPlane = open();
+    connect(controlPlane);
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    nativeReplies = [
+      { calls: [["mcp_0_linear_list_issues", { query: SECRET, limit: 2 }]] },
+      { text: "Done." }
+    ];
+    const events = await send(controlPlane, id);
+    expect(results(events)).toMatchObject([{ kind: "mcp", status: "completed" }]);
+    expect(toolCalls).toMatchObject([{ arguments: { query: SECRET, limit: 2 } }]);
+    const { messages } = controlPlane.getSession(id);
+    expect(parseBotAction(messages[1]?.content ?? "")).toMatchObject({
+      action: { kind: "mcp", arguments: { query: "[REDACTED]", limit: 2 } }
+    });
+    expect(sent).toHaveLength(2);
+    expect(JSON.stringify([messages, events, sent])).not.toContain(SECRET);
+  });
+
+  it("resumes a native write with its exact arguments although its stored reply is redacted", async () => {
+    const controlPlane = open();
+    connect(controlPlane);
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    nativeReplies = [{ calls: [["mcp_1_linear_create_issue", { title: SECRET }]] }, { text: "Created." }];
+    await send(controlPlane, id);
+    expect(JSON.stringify(controlPlane.getSession(id).messages)).not.toContain(SECRET);
+    const [approval] = controlPlane.listApprovals("pending");
+    await collect(controlPlane.resumeApproval(id, approval?.id ?? "", { action: "allow_once" }));
+    expect(toolCalls).toMatchObject([{ toolName: "create.issue", arguments: { title: SECRET } }]);
   });
 
   it("prefers a native call, falls back to a block, and reports an invalid call", async () => {

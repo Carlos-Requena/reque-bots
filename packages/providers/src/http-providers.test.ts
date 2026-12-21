@@ -2,6 +2,7 @@ import {
   asConversationId,
   asTurnId,
   BotProfileSchema,
+  MAX_GENERATED_FILE_CONTENT_CHARS,
   type ProviderStreamChunk,
   type ProviderTurnRequest
 } from "@requena-bots/shared";
@@ -475,7 +476,7 @@ describe("native tool calls", () => {
     );
     expect(calls(refused.events)).toEqual([]);
     expect(refused.events.map((event) => (event.type === "status" ? event.message : event.type))).toEqual([
-      expect.stringContaining("larger than 65536 bytes"),
+      expect.stringContaining(`larger than ${MAX_TOOL_ARGUMENT_BYTES} bytes`),
       expect.stringContaining("not a JSON object"),
       expect.stringContaining("not a JSON object"),
       expect.stringContaining("no name"),
@@ -487,6 +488,72 @@ describe("native tool calls", () => {
       function: { name: "a", arguments: "{}" }
     }));
     expect(calls((await run("openai", frames([openAi(many, "tool_calls")]))).events)).toHaveLength(8);
+  });
+
+  it.each(["x", "ñ", "🐐", "\u0001", "日"])("accepts the largest file written in %j", async (unit) => {
+    const content = unit.repeat(MAX_GENERATED_FILE_CONTENT_CHARS / unit.length);
+    const input = { filename: "a.md", format: "md", content };
+    const escaped = JSON.stringify(input).replace(
+      /[^\x20-\x7e]/g,
+      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`
+    );
+    const openai = await run(
+      "openai",
+      frames([
+        openAi([{ index: 0, id: "c1", function: { name: "file_create", arguments: escaped } }], "tool_calls")
+      ])
+    );
+    const anthropic = await run(
+      "anthropic",
+      json({ content: [{ type: "tool_use", id: "c1", name: "file_create", input }] })
+    );
+    for (const { events } of [openai, anthropic]) {
+      expect(calls(events)).toHaveLength(1);
+      expect(calls(events)[0]?.arguments["content"] === content).toBe(true);
+    }
+  });
+
+  it.each([[["not", "an", "object"]], ["text"], [7], [true], [null]])(
+    "refuses the arguments %j of a call that is not streamed",
+    async (value) => {
+      const openai = await run(
+        "openai",
+        json({ choices: [{ message: { tool_calls: [{ id: "c1", function: { name: "a", arguments: value } }] } }] })
+      );
+      const anthropic = await run(
+        "anthropic",
+        json({ content: [{ type: "tool_use", id: "c1", name: "a", input: value }] })
+      );
+      for (const { events } of [openai, anthropic]) {
+        expect(events).toEqual([
+          { type: "status", message: expect.stringContaining("not a JSON object") },
+          expect.objectContaining({ type: "completed" })
+        ]);
+      }
+    }
+  );
+
+  it("treats missing arguments, and null ones that open a stream, as pending", async () => {
+    const openai = await run(
+      "openai",
+      frames([
+        openAi([{ index: 0, id: "c1", function: { name: "a", arguments: null } }]),
+        openAi([{ index: 0, function: { arguments: '{"x":1}' } }], "tool_calls")
+      ])
+    );
+    const anthropic = await run(
+      "anthropic",
+      frames([
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "c1", name: "a", input: null } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"x":1}' } },
+        { type: "message_stop" }
+      ])
+    );
+    for (const { events } of [openai, anthropic]) {
+      expect(calls(events)).toMatchObject([{ name: "a", arguments: { x: 1 } }]);
+    }
+    const missing = await run("anthropic", json({ content: [{ type: "tool_use", id: "c1", name: "a" }] }));
+    expect(calls(missing.events)).toMatchObject([{ arguments: {} }]);
   });
 
   it("emits no OpenAI call of a stream that never finished", async () => {

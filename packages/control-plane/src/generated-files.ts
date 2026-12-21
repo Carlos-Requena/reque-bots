@@ -1,5 +1,6 @@
 import {
   BOT_ACTION_FENCE,
+  CameoArtifactSchema,
   GENERATED_FILE_MIME_TYPES,
   GeneratedFileArtifactSchema,
   GeneratedFileFormatSchema,
@@ -13,10 +14,10 @@ import {
   type GeneratedFileRecord,
   type MessageRecord
 } from "@requena-bots/shared";
-import { newId, type GovernanceContext } from "./context.js";
+import { newId, type CorrelationInput, type GovernanceContext } from "./context.js";
 import { ControlPlaneError, parseInput } from "./errors.js";
 import { splitFencedBlocks } from "./fences.js";
-import { REDACTED, redactSecrets } from "./observability.js";
+import { isSecretKey, REDACTED, redactSecrets } from "./observability.js";
 import { renderPdf, toPdfText } from "./pdf-writer.js";
 import { PrivateFileStore } from "./private-files.js";
 
@@ -110,29 +111,33 @@ function parseJson(text: string): unknown {
   }
 }
 
-function namesCredential(key: string): boolean {
-  const sample = `"${key}": "value"`;
-  return redactSecrets(sample) !== sample;
-}
-
 function redactJsonValue(value: unknown, isCredential = false): unknown {
-  if (typeof value === "string" || typeof value === "number") {
-    return isCredential ? REDACTED : typeof value === "string" ? redactSecrets(value) : value;
-  }
   if (Array.isArray(value)) {
     return value.map((entry) => redactJsonValue(entry, isCredential));
   }
-  return typeof value === "object" && value !== null
-    ? Object.fromEntries(
-        Object.entries(value).map(([key, entry]) => [
-          redactSecrets(key),
-          redactJsonValue(entry, namesCredential(key))
-        ])
-      )
-    : value;
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        redactSecrets(key),
+        redactJsonValue(entry, isCredential || namesCredential(key))
+      ])
+    );
+  }
+  if (isCredential) {
+    return REDACTED;
+  }
+  return typeof value === "string" ? redactSecrets(value) : value;
 }
 
-function redactJsonDocument(content: string): string {
+function namesCredential(key: string): boolean {
+  return key.toLowerCase() !== "key" && isSecretKey(key);
+}
+
+/**
+ * Redacts a JSON document value by value, with everything below a key that names a credential. A
+ * document without a credential keeps its exact text.
+ */
+export function redactJsonDocument(content: string): string {
   const parsed = parseJson(content);
   if (parsed === undefined) {
     throw new ControlPlaneError("invalid", "The content of a .json file must be valid JSON.");
@@ -181,15 +186,25 @@ function parseActionKind(content: string): unknown {
   return typeof parsed === "object" && parsed !== null && "kind" in parsed ? parsed.kind : undefined;
 }
 
+function isCameoWithFiles({ role, actionKind, content }: MessageRecord): boolean {
+  if (role !== "tool" || (actionKind !== "delegate_to_bot" && actionKind !== "ask_bot")) {
+    return false;
+  }
+  const body = content.slice(content.indexOf("\n\n") + 2);
+  const cameo = CameoArtifactSchema.safeParse(parseJson(body)).data;
+  return cameo !== undefined && cameo.fileIds.length > 0;
+}
+
 /**
  * A message as a caller without governed access may see it: no attachments, and a placeholder instead
- * of the result of a `file_create` action or of the reply that asked for one, because both hold the
- * name and text of a private file.
+ * of the result of a `file_create` action, of the reply that asked for one, or of the cameo of a bot
+ * that created files, because each holds the id, name, or text of a private file.
  */
 export function withoutPrivateFiles(message: MessageRecord): MessageRecord {
   const { attachments: _attachments, ...visible } = message;
   const holdsFile =
     message.actionKind === "file_create" ||
+    isCameoWithFiles(message) ||
     (message.role === "assistant" &&
       splitFencedBlocks(message.content).blocks.some(
         ({ info, content }) => info === BOT_ACTION_FENCE && parseActionKind(content) === "file_create"
@@ -257,6 +272,20 @@ export class GeneratedFileLibrary {
       );
       this.storage.remove(storagePath);
     });
+  }
+
+  discard(ids: readonly string[], correlation: CorrelationInput): void {
+    for (const id of ids) {
+      try {
+        this.delete(id);
+      } catch {
+        this.context.audit(
+          "session_lifecycle",
+          correlation,
+          `Could not delete generated file '${id}' of a failed task.`
+        );
+      }
+    }
   }
 
   private require(id: string): StoredGeneratedFile {

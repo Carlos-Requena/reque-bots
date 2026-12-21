@@ -79,17 +79,24 @@ function extractAnthropicTextBlocks(content: unknown): string {
     .join("");
 }
 
-function openToolUse(collector: ToolCallCollector, index: unknown, block: unknown): void {
+function openToolUse(
+  collector: ToolCallCollector,
+  index: unknown,
+  block: unknown,
+  isStreaming: boolean
+): void {
   if (!isRecord(block) || block["type"] !== "tool_use") {
     return;
   }
   const input = block["input"];
-  const hasInput = isRecord(input) && Object.keys(input).length > 0;
+  const isPending =
+    isStreaming &&
+    (input === null || input === "" || (isRecord(input) && Object.keys(input).length === 0));
   collector.add({
     index,
     callId: block["id"],
     name: block["name"],
-    ...(hasInput ? { argumentText: JSON.stringify(input) } : {})
+    ...(isPending ? {} : { argumentText: JSON.stringify(input) })
   });
 }
 
@@ -242,7 +249,7 @@ export class AnthropicApiAdapter implements HttpProviderAdapter {
         }
         const calls = new ToolCallCollector();
         const blocks = Array.isArray(parsed["content"]) ? parsed["content"] : [];
-        blocks.forEach((block, index) => openToolUse(calls, index, block));
+        blocks.forEach((block, index) => openToolUse(calls, index, block, false));
         yield* calls.take();
         const usage = isRecord(parsed["usage"]) ? parsed["usage"] : undefined;
         const input =
@@ -308,7 +315,7 @@ export class AnthropicApiAdapter implements HttpProviderAdapter {
             calls.add({ index: parsed["index"], argumentText: parsed["delta"]["partial_json"] });
           }
         } else if (eventType === "content_block_start") {
-          openToolUse(calls, parsed["index"], parsed["content_block"]);
+          openToolUse(calls, parsed["index"], parsed["content_block"], true);
         } else if (eventType === "content_block_stop" && typeof parsed["index"] === "number") {
           yield* calls.take(parsed["index"]);
         } else if (eventType === "message_delta" && isRecord(parsed["usage"])) {

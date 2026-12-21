@@ -215,6 +215,27 @@ describe("prepareGeneratedFile", () => {
     expect(() => prepare({ format: "json", content: "{oops" })).toThrow("must be valid JSON");
   });
 
+  it.each(["accessToken", "refreshToken", "dbPassword", "webhookSecret", "authorization"])(
+    "redacts the value of the JSON key %s",
+    (key) => {
+      const { content } = prepare({ format: "json", content: JSON.stringify([{ [key]: "hunter2", a: 1 }]) });
+      expect(JSON.parse(content)).toEqual([{ [key]: "[REDACTED]", a: 1 }]);
+    }
+  );
+
+  it.each(["credentials", "auth", "secrets"])("redacts every leaf below the JSON key %s", (key) => {
+    const nested = { user: "admin", list: [{ value: "hunter2" }, 7], deep: { on: true } };
+    const { content } = prepare({ format: "json", content: JSON.stringify({ [key]: nested, name: "x" }) });
+    expect(JSON.parse(content)).toEqual({
+      [key]: {
+        user: "[REDACTED]",
+        list: [{ value: "[REDACTED]" }, "[REDACTED]"],
+        deep: { on: "[REDACTED]" }
+      },
+      name: "x"
+    });
+  });
+
   it("refuses a file whose final bytes are too large", () => {
     expect(() => prepare({ format: "pdf", content: "\n".repeat(500_000) })).toThrow(
       `at most ${MAX_GENERATED_FILE_BYTES} bytes`
@@ -469,6 +490,17 @@ describe("file_create in a chat", () => {
     replies = [ask(file())];
     expect(results(await send(controlPlane, id, { allowActions: false }))).toEqual([]);
     expect(controlPlane.listGeneratedFiles()).toEqual([]);
+  });
+
+  it("stores the reply that asked for a JSON file as redacted as the file", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const content = JSON.stringify({ accessToken: "hunter2", credentials: { value: "hunter3" }, n: 1 });
+    replies = [ask(file({ format: "json", content })), "Saved."];
+    const events = await send(controlPlane, id);
+    expect(results(events)).toMatchObject([{ status: "completed" }]);
+    expect(JSON.stringify([controlPlane.getSession(id), results(events)])).not.toMatch(/hunter[23]/);
+    expect(turns[1]?.prompt).not.toMatch(/hunter[23]/);
   });
 
   it("hides names and text of files from ungoverned prompts and compaction summaries", async () => {

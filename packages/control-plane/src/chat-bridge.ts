@@ -50,7 +50,7 @@ import { newId, type CorrelationInput, type GovernanceContext } from "./context.
 import { raceAbort } from "./egress.js";
 import { assertNotAborted, ControlPlaneError, parseInput } from "./errors.js";
 import { splitFencedBlocks } from "./fences.js";
-import { prepareGeneratedFile, type GeneratedFileLibrary } from "./generated-files.js";
+import { prepareGeneratedFile, redactJsonDocument, type GeneratedFileLibrary } from "./generated-files.js";
 import type { InferenceHookEngine } from "./hooks.js";
 import {
   ARTIFACT_TOOLS,
@@ -251,10 +251,7 @@ export function parseBotAction(reply: string): ParsedBotAction {
 /** The largest UTF-8 size of the JSON that a UI, file, or bot action stores in its `tool` message. */
 export const MAX_UI_ARTIFACT_BYTES = 24 * 1024;
 
-/**
- * Tells whether an action stores a JSON artifact in the chat and never needs an approval. The reply
- * that asks for one is stored redacted, since nobody has to send it again.
- */
+/** Tells whether an action stores a JSON artifact in the chat and never needs an approval. */
 export function isArtifactAction(action: BotAction): boolean {
   return isUiToolAction(action) || action.kind === "file_create" || isCollaborationAction(action);
 }
@@ -294,12 +291,32 @@ function redactStrings(value: unknown): unknown {
   return value;
 }
 
+function redactActionBody(body: string): string {
+  const decoded = parseJson(body);
+  if (decoded === undefined) {
+    return redactSecrets(body);
+  }
+  const action = BotActionSchema.safeParse(decoded).data;
+  const isJsonFile =
+    action?.kind === "file_create" &&
+    action.format === "json" &&
+    parseJson(action.content) !== undefined;
+  const safe = redactStrings(
+    isJsonFile ? { ...action, content: redactJsonDocument(action.content) } : decoded
+  );
+  return JSON.stringify(safe);
+}
+
 /**
- * Redacts secrets in an assistant reply carrying an artifact action. Non-action text is redacted as whole
+ * Redacts secrets in an assistant reply carrying an action, or, with `omitActions`, in the prose of
+ * that reply alone. Non-action text is redacted as whole
  * blocks so multiline secrets still match, and each top-level `requena-action` JSON block is
  * decoded before redacting its string fields so JSON escapes cannot hide multiline credentials.
  */
-export function redactActionReply(reply: string): string {
+export function redactActionReply(
+  reply: string,
+  { omitActions = false }: { readonly omitActions?: boolean } = {}
+): string {
   const output: string[] = [];
   let plain: string[] = [];
   let open: { readonly fence: string; readonly info: string; readonly lines: string[] } | undefined;
@@ -324,18 +341,17 @@ export function redactActionReply(reply: string): string {
     if (info.length === 0 && fence.startsWith(open.fence)) {
       if (open.info === BOT_ACTION_FENCE) {
         flushPlain();
-        const body = open.lines.slice(1, -1).join("\n");
-        const decoded = parseJson(body);
-        const safeBody =
-          decoded === undefined ? redactSecrets(body) : JSON.stringify(redactStrings(decoded));
-        output.push(open.lines[0] ?? "", safeBody, open.lines.at(-1) ?? "");
+        if (!omitActions) {
+          const body = redactActionBody(open.lines.slice(1, -1).join("\n"));
+          output.push(open.lines[0] ?? "", body, open.lines.at(-1) ?? "");
+        }
       } else {
         plain.push(...open.lines);
       }
       open = undefined;
     }
   }
-  if (open !== undefined) {
+  if (open !== undefined && !(omitActions && open.info === BOT_ACTION_FENCE)) {
     plain.push(...open.lines);
   }
   flushPlain();
@@ -991,20 +1007,27 @@ export class ChatActionBridge {
     assertNotAborted(signal, "The turn was cancelled before the other bot was asked.");
     const startedAt = performance.now();
     const { reply, fileIds } = await collaborate(target, redacted);
-    const text = serializeCameo(
-      {
-        kind: "cameo",
-        mode: action.kind === "ask_bot" ? "ask" : "delegate",
-        fromBotId: bot.id,
-        targetBotId: target.id,
-        targetBotName: target.name,
-        prompt: redactSecrets(describeRequest(redacted)),
-        reply: redactActionReply(reply),
-        durationMs: Math.round(performance.now() - startedAt),
-        fileIds: [...fileIds]
-      },
-      MAX_UI_ARTIFACT_BYTES
-    );
+    let text: string;
+    try {
+      assertNotAborted(signal, "The turn was cancelled while another bot was working.");
+      text = serializeCameo(
+        {
+          kind: "cameo",
+          mode: action.kind === "ask_bot" ? "ask" : "delegate",
+          fromBotId: bot.id,
+          targetBotId: target.id,
+          targetBotName: target.name,
+          prompt: redactSecrets(describeRequest(redacted)),
+          reply: redactActionReply(reply),
+          durationMs: Math.round(performance.now() - startedAt),
+          fileIds: [...fileIds]
+        },
+        MAX_UI_ARTIFACT_BYTES
+      );
+    } catch (error) {
+      this.deps.files.discard(fileIds, correlation);
+      throw error;
+    }
     this.deps.context.audit(
       "tool_call",
       correlation,

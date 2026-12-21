@@ -137,7 +137,6 @@ import { canonicalJson } from "./canonical.js";
 import {
   ChatActionBridge,
   formatActionReply,
-  isArtifactAction,
   parseBotAction,
   redactActionReply,
   type BotActionOutcome
@@ -358,6 +357,7 @@ type ProviderOutcome =
   | {
       readonly ok: true;
       readonly text: string;
+      readonly isNativeAction: boolean;
       readonly inputTokens: number;
       readonly outputTokens: number;
       readonly providerName: string;
@@ -2621,11 +2621,9 @@ export class DurableControlPlane {
         content: answer.text,
         authorBotId: turn.bot.id
       });
-      const parsed = turn.allowActions ? parseBotAction(answer.text) : { kind: "none" as const };
-      const stored =
-        parsed.kind === "action" && isArtifactAction(parsed.action)
-          ? withRedactedContent(reply)
-          : reply;
+      const written = parseBotAction(answer.text);
+      const parsed = turn.allowActions ? written : { kind: "none" as const };
+      const stored = written.kind === "none" ? reply : withRedactedContent(reply);
       if (parsed.kind !== "action" || !canAct) {
         if (parsed.kind !== "none") {
           this.reportIgnoredAction(turn, parsed.kind === "invalid");
@@ -2753,41 +2751,49 @@ export class DurableControlPlane {
       })
     ];
     const fileIds: string[] = [];
-    for (let round = 0; ; round += 1) {
-      const canAct = turn.allowActions && round < MAX_DELEGATED_TOOL_ROUNDS;
-      const reply = await this.askHelper(turn, messages, { canAct, uploads, responseHooks, usage });
-      const parsed = canAct ? parseBotAction(reply) : { kind: "none" as const };
-      if (parsed.kind !== "action") {
-        return { reply, fileIds };
+    try {
+      for (let round = 0; ; round += 1) {
+        const canAct = turn.allowActions && round < MAX_DELEGATED_TOOL_ROUNDS;
+        const reply = await this.askHelper(turn, messages, { canAct, uploads, responseHooks, usage });
+        const parsed = canAct ? parseBotAction(reply) : { kind: "none" as const };
+        if (parsed.kind !== "action") {
+          return { reply, fileIds };
+        }
+        const outcome = await this.actions.run(
+          {
+            bot,
+            sessionId: turn.session.id,
+            turnId: turn.id,
+            user: turn.user,
+            collaborationDepth: turn.collaborationDepth,
+            replyMessageId: askedReply.id
+          },
+          parsed.action,
+          { signal: turn.controller.signal }
+        );
+        const isDone = outcome.status !== "approval_required";
+        if (isDone && outcome.fileId !== undefined) {
+          fileIds.push(outcome.fileId);
+        }
+        messages.push(
+          this.createMessage(turn, {
+            role: "assistant",
+            authorBotId: bot.id,
+            content: redactActionReply(reply)
+          }),
+          this.createMessage(turn, {
+            role: "tool",
+            content: describeToolResult(outcome, isDone ? outcome.text : DELEGATED_ACTION_REFUSED),
+            actionKind: outcome.kind
+          })
+        );
       }
-      const outcome = await this.actions.run(
-        {
-          bot,
-          sessionId: turn.session.id,
-          turnId: turn.id,
-          user: turn.user,
-          collaborationDepth: turn.collaborationDepth,
-          replyMessageId: askedReply.id
-        },
-        parsed.action,
-        { signal: turn.controller.signal }
-      );
-      const isDone = outcome.status !== "approval_required";
-      if (isDone && outcome.fileId !== undefined) {
-        fileIds.push(outcome.fileId);
-      }
-      messages.push(
-        this.createMessage(turn, {
-          role: "assistant",
-          authorBotId: bot.id,
-          content: redactActionReply(reply)
-        }),
-        this.createMessage(turn, {
-          role: "tool",
-          content: describeToolResult(outcome, isDone ? outcome.text : DELEGATED_ACTION_REFUSED),
-          actionKind: outcome.kind
-        })
-      );
+    } catch (error) {
+      this.generatedFiles.discard(fileIds, {
+        conversationId: turn.session.id,
+        turnId: turn.id
+      });
+      throw error;
     }
   }
 
@@ -2897,8 +2903,11 @@ export class DurableControlPlane {
       this.failTurn(turn, "policy_blocked", review.message);
       return undefined;
     }
-    if (isHeld) {
-      turn.events.push({ type: "text_delta", turnId: turn.id, text: review.text });
+    const visible = outcome.isNativeAction
+      ? redactActionReply(review.text, { omitActions: true }).trim()
+      : review.text;
+    if (isHeld && visible.length > 0) {
+      turn.events.push({ type: "text_delta", turnId: turn.id, text: visible });
     }
     return { ...outcome, text: review.text };
   }
@@ -3461,6 +3470,7 @@ export class DurableControlPlane {
                   : {
                       ok: true,
                       text,
+                      isNativeAction: nativeAction !== undefined,
                       inputTokens: chunk.estimatedInputTokens,
                       outputTokens: chunk.estimatedOutputTokens,
                       providerName,

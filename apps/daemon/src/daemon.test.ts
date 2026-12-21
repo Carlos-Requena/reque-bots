@@ -1488,4 +1488,44 @@ describe("generated files over HTTP", () => {
       ["assistant", "Saved."]
     ]);
   });
+
+  it("hides the cameo of a delegated file from the open routes", async () => {
+    const first = await start({ bearerToken: TOKEN });
+    const session = SessionRecordSchema.parse(
+      await readJson(await send(`${first}/api/sessions`, "POST", { botIds: ["mio"] }, auth))
+    );
+    const sessionUrl = `/api/sessions/${session.id}`;
+    replyWith(
+      act({ kind: "delegate_to_bot", targetBotId: "mihari", task: "Write it." }),
+      act({ kind: "file_create", filename: "a.md", format: "md", content: "owed 4242" }),
+      "Severance is 4242.",
+      "Saved."
+    );
+    const stream = await send(
+      `${first}${sessionUrl}/messages`,
+      "POST",
+      { content: "Go", acceptToolEvents: true },
+      auth
+    );
+    await stream.text();
+    const governed = await (await fetch(`${first}${sessionUrl}`, { headers: auth })).text();
+    const fileId = /file_[A-Za-z0-9-]+/.exec(governed)?.[0] ?? "";
+    expect(governed).toContain("Severance is 4242.");
+    expect((await fetch(`${first}/api/files/${fileId}`, { headers: auth })).status).toBe(200);
+    await daemons.pop()?.close();
+
+    const url = await start();
+    const open = async (): Promise<string> => (await fetch(`${url}${sessionUrl}`)).text();
+    const before = await open();
+    expect(before).toContain("[A bot created a private file here.]");
+    turns = [];
+    replyWith("Hi.");
+    await sendMessage(url, session.id, "What was in the file?");
+    const compacted = await (await send(`${url}${sessionUrl}/compact`, "POST")).text();
+    expect(compacted).toContain("private file");
+    for (const text of [before, turns[0]?.prompt ?? "", compacted, await open()]) {
+      expect(text).not.toMatch(/Severance|4242|fileIds/);
+      expect(text).not.toContain(fileId);
+    }
+  });
 });

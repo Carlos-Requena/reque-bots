@@ -1,9 +1,10 @@
-import type {
-  ProviderEndpointKind,
-  ProviderStreamChunk,
-  ProviderToolDefinition,
-  ProviderTurnRequest,
-  TurnAbortSignal
+import {
+  MAX_GENERATED_FILE_CONTENT_CHARS,
+  type ProviderEndpointKind,
+  type ProviderStreamChunk,
+  type ProviderToolDefinition,
+  type ProviderTurnRequest,
+  type TurnAbortSignal
 } from "@requena-bots/shared";
 
 export const DEFAULT_HTTP_PROVIDER_TIMEOUT_MS = 600_000;
@@ -12,7 +13,8 @@ export const DEFAULT_MAX_PROVIDER_RESPONSE_BYTES = 10 * 1024 * 1024;
 export const MAX_PROVIDER_ERROR_BODY_BYTES = 16 * 1024;
 export const MAX_DISCOVERED_MODELS = 100;
 export const MAX_TOOL_CALLS_PER_REPLY = 8;
-export const MAX_TOOL_ARGUMENT_BYTES = 64 * 1024;
+/** Fits the largest `file_create` call even when JSON escapes every character as `\uXXXX`. */
+export const MAX_TOOL_ARGUMENT_BYTES = 6 * MAX_GENERATED_FILE_CONTENT_CHARS + 64 * 1024;
 
 export interface HttpProviderRequest {
   readonly url: string;
