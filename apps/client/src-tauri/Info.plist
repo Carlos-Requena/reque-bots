@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSCameraUsageDescription</key>
+  <string>Scan the one-time pairing code shown on another Mac to connect to it.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Talk to your companion in voice calls and dictate messages. Audio is transcribed on this Mac.</string>
 </dict>
