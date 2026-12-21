@@ -132,9 +132,26 @@ export const TodayChecklistSummarySchema = z
   .strict();
 export type TodayChecklistSummary = z.infer<typeof TodayChecklistSummarySchema>;
 
+/** Messages of one day: `sent` by bots, and `received` from the owner. */
+export const DailyActivityPointSchema = z
+  .object({
+    label: z.string().min(1).max(32),
+    sent: z.number().int().nonnegative(),
+    received: z.number().int().nonnegative()
+  })
+  .strict();
+export type DailyActivityPoint = z.infer<typeof DailyActivityPointSchema>;
+
+export const NotificationBreakdownItemSchema = z
+  .object({ kind: NotificationKindSchema, count: z.number().int().nonnegative() })
+  .strict();
+export type NotificationBreakdownItem = z.infer<typeof NotificationBreakdownItemSchema>;
+
 /**
  * Everything that the daily view shows. `activeChecklists` lists the checklists of pinned pages first,
  * then those of recent pages that still have an open item. `unreadNotifications` is a count.
+ * `doneChecklistCount` and `openChecklistCount` count the items of every checklist, listed or not.
+ * `notificationBreakdown` counts the pending approvals and `recentNotifications` by kind.
  */
 export const TodaySnapshotSchema = z
   .object({
@@ -144,7 +161,13 @@ export const TodaySnapshotSchema = z
     pinnedPages: z.array(PageRecordSchema),
     activeChecklists: z.array(TodayChecklistSummarySchema),
     recentNotifications: z.array(NotificationRecordSchema),
-    activeWatches: z.array(WebWatchRecordSchema)
+    activeWatches: z.array(WebWatchRecordSchema),
+    activitySeries: z.array(DailyActivityPointSchema).max(31).optional(),
+    notificationBreakdown: z.array(NotificationBreakdownItemSchema).max(16).optional(),
+    doneChecklistCount: z.number().int().nonnegative().optional(),
+    openChecklistCount: z.number().int().nonnegative().optional(),
+    activeRoutineCount: z.number().int().nonnegative().optional(),
+    nextRoutineAtIso: IsoTimestampSchema.optional()
   })
   .strict();
 export type TodaySnapshot = z.infer<typeof TodaySnapshotSchema>;

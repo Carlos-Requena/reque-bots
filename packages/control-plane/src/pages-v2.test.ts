@@ -7,9 +7,11 @@ import {
   isInertPageText,
   PageArtifactSchema,
   PageRecordSchema,
+  TodaySnapshotSchema,
   type ChatStreamEvent,
   type CreateMcpServerRequest,
   type CreatePageRequest,
+  type NotificationKind,
   type PageDataBinding,
   type SubscriptionProvider,
   type ToolResultEvent
@@ -17,6 +19,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { toInertPageText } from "./inert-text.js";
 import { DurableControlPlane, type McpTransportRequest } from "./index.js";
+import { SqliteStore } from "./sqlite-store.js";
+import { buildTodaySnapshot } from "./today.js";
 
 const SECRET = "sk_live_abcdefghijklmnop";
 const LINEAR: CreateMcpServerRequest = {
@@ -392,6 +396,127 @@ describe("the daily view", () => {
     expect(today.pinnedPages.map(({ title }) => title)).toEqual(["Pinned done"]);
     expect(today.activeWatches).toEqual([watch]);
     expect(today).toMatchObject({ unreadNotifications: 1, pendingApprovals: [], recentNotifications: [{ kind: "memory_proposal" }] });
+  });
+});
+
+describe("daily analytics", () => {
+  let store: SqliteStore | undefined;
+  const openStore = (): SqliteStore => (store = new SqliteStore(join(directory, "state.sqlite")));
+  afterEach(() => {
+    store?.close();
+    store = undefined;
+  });
+
+  it("counts every checklist item, groups notifications by kind, and forwards what it is given", async () => {
+    const controlPlane = open();
+    for (let index = 0; index < 13; index += 1) {
+      controlPlane.createPage({ botId: "azusa", title: `List ${index}`, blocks: BLOCKS });
+    }
+    controlPlane.createPage({
+      botId: "azusa",
+      title: "Finished",
+      blocks: [{ id: "todo", kind: "checklist", items: [{ id: "1", text: "Milk", done: true }] }]
+    });
+    controlPlane.registerMcpServer(LINEAR);
+    await controlPlane.invokeMcpTool("linear", {
+      botId: "azusa",
+      sessionId: controlPlane.createSession({ botIds: ["azusa"] }).id,
+      turnId: "turn",
+      toolCallId: "call",
+      toolName: "delete_issue",
+      arguments: {}
+    });
+    const notification = (kind: NotificationKind, index: number) => ({
+      id: `n${index}`,
+      kind,
+      title: "T",
+      body: "",
+      read: false,
+      createdAtIso: clock.toISOString()
+    });
+    const input = {
+      generatedAtIso: clock.toISOString(),
+      unreadNotifications: 4,
+      pendingApprovals: controlPlane.listApprovals("pending"),
+      pages: controlPlane.listPages(),
+      recentNotifications: (["web_watch", "routine", "routine", "memory_proposal"] as const).map(notification),
+      watches: []
+    };
+    const plain = TodaySnapshotSchema.parse(buildTodaySnapshot(input));
+    expect(plain.activeChecklists).toHaveLength(12);
+    expect(plain).toMatchObject({ doneChecklistCount: 14, openChecklistCount: 13 });
+    expect(plain.notificationBreakdown).toEqual([
+      { kind: "routine", count: 2 },
+      { kind: "approval", count: 1 },
+      { kind: "memory_proposal", count: 1 },
+      { kind: "web_watch", count: 1 }
+    ]);
+    for (const field of ["activitySeries", "activeRoutineCount", "nextRoutineAtIso"]) {
+      expect(plain).not.toHaveProperty(field);
+    }
+    const analytics = {
+      activitySeries: [{ label: "2026-12-21", sent: 2, received: 0 }],
+      activeRoutineCount: 0,
+      nextRoutineAtIso: "2026-12-21T09:00:00.000Z"
+    };
+    expect(TodaySnapshotSchema.parse(buildTodaySnapshot({ ...input, ...analytics }))).toEqual({ ...plain, ...analytics });
+  });
+
+  it("reports zero counts for an empty day", () => {
+    const today = open().getToday();
+    expect(today).toMatchObject({ doneChecklistCount: 0, openChecklistCount: 0, notificationBreakdown: [] });
+  });
+
+  it("counts the messages of each day by role", () => {
+    const sessionId = open().createSession({ botIds: ["azusa"] }).id;
+    const messages = openStore();
+    expect(messages.listDailyMessageCounts("2026-12-01T00:00:00.000Z")).toEqual([]);
+    for (const [index, [createdAtIso, role]] of (
+      [
+        ["2026-12-20T00:00:00.000Z", "user"],
+        ["2026-12-18T23:59:59.999Z", "user"],
+        ["2026-12-18T10:00:00.000Z", "assistant"],
+        ["2026-12-18T10:00:01.000Z", "assistant"],
+        ["2026-12-19T10:00:00.000Z", "system"],
+        ["2026-12-20T10:00:00.000Z", "tool"],
+        ["2026-12-17T23:59:59.999Z", "user"]
+      ] as const
+    ).entries()) {
+      messages.appendMessage({
+        id: `m${index}`,
+        sessionId,
+        turnId: "turn",
+        role,
+        content: "Hi",
+        estimatedTokens: 1,
+        createdAtIso
+      });
+    }
+    expect(messages.listDailyMessageCounts("2026-12-18T00:00:00.000Z")).toEqual([
+      { day: "2026-12-18", sent: 2, received: 1 },
+      { day: "2026-12-20", sent: 0, received: 1 }
+    ]);
+  });
+
+  it("summarizes enabled routines and their earliest enabled schedule", () => {
+    const controlPlane = open();
+    const routines = openStore();
+    expect(routines.getRoutineSummary()).toEqual({ activeCount: 0 });
+    const create = (enabled: boolean): string =>
+      controlPlane.createRoutine({ botId: "azusa", name: "R", instructions: "Check.", enabled }).id;
+    const active = create(true);
+    controlPlane.addRoutineTrigger(create(false), { kind: "schedule", intervalMinutes: 5 });
+    controlPlane.addRoutineTrigger(active, { kind: "schedule", intervalMinutes: 10, enabled: false });
+    controlPlane.addRoutineTrigger(active, {
+      kind: "event",
+      source: "watch",
+      watchUrl: "https://shop.example/",
+      intervalMinutes: 15
+    });
+    expect(routines.getRoutineSummary()).toEqual({ activeCount: 1 });
+    controlPlane.addRoutineTrigger(active, { kind: "schedule", intervalMinutes: 60 });
+    controlPlane.addRoutineTrigger(create(true), { kind: "schedule", intervalMinutes: 30 });
+    expect(routines.getRoutineSummary()).toEqual({ activeCount: 2, nextRunAtIso: "2026-12-21T08:30:00.000Z" });
   });
 });
 

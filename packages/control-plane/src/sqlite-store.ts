@@ -1576,6 +1576,22 @@ export class SqliteStore {
     );
   }
 
+  listDailyMessageCounts(
+    sinceIso: string
+  ): readonly { readonly day: string; readonly sent: number; readonly received: number }[] {
+    return this.rows(
+      `SELECT substr(created_at, 1, 10) AS day, SUM(role = 'assistant') AS sent,
+         SUM(role = 'user') AS received
+       FROM messages WHERE created_at >= ? AND role IN ('user', 'assistant')
+       GROUP BY day ORDER BY day`,
+      sinceIso
+    ).map((row) => ({
+      day: String(row["day"]),
+      sent: Number(row["sent"]),
+      received: Number(row["received"])
+    }));
+  }
+
   listActiveMessages(sessionId: string): readonly MessageRecord[] {
     return this.rows(
       "SELECT * FROM messages WHERE session_id = ? AND in_active_window = 1 ORDER BY seq",
@@ -2747,6 +2763,19 @@ export class SqliteStore {
 
   countRoutines(botId: string): number {
     return this.count("SELECT COUNT(*) AS n FROM routines WHERE bot_id = ?", botId);
+  }
+
+  getRoutineSummary(): { readonly activeCount: number; readonly nextRunAtIso?: string } {
+    const nextRunAtIso = this.row(
+      `SELECT MIN(next_run_at_iso) AS next_run FROM routine_triggers
+       JOIN routines ON routines.id = routine_triggers.routine_id
+       WHERE routine_triggers.kind = 'schedule' AND routine_triggers.enabled = 1
+         AND routines.enabled = 1`
+    )?.["next_run"];
+    return {
+      activeCount: this.count("SELECT COUNT(*) AS n FROM routines WHERE enabled = 1"),
+      ...(typeof nextRunAtIso === "string" ? { nextRunAtIso } : {})
+    };
   }
 
   deleteRoutine(id: string): boolean {
