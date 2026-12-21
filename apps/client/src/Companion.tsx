@@ -1,6 +1,5 @@
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
-import { VIDEO_CHARACTERS } from "./avatar/manifest.js";
 import { VideoAvatar } from "./avatar/VideoAvatar.js";
 import { BotMark } from "./Avatar.js";
 import type { Workspace } from "./useWorkspace.js";
@@ -54,7 +53,6 @@ export function Companion({ w, paused, mobile = false }: { w: Workspace; paused:
   const character = w.videoCharacter(w.selected);
   const video = (
     <span className="portrait-frame">
-      <img src={VIDEO_CHARACTERS[character].basePath + "icon.png"} alt="" />
       <VideoAvatar key={character} character={character} paused={paused}
         emotion={w.mood === "happy" ? "happy" : w.mood === "error" ? "sad" : "neutral"}
         isThinking={w.mood === "thinking" || w.mood === "working"}
