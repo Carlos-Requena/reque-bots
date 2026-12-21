@@ -1,5 +1,5 @@
 import { Quota } from "./ChatControls.js";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   BookOpen, CalendarDays, ChevronRight, ChevronLeft, PanelsTopLeft, Plug, LibraryBig, Radar,
   Square, ClipboardList, Gauge, Monitor, Plus, Settings as Gear, ShieldCheck, X, UserRound,
@@ -18,6 +18,7 @@ import { Panels } from "./Pages.js";
 import { TokenNotice } from "./Controls.js";
 import { Studio } from "./Studio.js";
 import { VoiceCall } from "./VoiceCall.js";
+import { useDialog } from "./useDialog.js";
 import { readConnection, readTheme, resolveTheme, saveConnection, type Theme } from "./preferences.js";
 import { preferenceStorage, useWorkspace, type Workspace } from "./useWorkspace.js";
 import { tokenPrompt, type Connection } from "./daemonClient.js";
@@ -52,29 +53,26 @@ function Drawer({
   close,
   children,
   back,
-  stop
+  stop,
+  swapped
 }: {
   label: string;
   close: () => void;
   children: ReactNode;
   back: (() => void) | null;
   stop: Workspace["stop"];
+  swapped: boolean;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const dialog = ref.current;
-    dialog?.showModal();
-    dialog?.focus({ preventScroll: true });
-    return () => dialog?.close();
-  }, []);
+  const [ref, dismiss] = useDialog(close);
   return (
     <dialog
       tabIndex={-1}
       ref={ref}
       aria-label={label}
-      onCancel={close}
+      data-swapped={swapped}
+      onCancel={dismiss}
       onClick={(e) => {
-        if (e.target === ref.current) close();
+        if (e.target === ref.current) dismiss();
       }}
     >
       <div className="sheet">
@@ -91,7 +89,7 @@ function Drawer({
               Stop
             </button>
           )}
-          <button className="icon" title="Close" onClick={close}>
+          <button className="icon" title="Close" onClick={dismiss}>
             <X />
           </button>
         </div>
@@ -150,7 +148,9 @@ function Agents({ w, view, go, open, quick = false }: Navigation & { quick?: boo
         return (
           <button className="contact" key={bot.id}
             aria-pressed={active && view === "Chat"} disabled={w.busy && !active} onClick={() => visit()}>
-            {portrait}
+            <span className="contact-mark" data-busy={w.selected === bot.id && (w.mood === "working" || w.mood === "thinking")}>
+              {portrait}
+            </span>
             <span><b>{bot.name}</b><small>{w.snippet(bot)}</small></span>
           </button>
         );
@@ -267,7 +267,7 @@ export function App() {
   const [theme, setTheme] = useState(() => readTheme(preferenceStorage()));
   const [connection, setConnection] = useState(() => readConnection(preferenceStorage()));
   const [remember, rememberToken] = useState(!!connection.token);
-  const [drawer, setDrawer] = useState<{ panel: Panel; botId: string } | null>(null);
+  const [drawer, setDrawer] = useState<{ panel: Panel; botId: string; swapped: boolean } | null>(null);
   const panel = drawer?.panel ?? null;
   const [studio, showStudio] = useState(true);
   const [view, setView] = useState<View>("Chat");
@@ -328,7 +328,7 @@ export function App() {
   }
   function open(next: Panel) {
     w.setError("");
-    setDrawer({ panel: next, botId: w.selected });
+    setDrawer({ panel: next, botId: w.selected, swapped: panel !== null && panel !== "Call" });
   }
   function go(next: View) {
     close();
@@ -394,6 +394,7 @@ export function App() {
           key={panel}
           back={tools.some(([name]) => name === panel) ? settings : null}
           stop={w.stop}
+          swapped={!!drawer?.swapped}
         >
           {panel === "Bots & Rooms" && <Roster {...navigation} />}
           {panel === "New group" && (

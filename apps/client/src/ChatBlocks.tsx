@@ -120,7 +120,9 @@ export function PlanCard({ plan, workspace: w }: {
   plan: Extract<UiToolArtifact, { kind: "plan" }>;
   workspace: Workspace;
 }) {
-  const [open, setOpen] = useState(true);
+  const [toggled, setOpen] = useState<boolean>();
+  const open = toggled ?? true;
+  const [settled] = useState(() => new Set(plan.steps.filter((step) => step.status === "completed").map((step) => step.id)));
   const completed = plan.steps.filter((step) => step.status === "completed").length;
   return (
     <article className="plan-card">
@@ -128,12 +130,13 @@ export function PlanCard({ plan, workspace: w }: {
         {completed === plan.steps.length ? <CircleCheck /> : <CircleDashed />}
         <strong>{plan.title}</strong><span>{completed}/{plan.steps.length}</span><ChevronRight />
       </button>
-      {open && <ol>
+      <ol hidden={!open} data-toggled={toggled !== undefined}>
         {plan.steps.map((step) => {
           const owner = w.bots.find((bot) => bot.id === step.ownerBotId);
           const Indicator = indicators[step.status];
           return (
-            <li key={step.id} data-status={step.status}>
+            <li key={step.id} data-status={step.status}
+              data-drawn={step.status === "completed" && !settled.has(step.id)}>
               <Indicator role="img" aria-label={step.status.replace("_", " ")} />
               <span>{step.label}</span>
               {owner && <span title={owner.name} role="img" aria-label={owner.name}>
@@ -143,7 +146,7 @@ export function PlanCard({ plan, workspace: w }: {
             </li>
           );
         })}
-      </ol>}
+      </ol>
     </article>
   );
 }
@@ -171,7 +174,7 @@ export function ChoiceCard({ choice, settled, disabled, reply }: {
             }}>
             <kbd>{option.key}</kbd>
             <span>{option.label}{option.description && <small>{option.description}</small>}</span>
-            {choice.allowMultiple && !settled && <i>{active && <Check />}</i>}
+            {choice.allowMultiple && !settled && <i><Check /></i>}
           </button>
         );
       })}

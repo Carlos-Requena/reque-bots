@@ -146,6 +146,14 @@ describe("voice call UI", () => {
     expect(render(listening, { thread: previewGroup() })).toContain('data-mode="idle"');
     expect(vi.mocked(VideoAvatar).mock.lastCall?.[0]).toMatchObject({ isAwaitingConfirmation: false });
   });
+  it.each([
+    ["listening", "neutral", "neutral"], ["thinking", "curious", "neutral"],
+    ["speaking", "celebrate", "happy"], ["speaking", "furious", "annoyed"], ["speaking", "cry", "shy"]
+  ] as const)("exposes the %s phase and %s emotion and lights only the %s aura", (phase, emotion, tone) => {
+    const html = render({ ...speaking, phase, emotion });
+    expect(html).toContain('class="call-surface" data-phase="' + phase + '" data-emotion="' + emotion + '"');
+    expect(html.match(/<i data-tone="\w+" data-active="true"/g)).toEqual(['<i data-tone="' + tone + '" data-active="true"']);
+  });
   it.each(["thinking", "transcribing"] as const)("shows thinking while %s", (phase) => {
     expect(render({ ...speaking, phase })).toContain('data-mode="thinking"');
   });

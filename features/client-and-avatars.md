@@ -3,7 +3,7 @@
 ## Entry Points
 
 - `apps/client/src/Today.tsx` displays findings, approvals and widgets. `apps/client/src/PageBlocks.tsx` renders and edits interactive blocks. `apps/client/src/Automations.tsx` groups schedules, opt-in proactivity, Web Watch and skills.
-- Navigation, Settings and panel views live in `apps/client/src/App.tsx`, `apps/client/src/style.css`, `apps/client/src/Inspectors.tsx` and `apps/client/src/Pages.tsx`.
+- Navigation, Settings and panel views live in `apps/client/src/App.tsx`, `apps/client/src/style.css`, `apps/client/src/Inspectors.tsx` and `apps/client/src/Pages.tsx`. `apps/client/src/useDialog.ts` opens drawers, panels and calls, and waits for their exit transition before unmounting.
 - `apps/client/src/Companion.tsx` connects the desktop dock and mobile picture-in-picture (PiP) button to the [avatar player](ralsei-3d-and-animated-bots.md).
 - `apps/client/src/ChatFiles.tsx` handles file selection, previews and downloads. `apps/client/src/attachments.ts` validates and encodes uploads. `apps/client/src/attachments.test.ts` checks sizes, types and encoding.
 - `apps/client/src/ShortcutCard.tsx` shows the iPhone Share Sheet setup. `apps/client/src/daemonClient.ts` fetches the template, downloads files and reads approval streams.
@@ -26,7 +26,13 @@ Today shows the unread count, falling back to the pending approval count when th
 
 In a panel, place metrics or action buttons together to group them. Pair adjacent charts or an action queue and a checklist on wide screens. Focus or hover over a chart to read its values. Run a single action with the play button or select several and press Send. Requests for approval still require a separate decision.
 
-Tap a checkbox in Today to update the page directly. Select a pinned title or a page card in Chat to open its panel. Only a completed page creation result with matching action metadata can produce a card. Preview keeps edits and pins in memory until the app reloads.
+Tap a checkbox in Today to update the page directly. Completed items keep full-contrast text beside a blue check. Select a pinned title or a page card in Chat to open its panel. Only a completed page creation result with matching action metadata can produce a card. Preview keeps edits and pins in memory until the app reloads.
+
+## Motion
+
+Shared motion CSS lives in the `prefers-reduced-motion: no-preference` block at the end of `apps/client/src/style.css`. That block animates `transform`, `opacity` and SVG check strokes; only the Send selection button also fades its colors. Reduced motion removes every animation and transition, including pseudo-elements and backdrops, and leaves the final states.
+
+Chat records the messages, cards and approvals present when a session opens or Chat becomes visible. Only later arrivals get `data-enter="new"`. A reply that already streamed does not animate again, and an updated plan keeps its card and draws only the newly completed steps.
 
 ## Files and approvals
 

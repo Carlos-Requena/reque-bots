@@ -39,9 +39,12 @@ export function ChecklistView({ block, toggle }: { block: Checklist; toggle: Tog
     </div>
     {block.items.map((item) => (
       <label key={item.id}>
-        <input type="checkbox" checked={item.done} disabled={!toggle} aria-label={item.text}
-          onChange={(e) => toggle?.({ blockId: block.id, itemId: item.id, done: e.target.checked })} />
-        <span>{item.done ? <s>{item.text}</s> : item.text}{item.note && <small>{item.note}</small>}</span>
+        <span className="check">
+          <input type="checkbox" checked={item.done} disabled={!toggle} aria-label={item.text}
+            onChange={(e) => toggle?.({ blockId: block.id, itemId: item.id, done: e.target.checked })} />
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10.5 3.4 3.4L15 6.8" pathLength={1} /></svg>
+        </span>
+        <span>{item.text}{item.note && <small>{item.note}</small>}</span>
       </label>
     ))}
   </div>;

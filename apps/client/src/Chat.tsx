@@ -20,6 +20,12 @@ import {
 } from "./ChatBlocks.js";
 export { toolInfo, ToolResult } from "./ChatBlocks.js";
 
+function useArrivals(scope: string, present: () => string[]) {
+  const baseline = useRef<{ scope: string; ids: Set<string> }>(undefined);
+  if (baseline.current?.scope !== scope) baseline.current = { scope, ids: new Set(present()) };
+  return baseline.current.ids;
+}
+
 export const approvalLabels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
 export function Approval({ record, workspace: w, queue }: {
   record: PendingApprovalRecord; workspace: Workspace; queue?: { action: ApprovalUserAction | undefined; toggle: (action: ApprovalUserAction) => void };
@@ -28,13 +34,14 @@ export function Approval({ record, workspace: w, queue }: {
     w.sessions.some((session) => session.id === record.sessionId && session.sessionKind === "chat");
   const request = w.current?.requests.get(record.id);
   const name = w.bots.find((b) => b.id === record.botId)?.name ?? record.botId;
+  const saving = w.decidingId === record.id;
   return (
-    <article className={queue ? "queue-row" : "card approval"}>
+    <article className={queue ? "queue-row" : "card approval"} data-state={saving ? "saving" : "pending"}>
       <div>
         {!queue && <div className="row wrap">
           <small>{request ? request.serverId + " · " + request.toolName : name}</small>
           <span className="badge warn" role="status">
-            {w.decidingId === record.id ? "Saving decision…" : "Needs your OK"}
+            {saving ? "Saving decision…" : "Needs your OK"}
           </span>
         </div>}
         <h3>{w.api ? record.actionKey : record.reason}</h3>
@@ -110,6 +117,7 @@ function Bubble({
   previous,
   workspace: w,
   reacted,
+  enter,
   toggle
 }: {
   message: MessageRecord;
@@ -117,8 +125,10 @@ function Bubble({
   previous: MessageRecord | undefined;
   workspace: Workspace;
   reacted: boolean;
+  enter: "new" | undefined;
   toggle: () => void;
 }) {
+  const [popped, pop] = useState(false);
   const user = message.role === "user";
   if (message.role === "assistant" && !parts.some((part) => part.kind !== "action")) return null;
   const author = w.bots.find((b) => b.id === message.authorBotId);
@@ -137,7 +147,7 @@ function Bubble({
           })}
         </time>
       )}
-      <div className={"bubble " + (user ? "mine" : "theirs")}>
+      <div className={"bubble " + (user ? "mine" : "theirs")} data-enter={enter}>
         {w.session?.isGroupChat && author && (
           <small className="speaker">
             <BotMark
@@ -156,7 +166,8 @@ function Bubble({
           <MentionText text={message.content} />}
         {message.attachments?.map((file) => <ChatFile file={file} key={file.id} w={w} />)}
         {user && (
-          <button className="reaction" title="Local reaction" aria-pressed={reacted} onClick={toggle}>
+          <button className="reaction" title="Local reaction" aria-pressed={reacted} data-popped={popped}
+            onClick={() => { pop(true); toggle(); }}>
             ❤️
           </button>
         )}
@@ -189,7 +200,7 @@ function Computer({ workspace: w, domain }: { workspace: Workspace; domain: stri
         </div>
         <div className="row">
           <i />
-          {w.current?.status || "Preparing response"}
+          <span className="shimmer">{w.current?.status || "Preparing response"}</span>
         </div>
       </div>
     </article>
@@ -238,6 +249,13 @@ export function Chat({ workspace: w, mobile, sidebarToggle, studio, open, openPa
   const [scrolledUp, setScrolledUp] = useState(false);
   const rows = useMemo(() => transcriptRows(current?.messages ?? [], w.bots, !!group), [current?.messages, w.bots, group]);
   const lastUserIndex = rows.findLastIndex((row) => row.message.role === "user");
+  const turnId = current?.messages.at(-1)?.turnId ?? "";
+  const seen = useArrivals(visible ? key : "", () => [
+    ...rows.map((row) => row.planKey ?? row.message.id), ...w.pending.map((item) => item.id),
+    "live:" + turnId, "notice:" + (current?.notice ?? "")
+  ]);
+  if (current?.delta) seen.add("streamed:" + turnId);
+  const enter = (id: string) => seen.has(id) ? undefined : "new";
   const mark = (
     <BotMark
       appearance={w.markAppearance(bot)}
@@ -370,14 +388,17 @@ export function Chat({ workspace: w, mobile, sidebarToggle, studio, open, openPa
           </div>
         )}
         <div className="transcript" role="log" aria-live="polite">
-          {rows.map(({ message, artifact, parts, turn, handoffs, tools, strip }, i) => {
+          {rows.map(({ message, artifact, parts, turn, handoffs, tools, strip, planKey }, i) => {
+            const id = planKey ?? message.id;
             if (artifact) return (
-              <ArtifactCard openPage={openPage} key={message.id} artifact={artifact} workspace={w} settled={i < lastUserIndex}
-                disabled={busy || dictating || !!disabled}
-                reply={(text) => {
-                  follow.current = true;
-                  void w.send(text, () => undefined, () => undefined);
-                }} />
+              <div className="entry" key={id} data-enter={enter(id)}>
+                <ArtifactCard openPage={openPage} artifact={artifact} workspace={w} settled={i < lastUserIndex}
+                  disabled={busy || dictating || !!disabled}
+                  reply={(text) => {
+                    follow.current = true;
+                    void w.send(text, () => undefined, () => undefined);
+                  }} />
+              </div>
             );
             if (handoffs) return <SubagentBar key={message.id} handoffs={handoffs} workspace={w} />;
             if (tools) return <ToolBar key={message.id} tools={tools} />;
@@ -390,6 +411,7 @@ export function Chat({ workspace: w, mobile, sidebarToggle, studio, open, openPa
                   previous={rows[i - 1]?.message}
                   workspace={w}
                   reacted={reacted}
+                  enter={message.role === "assistant" && seen.has("streamed:" + message.turnId) ? undefined : enter(id)}
                   toggle={() => react((old) => new Map(old).set(message.id, !reacted))}
                 />
                 {turn.reply === message && <TurnFooter turn={turn} />}
@@ -397,10 +419,14 @@ export function Chat({ workspace: w, mobile, sidebarToggle, studio, open, openPa
               </Fragment>
             );
           })}
-          {w.mood === "thinking" && <div className="bubble theirs typing">{mark} Thinking…</div>}
-          {w.mood === "working" && !current?.delta && <Computer workspace={w} domain={domain} />}
+          {w.mood === "thinking" && <div className="bubble theirs typing" data-enter={enter("live:" + turnId)}>
+            {mark} Thinking…
+          </div>}
+          {w.mood === "working" && !current?.delta && <div className="entry" data-enter={enter("live:" + turnId)}>
+            <Computer workspace={w} domain={domain} />
+          </div>}
           {current?.delta && (
-            <div className="bubble theirs typing">
+            <div className="bubble theirs typing" data-enter={enter("live:" + turnId)}>
               {mark}
               <span>
                 {group && <small>{bot.name}</small>}
@@ -409,9 +435,10 @@ export function Chat({ workspace: w, mobile, sidebarToggle, studio, open, openPa
             </div>
           )}
           {w.pending.map((a) => (
-            <Approval key={a.id} record={a} workspace={w} />
+            <div className="entry" key={a.id} data-enter={enter(a.id)}><Approval record={a} workspace={w} /></div>
           ))}
-          {current?.notice && <small className="notice">{current.notice}</small>}
+          {current?.notice && <small className="notice" key={current.notice}
+            data-enter={enter("notice:" + current.notice)}>{current.notice}</small>}
           {current?.error && (
             <div role="alert">
               {current.error}{" "}
@@ -428,14 +455,14 @@ export function Chat({ workspace: w, mobile, sidebarToggle, studio, open, openPa
         </div>
       </section>
       </div>
-      {scrolledUp && <div className="scroll-anchor">
+      <div className="scroll-anchor" inert={!scrolledUp}>
         <button aria-label="Scroll to bottom" onClick={() => {
           const list = stream.current;
           if (list) list.scrollTop = list.scrollHeight;
           follow.current = true;
           setScrolledUp(false);
         }}><ArrowDown /></button>
-      </div>}
+      </div>
       {group && (
         <div className="mentions" aria-label="Mention a bot">
           {members.map((b) => (
@@ -492,50 +519,54 @@ export function Chat({ workspace: w, mobile, sidebarToggle, studio, open, openPa
             send();
           }}
         />
-        {!covered && !busy && !ready && (
-          <Dictation
-            key={key}
-            workspace={w}
-            disabled={!!disabled}
-            onActive={setDictating}
-            insert={(text) => {
-              const el = input.current;
-              if (!el) return false;
-              const next = insertTranscript(el.value, text, el.selectionStart, el.selectionEnd);
-              if (!next) return false;
-              setDraft(next.value);
-              requestAnimationFrame(() => {
-                el.focus();
-                el.setSelectionRange(next.caret, next.caret);
-              });
-              return true;
-            }}
-          />
-        )}
-        {w.stop ? (
-          <button
-            key="stop"
-            type="button"
-            className="icon stop"
-            aria-label="Stop"
-            onClick={(e) => {
-              e.preventDefault();
-              w.stop?.();
-            }}
-          >
-            <Square fill="currentColor" />
-          </button>
-        ) : ready && (
-          <button
-            key="send"
-            type="submit"
-            className="icon send"
-            title="Send message"
-            disabled={busy || dictating || !!disabled}
-          >
-            <ArrowUp />
-          </button>
-        )}
+        <div className="composer-action">
+          {!covered && !busy && (
+            <Dictation
+              key={key}
+              workspace={w}
+              disabled={!!disabled}
+              inert={ready}
+              onActive={setDictating}
+              insert={(text) => {
+                const el = input.current;
+                if (!el) return false;
+                const next = insertTranscript(el.value, text, el.selectionStart, el.selectionEnd);
+                if (!next) return false;
+                setDraft(next.value);
+                requestAnimationFrame(() => {
+                  el.focus();
+                  el.setSelectionRange(next.caret, next.caret);
+                });
+                return true;
+              }}
+            />
+          )}
+          {w.stop ? (
+            <button
+              key="stop"
+              type="button"
+              className="icon stop"
+              aria-label="Stop"
+              onClick={(e) => {
+                e.preventDefault();
+                w.stop?.();
+              }}
+            >
+              <Square fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              key="send"
+              type="submit"
+              className="icon send"
+              title="Send message"
+              inert={!ready}
+              disabled={busy || dictating || !!disabled}
+            >
+              <ArrowUp />
+            </button>
+          )}
+        </div>
       </form>
     </main>
   );

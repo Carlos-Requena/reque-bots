@@ -44,9 +44,10 @@ export function insertTranscript(draft: string, text: string, start: number, end
 }
 
 export function Dictation({
-  workspace, disabled, onActive, insert
+  workspace, disabled, inert, onActive, insert
 }: {
   workspace: Workspace;
+  inert: boolean;
   disabled: boolean;
   onActive: (active: boolean) => void;
   insert: (text: string) => boolean;
@@ -90,6 +91,9 @@ export function Dictation({
   useEffect(() => {
     if (!opening && mic.error) onActive(false);
   }, [opening, mic.error, onActive]);
+  useEffect(() => {
+    if (inert) dismiss(true);
+  }, [inert]);
   const pending = opening || mic.transcribing;
   const label = opening ? "Opening microphone…" : mic.transcribing ? "Transcribing…" :
     mic.recording ? "Stop dictation" : "Dictate message";
@@ -112,7 +116,7 @@ export function Dictation({
           )}
         </div>
       )}
-      <button type="button" className="icon dictate" aria-label={label} title={label}
+      <button type="button" className="icon dictate" aria-label={label} title={label} inert={inert}
         aria-pressed={mic.recording} disabled={disabled || pending} onClick={toggle}>
         {pending ? <LoaderCircle /> : mic.recording ? <Square fill="currentColor" /> : <Mic />}
       </button>

@@ -66,6 +66,9 @@ class ElementStub extends EventTarget {
     this.find((node) => node.tagName === "button")?.focus();
   }
   close() {}
+  getAnimations(): { finished: Promise<void> }[] {
+    return [];
+  }
   focus() {
     Object.assign(document, { activeElement: this });
   }
@@ -1308,7 +1311,8 @@ it("opens a chat page, renders all chart types, switches tabs, ticks an item and
     expect(dialog.text).not.toContain("Walk");
     await toggleInput(named("Jacket"), dispatch);
     expect(checked).toHaveBeenCalledWith("POST", { blockId: "packing", itemId: "coat", done: true });
-    expect(get("s").text).toBe("Jacket");
+    expect(named("Jacket").checked).toBe(true);
+    expect(() => get("s")).toThrow();
     expect(dialog.text).toContain("1/1");
     await click("Refresh");
     expect(dialog.text).toContain("Approval required");
@@ -1380,7 +1384,8 @@ it("drives Today from the snapshot, marks findings read, denies a request and up
     expect(posted).toHaveBeenCalledWith("pages/" + page.id + "/checklist",
       JSON.stringify({ blockId: "list", itemId: "milk", done: true }));
     expect(get("main").text).toMatch(/1\/1.*Buy milk.*Pinned panels.*Errands/);
-    expect(get("s").text).toBe("Buy milk");
+    expect(named("Buy milk").checked).toBe(true);
+    expect(() => get("s")).toThrow();
     expect(get("main").find((node) => node.tagName === "img" && node.attributes.get("src") === undefined)).toBeUndefined();
   } finally {
     await act(async () => root.unmount());
@@ -1944,6 +1949,93 @@ it("keeps failed panel actions queued without resending a successful row on retr
     expect(get("dialog").text).toContain("Completed");
     expect(get("dialog").text).not.toContain("1 selected");
   } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("marks only messages and cards that arrive after the session opens", async () => {
+  const { session, messages } = previewGroup();
+  const approval = { ...sampleConversation().approval, sessionId: session.id, botId: "mihari" };
+  const stream = new TransformStream<Uint8Array>();
+  const writer = stream.writable.getWriter();
+  const turn = { sessionId: session.id, turnId: "live" };
+  const emit = (event: object) => act(async () => {
+    await writer.write(new TextEncoder().encode("data: " + JSON.stringify({ ...turn, ...event }) + "\n\n"));
+  });
+  const plan = messages.find((message) => message.actionKind === "plan");
+  if (!plan) throw new Error("Missing plan");
+  const { root, get, click, dispatch } = mount(new Map<string, unknown>([
+    ["sessions", { sessions: [session] }],
+    ["sessions/" + session.id, { session, messages, activeMessageIds: [] }]
+  ]), (path) => {
+    if (path === "approvals?status=pending") return Response.json({ approvals: [approval] });
+    if (path.endsWith("/messages")) return new Response(stream.readable, { headers: { "Content-Type": "text/event-stream" } });
+  });
+  const fresh = () => {
+    const found: string[] = [];
+    get("main").find((node) => {
+      if (node.attributes.get("data-enter") === "new") found.push(node.text);
+      return false;
+    });
+    return found;
+  };
+  try {
+    await act(async () => root.render(<App />));
+    await click(session.title);
+    expect(get("main").text).toContain("Plan Friday’s launch");
+    expect(get("main").text).toContain("Needs your OK");
+    expect(fresh()).toEqual([]);
+    await click("@Azusa");
+    await dispatch(get("form"), "submit");
+    await emit({ type: "turn_started", botId: "azusa", activeTokens: 10,
+      userMessage: { ...localMessage(session.id, "Is it ready?"), turnId: "live" } });
+    expect(fresh()).toEqual(["Is it ready?❤️", expect.stringContaining("Thinking…")]);
+    await emit({ type: "text_delta", text: "Almost", sessionId: undefined });
+    expect(fresh()).toEqual(["Is it ready?❤️", "AzusaAlmost"]);
+    await emit({ type: "tool_result", kind: "plan", serverId: "ui", toolName: "plan", toolCallId: "call", status: "completed",
+      message: { ...plan, id: "plan-2", turnId: "live",
+        content: plan.content.replace('"status":"in_progress"', '"status":"completed"') } });
+    expect(get("article", "4/5").text).toContain("Pick the channels");
+    const drawn = get("ol").children.map((step) => String(step.attributes.get("data-drawn")));
+    expect(drawn).toEqual(["false", "false", "false", "true", "false"]);
+    expect(fresh().some((text) => text.includes("4/5"))).toBe(false);
+    await emit({ type: "turn_completed", activeTokens: 20, providerInputTokens: 5, providerOutputTokens: 5,
+      message: { ...localMessage(session.id, "Almost there", "azusa"), turnId: "live" } });
+    expect(get("main").text).toContain("Almost there");
+    expect(fresh()).toEqual(["Is it ready?❤️"]);
+    await act(async () => { await writer.close(); });
+    await click("Today");
+    await click(session.title);
+    expect(get("main").text).toContain("Almost there");
+    expect(fresh()).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps a closing drawer mounted until its transition ends and never closes the panel that replaced it", async () => {
+  const { root, get, named, click, dispatch } = mount(new Map());
+  const exits: (() => void)[] = [];
+  vi.spyOn(ElementStub.prototype, "getAnimations").mockImplementation(() => [
+    { finished: new Promise<void>((resolve) => exits.push(resolve)) }
+  ]);
+  const finish = () => act(async () => { for (const exit of exits.splice(0)) exit(); });
+  try {
+    await act(async () => root.render(<App />));
+    await click("Settings");
+    await dispatch(named("Close"), "click");
+    expect(get("dialog").attributes.get("aria-label")).toBe("Settings");
+    await finish();
+    expect(() => get("dialog")).toThrow();
+    await click("Settings");
+    await dispatch(named("Close"), "click");
+    await click("Customize");
+    await finish();
+    expect(get("dialog").attributes.get("aria-label")).toBe("Studio");
+  } finally {
+    vi.restoreAllMocks();
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }

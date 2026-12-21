@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Play, MessageSquare, Pin, Plus, RefreshCw, X } from "lucide-react";
 import {
   PageBlockSchema,
@@ -16,6 +16,7 @@ import {
 import { DaemonError } from "./daemonClient.js";
 import { FileCard } from "./ChatFiles.js";
 import { toolOptions } from "./Computer.js";
+import { useDialog } from "./useDialog.js";
 import {
   args,
   Confirm,
@@ -524,19 +525,13 @@ export async function refreshPanel(w: ToolProps["w"], page: PageRecord) {
 }
 
 function PanelDialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const dialog = ref.current;
-    dialog?.showModal();
-    dialog?.focus({ preventScroll: true });
-    return () => dialog?.close();
-  }, []);
+  const [ref, dismiss] = useDialog(close);
   return (
-    <dialog ref={ref} className="panel-editor" aria-label={title} tabIndex={-1} onCancel={close}>
+    <dialog ref={ref} className="panel-editor" aria-label={title} tabIndex={-1} onCancel={dismiss}>
       <div className="sheet">
         <div className="row sheet-head">
           <h2>{title}</h2>
-          <button type="button" className="icon" aria-label="Close panel" onClick={close}><X /></button>
+          <button type="button" className="icon" aria-label="Close panel" onClick={dismiss}><X /></button>
         </div>
         {children}
       </div>

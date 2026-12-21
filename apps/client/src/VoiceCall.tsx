@@ -3,11 +3,12 @@ import {
   ArrowUp, AudioLines, ChevronUp, Keyboard, LoaderCircle, Mic, MicOff, Monitor, PhoneOff,
   ShieldCheck, Square, X
 } from "lucide-react";
-import { MAX_MESSAGE_CHARS, voiceSubtitle } from "@requena-bots/shared";
+import { MAX_MESSAGE_CHARS, voiceStyleForEmotion, voiceSubtitle } from "@requena-bots/shared";
 import { Approval } from "./Chat.js";
 import { activitySummary, ArtifactCard, artifactFor, CallActivityItem } from "./ChatBlocks.js";
 import { VideoAvatar } from "./avatar/VideoAvatar.js";
 import { VoiceMeter, voiceHint } from "./VoiceControls.js";
+import { useDialog } from "./useDialog.js";
 import type { Workspace } from "./useWorkspace.js";
 import type { CallPhase, CallState } from "./voice/call.js";
 import { useVoiceCall, voiceForVideoCharacter } from "./voice/useVoice.js";
@@ -17,9 +18,9 @@ const phases = {
   connecting: "Connecting", listening: "Listening", hearing: "Hearing you", transcribing: "Transcribing",
   thinking: "Thinking", speaking: "Speaking", ended: "Call ended", failed: "Call unavailable"
 } satisfies Record<CallPhase, string>;
+const tones = ["neutral", "happy", "shy", "annoyed"] as const;
 
-function Phase({ state, problem }: { state: CallState | null; problem: string }) {
-  const phase = problem ? "failed" : state?.phase ?? "connecting";
+function Phase({ state, phase }: { state: CallState | null; phase: CallPhase }) {
   const listening = phase === "listening" || phase === "hearing";
   const muted = listening && state?.muted;
   return (
@@ -53,32 +54,55 @@ export function Captions({ state }: { state: CallState | null }) {
   );
 }
 
+function useSmoothResize(expanded: boolean) {
+  const card = useRef<HTMLElement>(null);
+  const before = useRef<DOMRect>(undefined);
+  useLayoutEffect(() => {
+    const node = card.current;
+    const old = before.current;
+    before.current = undefined;
+    if (!node || !old || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const next = node.getBoundingClientRect();
+    const shift = old.top - next.top;
+    const timing = { duration: 200, easing: "cubic-bezier(0.16, 1, 0.3, 1)" };
+    node.animate({ transform: ["scaleY(" + old.height / next.height + ")", "none"] },
+      { ...timing, pseudoElement: "::before" });
+    const captions = node.parentElement?.querySelectorAll(":scope > :is(.call-captions, .call-error)") ?? [];
+    for (const moved of [node.firstElementChild, ...captions])
+      moved?.animate({ transform: ["translateY(" + shift + "px)", "none"] }, timing);
+  }, [expanded]);
+  return [card, () => { before.current = card.current?.getBoundingClientRect(); }] as const;
+}
+
 const Activity = memo(function Activity({ workspace: w, canReply, reply }: {
   workspace: Workspace; canReply: boolean; reply: (text: string) => void;
 }) {
   const [expanded, expand] = useState(() => typeof window !== "undefined" &&
     window.matchMedia("(min-width: 1180px) and (min-height: 640px)").matches);
+  const [card, measure] = useSmoothResize(expanded);
   const messages = w.current?.messages ?? [];
   const recent = messages.filter((m) => m.role === "tool" || m.role === "handoff").slice(-5).reverse();
   const lastUser = messages.findLastIndex((message) => message.role === "user");
   const latest = recent[0];
   const pending = w.pending[0];
   const status = w.current?.status;
+  const active = !!status && !pending;
   const summary = pending ? "Needs your OK · " + pending.actionKey :
     status || (latest ? activitySummary(latest, w.bots) : "No recent activity");
   return (
-    <aside className="call-activity" aria-label="Chat activity">
-      <button aria-expanded={expanded} aria-controls={expanded ? "call-events" : undefined} onClick={() => expand(!expanded)}>
+    <aside className="call-activity" aria-label="Chat activity" ref={card}>
+      <button aria-expanded={expanded} aria-controls={expanded ? "call-events" : undefined}
+        onClick={() => { measure(); expand(!expanded); }}>
         {pending ? <ShieldCheck className="attention" /> : <Monitor />}
         <b>Activity</b>
-        <small aria-live="polite">{summary}</small>
+        <small aria-live="polite" className={active ? "shimmer" : undefined}>{summary}</small>
         <ChevronUp />
       </button>
       {expanded && (
         <div id="call-events" className="stack">
           {w.pending.map((record) => <Approval key={record.id} record={record} workspace={w} />)}
           {w.current?.notice && <small>{w.current.notice}</small>}
-          {status && <small>{status}</small>}
+          {status && <small className={active ? "shimmer" : undefined}>{status}</small>}
           {recent.map((m) => {
             const artifact = artifactFor(m);
             if (!artifact) return <CallActivityItem key={m.id} message={m} bots={w.bots} />;
@@ -111,7 +135,7 @@ function keepFocus(event: KeyboardEvent<HTMLDialogElement>) {
 export function VoiceCall({ workspace: w, close, paused }: {
   workspace: Workspace; close: () => void; paused: boolean;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [dialog, dismiss] = useDialog(close);
   const input = useRef<HTMLInputElement>(null);
   const character = w.videoCharacter(w.bot.id);
   const call = useVoiceCall(w, voiceForVideoCharacter(character));
@@ -120,6 +144,9 @@ export function VoiceCall({ workspace: w, close, paused }: {
   const [typing, setTyping] = useState(false);
   const [text, setText] = useState("");
   const wasMuted = useRef(false);
+  const phase = problem ? "failed" : state?.phase ?? "connecting";
+  const emotion = state?.emotion ?? "neutral";
+  const tone = voiceStyleForEmotion(emotion);
   const canInterrupt = state?.phase === "speaking" || state?.phase === "thinking";
   const connected = active && state?.phase !== "connecting";
   const canReply = state?.phase === "listening" && !w.busy;
@@ -132,9 +159,6 @@ export function VoiceCall({ workspace: w, close, paused }: {
 
   useLayoutEffect(() => {
     const node = dialog.current;
-    if (!node) return;
-    node.showModal();
-    node.focus({ preventScroll: true });
     const viewport = window.visualViewport;
     function fit() {
       if (!viewport || viewport.scale !== 1) return;
@@ -147,7 +171,6 @@ export function VoiceCall({ workspace: w, close, paused }: {
     return () => {
       viewport?.removeEventListener("resize", fit);
       viewport?.removeEventListener("scroll", fit);
-      node.close();
     };
   }, []);
   useEffect(() => {
@@ -170,26 +193,29 @@ export function VoiceCall({ workspace: w, close, paused }: {
   }
   function finish() {
     call.end();
-    close();
+    dismiss();
   }
   const error = problem || state?.error || w.error || w.current?.error;
   return (
     <dialog ref={dialog} className="voice-call" aria-label={"Call with " + w.bot.name}
       tabIndex={-1} onCancel={finish} onKeyDown={keepFocus}>
-      <div className="call-surface">
+      <div className="call-surface" data-phase={phase} data-emotion={emotion}>
         <div className="call-heading">
           <h2>{w.bot.name}</h2>
-          <Phase state={state} problem={problem} />
+          <Phase state={state} phase={phase} />
         </div>
         <div className="call-portrait">
-          <Companion character={character} variant="call" paused={paused} emotion={state?.emotion ?? "neutral"}
+          <Companion character={character} variant="call" paused={paused} emotion={emotion}
             isThinking={state?.phase === "thinking" || state?.phase === "transcribing"}
             isSpeaking={state?.phase === "speaking"} isSpeechPaused={call.isSpeechPaused}
             isAwaitingConfirmation={w.pending.some((item) => item.botId === w.bot.id)} />
         </div>
+        <div className="call-aura" aria-hidden="true">
+          {tones.map((name) => <i key={name} data-tone={name} data-active={name === tone} />)}
+        </div>
         <Captions state={state} />
         {error && <div role="alert" className="call-error">{error}</div>}
-        {problem || state?.phase === "failed" ? (
+        {phase === "failed" ? (
           <button className="primary" onClick={finish}>Back to chat</button>
         ) : (
           <>

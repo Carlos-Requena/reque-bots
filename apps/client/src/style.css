@@ -27,6 +27,8 @@
   --amber: #925300;
   --top: env(safe-area-inset-top, 0px);
   --bottom: env(safe-area-inset-bottom, 0px);
+  --glide: cubic-bezier(0.16, 1, 0.3, 1);
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 :root[data-theme="Dark"] {
   color-scheme: dark;
@@ -465,10 +467,11 @@ time:first-child {
   position: relative;
   line-height: 1.42;
 }
-.transcript > * + :is(.bubble, .card, .plan-card, .choice-card, .mermaid-card, .file-card, .cameo-card, .activity-bar, .agent-strip) {
+.transcript > * + :is(.bubble, .entry, .activity-bar, .agent-strip) {
   margin-top: 16px;
 }
 .transcript > time + .bubble { margin-top: 0; }
+.entry { width: 100%; }
 .transcript > .theirs + .theirs,
 .transcript > .mine + .mine {
   margin-top: 5px;
@@ -655,9 +658,18 @@ time:first-child {
   width: 34px;
   height: 34px;
 }
-.composer .icon:first-child {
+.composer .add-menu .icon {
   background: var(--bubble);
   color: var(--muted);
+}
+.composer-action {
+  display: grid;
+  flex: none;
+}
+.composer-action > .icon { grid-area: 1 / 1; }
+.composer .composer-action > .icon[inert] {
+  opacity: 0;
+  transform: scale(.6);
 }
 .composer .send:disabled {
   opacity: 1;
@@ -693,6 +705,9 @@ time:first-child {
   border: 1px solid var(--line);
 }
 dialog {
+  position: fixed;
+  inset-block: 0;
+  overflow: auto;
   outline: none;
   padding: 0;
   border: 1px solid var(--line);
@@ -802,10 +817,29 @@ label {
   padding: 0 9px;
   border-radius: 30px;
 }
-.segment button[aria-pressed="true"] {
-  background: var(--canvas);
-  box-shadow: 0 1px 5px #0001;
+:is(.segment, .daily-nav, .tab-bar) button, .selection, .choice-option {
+  position: relative;
+  isolation: isolate;
 }
+:is(.segment, .daily-nav, .tab-bar) button::before, .selection::before, .choice-option::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--active-fill);
+  opacity: 0;
+}
+:is(.segment, .choice-card) button[aria-pressed="true"]::before,
+:is(.daily-nav, .tab-bar) button[aria-current]::before,
+.daily-nav button:hover::before,
+.selection[aria-pressed="true"]::before { opacity: 1; }
+.segment { --active-fill: var(--canvas); }
+.segment button::before { box-shadow: 0 1px 5px #0001; }
+.daily-nav { --active-fill: var(--selected); }
+.tab-bar { --active-fill: color-mix(in srgb, var(--blue) 9%, transparent); }
+.selection { --active-fill: var(--selection); }
+.choice-option { --active-fill: color-mix(in srgb, #52b770 13%, transparent); }
 .companion {
   border-left: 1px solid var(--line);
   border-right: 0;
@@ -1199,8 +1233,12 @@ label {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after,
+  *::backdrop {
     animation: none !important;
+    transition: none !important;
   }
 }
 .roster-title {
@@ -2034,6 +2072,30 @@ dialog:has(.connection-settings) {
 .call-heading {
   margin-bottom: auto;
 }
+.call-aura {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transform: scaleY(.8);
+  transform-origin: bottom;
+}
+.call-surface:is([data-phase="listening"], [data-phase="hearing"]) .call-aura { opacity: .55; transform: scaleY(.9); }
+.call-surface:is([data-phase="transcribing"], [data-phase="thinking"]) .call-aura { opacity: .75; transform: none; }
+.call-surface[data-phase="speaking"] .call-aura { opacity: 1; transform: scaleY(1.15); }
+.call-aura i {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 85% 50% at bottom, color-mix(in srgb, var(--tone) 30%, transparent), transparent);
+  transform-origin: bottom;
+  opacity: 0;
+}
+.call-aura i[data-active="true"] { opacity: 1; }
+.call-aura [data-tone="neutral"] { --tone: #5b8cff; }
+.call-aura [data-tone="happy"] { --tone: #f2b84b; }
+.call-aura [data-tone="shy"] { --tone: #e58bc0; }
+.call-aura [data-tone="annoyed"] { --tone: #e5484d; }
 .call-captions, .call-error {
   text-shadow: 0 0 8px var(--side);
 }
@@ -2099,12 +2161,20 @@ dialog:has(.connection-settings) {
   margin: 8px 0 16px;
   font-size: 14px;
 }
-.call-activity, .call-type {
-  margin-top: clamp(12px, 2.8dvh, 26px);
+.call-activity, .call-type { margin-top: clamp(12px, 2.8dvh, 26px); }
+.call-activity::before, .call-type {
   background: var(--card);
   border-radius: 22px;
   border: 1px solid var(--line);
   box-shadow: 0 3px 14px #00000006;
+}
+.call-activity { isolation: isolate; }
+.call-activity::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  transform-origin: bottom;
 }
 .call-activity > button {
   width: 100%;
@@ -2214,6 +2284,7 @@ dialog:has(.connection-settings) {
     width: min(27vw, 372px);
     margin: 0;
   }
+  .call-activity::before { transform-origin: top; }
   #call-events { max-height: 58cqh; }
   .call-activity .lucide-chevron-up { transform: rotate(180deg); }
   .call-activity button[aria-expanded="true"] .lucide-chevron-up { transform: none; }
@@ -2244,6 +2315,7 @@ dialog:has(.connection-settings) {
   align-self: center;
   z-index: 3;
 }
+.scroll-anchor[inert] button { opacity: 0; transform: translateY(10px); }
 .scroll-anchor button {
   position: absolute;
   bottom: 10px;
@@ -2306,7 +2378,6 @@ dialog:has(.connection-settings) {
 }
 .choice-option > span { flex: 1; }
 .choice-option:hover:enabled { background: var(--hover); }
-.choice-option[aria-pressed="true"] { background: color-mix(in srgb, #52b770 13%, transparent); }
 .choice-option kbd {
   display: grid;
   place-items: center;
@@ -2322,15 +2393,34 @@ dialog:has(.connection-settings) {
   width: 17px;
   height: 17px;
   border-radius: 5px;
-  border: 1px solid var(--muted);
+  box-shadow: inset 0 0 0 1px var(--muted);
 }
-.choice-option[aria-pressed="true"] i { background: #52b770; border-color: transparent; }
-.choice-option i svg { width: 15px; height: 15px; color: #07190e; stroke-width: 2.5; }
+.choice-option i svg {
+  width: 17px;
+  height: 17px;
+  padding: 1px;
+  border-radius: inherit;
+  background: #52b770;
+  color: #07190e;
+  stroke-width: 2.5;
+  opacity: 0;
+  transform: scale(.4);
+}
+.choice-option[aria-pressed="true"] i svg { opacity: 1; transform: none; }
 .choice-card > small, .choice-card > .primary { margin-top: 10px; }
 .choice-card .choice-option:disabled { opacity: 1; color: var(--muted); }
 .choice-card[data-settled="true"] kbd { background: var(--selected); color: var(--muted); }
 .approval .pill, .approval pre { background: var(--card); }
 .approval .choices button { min-height: 36px; font-weight: 560; }
+.approval .badge.warn { position: relative; }
+.approval .badge.warn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0;
+}
 
 .agent-strip, .activity-bar summary, .turn-footer summary {
   display: flex;
@@ -2526,7 +2616,6 @@ dialog:has(.connection-settings) {
   padding: 11px;
 }
 .daily-nav button[aria-current] svg, .pin[aria-pressed="true"] { color: var(--blue); }
-.daily-nav button[aria-current], .daily-nav button:hover { background: var(--selected); }
 .daily-nav span, .tab-bar span {
   margin-left: auto;
   min-width: 20px;
@@ -2541,6 +2630,19 @@ dialog:has(.connection-settings) {
 .sidebar .contact { gap: 12px; }
 .sidebar .contact .mark { width: 37px; height: 37px; }
 .sidebar .contact small { font-size: 12px; }
+.contact-mark { position: relative; flex: none; }
+.contact-mark::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: var(--blue);
+  border-right-color: color-mix(in srgb, var(--blue) 45%, transparent);
+  opacity: 0;
+}
+.contact-mark[data-busy="true"]::after { opacity: 1; }
+.shimmer { position: relative; overflow: hidden; }
 .companion > .portrait-frame { height: clamp(230px, 51dvh, 450px); }
 
 .daily {
@@ -2707,7 +2809,7 @@ dialog:has(.connection-settings) {
 .file-chip img { width: 38px; height: 38px; object-fit: cover; border-radius: 9px; }
 .bubble .file-chip { display: flex; margin-top: 5px; background: var(--card); }
 @media (prefers-reduced-motion: no-preference) {
-  .composer > .icon { animation: appear-control 160ms ease-out; }
+  .composer .stop { animation: appear-control 160ms ease-out; }
   @keyframes appear-control { from { opacity: 0; transform: scale(.85); } }
 }
 @media (max-width: 760px) {
@@ -2876,10 +2978,9 @@ dialog:has(.connection-settings) {
     padding: 0;
   }
   .connection-settings > .segment:first-child button { justify-content: start; min-height: 40px; }
-  .connection-settings > .segment:first-child button:is([aria-pressed="true"], :hover) {
-    background: var(--selected);
-    box-shadow: none;
-  }
+  .connection-settings > .segment:first-child { --active-fill: var(--selected); }
+  .connection-settings > .segment:first-child button::before { box-shadow: none; }
+  .connection-settings > .segment:first-child button:hover::before { opacity: 1; }
 }
 .settings-content > .segment, .page-tabs {
   flex-wrap: wrap;
@@ -2913,8 +3014,24 @@ dialog:has(.connection-settings) {
   cursor: pointer;
 }
 .checklist label + label { border-top: 1px solid var(--line); }
+.check { position: relative; display: grid; }
+.check > * { grid-area: 1 / 1; }
+.check svg {
+  z-index: 1;
+  pointer-events: none;
+  fill: none;
+  stroke: white;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+}
+.check path { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.check input:checked + svg { opacity: 1; }
+.check input:checked + svg path { stroke-dashoffset: 0; }
 .checklist input[type="checkbox"] {
   appearance: none;
+  position: relative;
   width: 19px;
   height: 19px;
   border: 1.5px solid color-mix(in srgb, var(--muted) 55%, var(--line));
@@ -2923,19 +3040,20 @@ dialog:has(.connection-settings) {
   display: grid;
   place-items: center;
 }
-.checklist input:checked { background: var(--selection); border-color: var(--selection); }
-.checklist input:checked::before {
+.checklist input::before {
   content: "";
-  border: solid white;
-  border-width: 0 2px 2px 0;
-  width: 4px;
-  height: 9px;
-  transform: translateY(-1px) rotate(45deg);
+  position: absolute;
+  inset: -1.5px;
+  border-radius: inherit;
+  background: var(--selection);
+  opacity: 0;
+  transform: scale(.5);
 }
+.checklist input:checked::before { opacity: 1; transform: none; }
 @media (forced-colors: active) {
   .checklist input[type="checkbox"] { appearance: auto; }
+  .checklist input::before, .check svg { display: none; }
 }
-.checklist s { color: var(--muted); }
 .checklist small { margin-top: 3px; }
 .today-widgets {
   display: grid;
@@ -3115,7 +3233,7 @@ dialog:has(.connection-settings) {
   min-height: 32px;
 }
 .selection:hover { background: var(--bubble); }
-.selection[aria-pressed="true"] { background: var(--selection); border-color: transparent; color: white; }
+.selection[aria-pressed="true"] { border-color: transparent; color: white; }
 .selection svg { width: 14px; height: 14px; stroke-width: 2.5; }
 .batch-bar {
   position: fixed;
@@ -3255,4 +3373,90 @@ dialog:has(.connection-settings) {
   .chat > header { min-height: 52px; }
   .diagram-canvas img { padding-bottom: 64px; }
   .composer textarea { padding-block: 11px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog {
+    --enter: 24px 0;
+    opacity: 0;
+    translate: var(--enter);
+    transition: opacity 220ms var(--glide), translate 220ms var(--glide), scale 220ms var(--glide),
+      display 220ms allow-discrete, overlay 220ms allow-discrete;
+  }
+  dialog::backdrop {
+    opacity: 0;
+    transition: opacity 220ms var(--glide), display 220ms allow-discrete, overlay 220ms allow-discrete;
+  }
+  dialog:is(.voice-call, .diagram-lightbox) { --enter: none; scale: .985; }
+  dialog[open] { opacity: 1; translate: none; scale: none; }
+  dialog[open]::backdrop { opacity: 1; }
+  dialog:not([open]) { pointer-events: none; }
+  @starting-style {
+    dialog[open]:not([data-swapped="true"]) { opacity: 0; translate: var(--enter); }
+    dialog[open]:is(.voice-call, .diagram-lightbox) { scale: .985; }
+    dialog[open]:not([data-swapped="true"])::backdrop { opacity: 0; }
+  }
+
+  [data-enter="new"] { animation: enter 180ms var(--glide); }
+  .theirs { transform-origin: left bottom; }
+  .mine { transform-origin: right bottom; }
+
+  .plan-card ol { transition: opacity 160ms ease-out, translate 160ms ease-out, display 160ms allow-discrete; }
+  .plan-card ol[hidden] { opacity: 0; translate: 0 -6px; }
+  @starting-style {
+    .plan-card ol[data-toggled="true"]:not([hidden]) { opacity: 0; translate: 0 -6px; }
+  }
+  .plan-card button svg:last-child { transition: transform 160ms var(--glide); }
+  .plan-card li[data-drawn="true"] path,
+  [data-enter="new"] .plan-card li[data-status="completed"] path {
+    stroke-dasharray: 12;
+    animation: draw-step 200ms ease-out;
+  }
+
+  .approval[data-state="pending"] .badge.warn::after { animation: attention 2.4s ease-in-out infinite; }
+  :is(.choices, .queue-buttons) button { transition: opacity 160ms ease-out; }
+  .choice-card > .primary {
+    transition: opacity 160ms ease-out, background-color 160ms ease-out, color 160ms ease-out;
+  }
+  .choice-option i svg { transition: opacity 120ms ease-out, transform 200ms var(--spring); }
+  .selection svg { animation: pop-in 200ms var(--spring); }
+  :is(.segment, .daily-nav, .tab-bar) button::before, .selection::before, .choice-option::before {
+    transition: opacity 160ms ease-out;
+  }
+
+  .checklist input::before { transition: opacity 120ms ease-out, transform 180ms var(--spring); }
+  .check svg { transition: opacity 80ms ease-out; }
+  .check path { transition: stroke-dashoffset 180ms ease-out; }
+
+  .contact-mark::after { transition: opacity 200ms ease-out; }
+  .contact-mark[data-busy="true"]::after { animation: voice-spin 1.4s linear infinite; }
+  .shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--card) 70%, transparent) 50%, transparent 70%);
+    animation: shimmer 1.8s ease-in-out infinite;
+  }
+
+  .composer-action > .icon { transition: opacity 160ms ease-out, transform 180ms var(--glide); }
+  @starting-style { .composer-action > .dictate { opacity: 0; transform: scale(.6); } }
+  .scroll-anchor button { transition: opacity 160ms ease-out, transform 180ms var(--glide); }
+  .reaction { transition: opacity 120ms ease-out; }
+  .reaction[data-popped="true"][aria-pressed="true"] { animation: heart 200ms ease-out; }
+
+  .call-aura, .call-aura i { transition: opacity 600ms ease-out, transform 600ms var(--glide); }
+  .call-surface[data-phase="thinking"] .call-aura i[data-active="true"] { animation: breathe 1.6s ease-in-out infinite alternate; }
+  .call-surface[data-phase="speaking"] .call-aura i[data-active="true"] { animation: breathe .8s ease-in-out infinite alternate; }
+  #call-events { animation: enter 200ms var(--glide); }
+
+  @keyframes enter { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+  @keyframes draw-step { from { stroke-dashoffset: 12; } }
+  @keyframes attention { 50% { opacity: .16; } }
+  @keyframes pop-in { from { opacity: 0; transform: scale(.4); } }
+  @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+  @keyframes heart { 45% { transform: scale(1.32); } }
+  @keyframes breathe { to { transform: scaleY(1.08); } }
+}
+@media (max-width: 760px) and (prefers-reduced-motion: no-preference) {
+  dialog { --enter: 0 28px; }
 }

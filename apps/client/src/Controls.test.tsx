@@ -253,6 +253,19 @@ it("keeps preview pins and completed items in the same in-memory workspace", asy
   expect((await previewToday(previewControls())).pinnedPages.map((p) => p.title)).toEqual(["Needs you"]);
 });
 
+it("renders completed checklist items as plain text beside a checked box", () => {
+  const html = renderToStaticMarkup(<BlockView block={{
+    kind: "checklist", id: "b", items: [
+      { id: "a", text: "Review the landing page", done: true }, { id: "b", text: "Update shipping FAQs", done: false }
+    ]
+  }} toggle={vi.fn()} />);
+  expect(html).not.toMatch(/<(s|del|strike)[ >]/);
+  expect(html).toContain("<span>Review the landing page</span>");
+  expect(html).toMatch(/<input[^>]*aria-label="Review the landing page"[^>]*checked=""/);
+  expect(html).not.toMatch(/<input[^>]*aria-label="Update shipping FAQs"[^>]*checked=""/);
+  expect(html.match(/<path /g)).toHaveLength(2);
+});
+
 it("round-trips combo fields and action descriptions through validated panel edits", () => {
   const targets = { routines: [], tools: [] };
   const data = new FormData();
