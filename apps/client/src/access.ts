@@ -111,7 +111,7 @@ export function access(json: Request) {
   };
 }
 
-function native() {
+export function native() {
   const bridge: unknown = Reflect.get(globalThis, "__TAURI_INTERNALS__");
   if (bridge && typeof bridge === "object" && "invoke" in bridge && typeof bridge.invoke === "function")
     return bridge as { invoke: (command: string, data?: Record<string, string>) => Promise<unknown> };

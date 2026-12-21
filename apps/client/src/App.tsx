@@ -16,6 +16,7 @@ import { Library, TeamSkills } from "./Library.js";
 import { Today } from "./Today.js";
 import { Panels } from "./Pages.js";
 import { TokenNotice } from "./Controls.js";
+import { UpdateNotice } from "./UpdatesCard.js";
 import { Studio } from "./Studio.js";
 import { VoiceCall } from "./VoiceCall.js";
 import { useDialog } from "./useDialog.js";
@@ -391,7 +392,7 @@ export function App() {
           </div>
         </aside>
       )}
-      {!panel && problem}
+      {!panel && (problem || <UpdateNotice open={settings} />)}
       {panel === "Call" && <VoiceCall key={drawerKey} workspace={w} close={close} paused={hidden} />}
       {panel && panel !== "Call" && (
         <Drawer

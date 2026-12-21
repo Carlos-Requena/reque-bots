@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # Run this from a tag, for example to retry a failed release. Other refs fail the preflight.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: Check tag, versions and signing setup
+        env:
+          SIGNING_KEY_SET: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          pnpm exec tsc -b packages/shared
+          node scripts/release-manifest.mjs check "$GITHUB_REF_NAME"
+          if [ "$GITHUB_REF_TYPE" != tag ] || [ "$SIGNING_KEY_SET" != true ]; then
+            echo "::error::Run from a tag, with the TAURI_SIGNING_PRIVATE_KEY secret set. See features/updates.md."
+            exit 1
+          fi
+      - name: Build and sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm --filter @requena-bots/client tauri build --config src-tauri/tauri.release.conf.json -- --locked
+      - name: Collect the release files
+        run: |
+          mkdir release
+          version="${GITHUB_REF_NAME#v}"
+          bundle=apps/client/src-tauri/target/release/bundle
+          cp "$bundle/macos/Requena Bots.app.tar.gz" "release/Requena-Bots_${version}_aarch64.app.tar.gz"
+          cp "$bundle/macos/Requena Bots.app.tar.gz.sig" "release/Requena-Bots_${version}_aarch64.app.tar.gz.sig"
+          cp "$bundle/dmg/Requena Bots_${version}_aarch64.dmg" "release/Requena-Bots_${version}_aarch64.dmg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: release/
+          if-no-files-found: error
+
+  # Optional: set the repository variable IOS_RELEASE to "true". It uses no Apple secret and makes an
+  # unsigned .ipa that SideStore or AltStore signs with the user's Apple ID. TestFlight needs a paid
+  # Apple account and is not automated here. A failure never blocks the macOS release.
+  ios:
+    if: vars.IOS_RELEASE == 'true' && github.ref_type == 'tag'
+    runs-on: macos-15
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: rustup target add aarch64-apple-ios
+      - run: pnpm --filter @requena-bots/client tauri ios init --ci
+      - run: pnpm --filter @requena-bots/client tauri ios build --ci --no-sign --archive-only
+      - name: Package the unsigned .ipa
+        run: |
+          mkdir -p release Payload
+          app="$(find apps/client/src-tauri/gen/apple/build -type d -path '*.xcarchive/Products/Applications/*.app' -prune | head -n 1)"
+          test -n "$app"
+          cp -R "$app" Payload/
+          zip -qry "release/Requena-Bots_${GITHUB_REF_NAME#v}.ipa" Payload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios
+          path: release/
+          if-no-files-found: error
+
+  # The only job that may write to the repository. It never sees the signing key.
+  publish:
+    needs: [macos, ios]
+    if: ${{ !cancelled() && needs.macos.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      - name: Write release notes and latest.json
+        run: |
+          pnpm exec tsc -b packages/shared
+          if previous="$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2>/dev/null)"; then
+            git log --no-merges --max-count=50 --format='- %s' "$previous..$GITHUB_REF_NAME" > notes.md
+          else
+            echo "First published release." > notes.md
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          ipa="release/Requena-Bots_${version}.ipa"
+          [ -f "$ipa" ] || ipa=""
+          node scripts/release-manifest.mjs build \
+            "release/Requena-Bots_${version}_aarch64.app.tar.gz" notes.md release/latest.json ${ipa:+"$ipa"}
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag "$kind" --title "$GITHUB_REF_NAME" --notes-file notes.md
