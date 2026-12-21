@@ -70,9 +70,12 @@ import {
 import type { StoredAttachment } from "./attachments.js";
 import type { StoredGeneratedFile } from "./generated-files.js";
 import { canonicalJson } from "./canonical.js";
+import { ControlPlaneError } from "./errors.js";
 import { DEFAULT_FLEET_SEED_AUDIT } from "./legacy-fleet.js";
 
 type Row = Record<string, SQLOutputValue>;
+
+const MAX_UTC_OFFSET_MS = 24 * 60 * 60 * 1_000;
 
 const OWNER_DATA_TABLES = [
   "sessions",
@@ -1576,6 +1579,33 @@ export class SqliteStore {
     );
   }
 
+  listDailyMessageCounts(
+    sinceIso: string
+  ): readonly { readonly day: string; readonly sent: number; readonly received: number }[] {
+    const sinceMs = Date.parse(sinceIso);
+    if (Number.isNaN(sinceMs)) {
+      throw new ControlPlaneError("invalid", "The start of the message counts is not a valid date.");
+    }
+    const earliestLocalDay = new Date(sinceMs - MAX_UTC_OFFSET_MS).toISOString().slice(0, 10);
+    const countsByDay = new Map<string, { sent: number; received: number }>();
+    for (const row of this.rows(
+      `SELECT role, created_at FROM messages
+       WHERE role IN ('user', 'assistant') AND created_at >= ?`,
+      earliestLocalDay
+    )) {
+      const createdMs = Date.parse(String(row["created_at"]));
+      if (createdMs >= sinceMs) {
+        const day = new Date(createdMs).toISOString().slice(0, 10);
+        const counts = countsByDay.get(day) ?? { sent: 0, received: 0 };
+        counts[row["role"] === "assistant" ? "sent" : "received"] += 1;
+        countsByDay.set(day, counts);
+      }
+    }
+    return [...countsByDay]
+      .map(([day, counts]) => ({ day, ...counts }))
+      .toSorted((a, b) => a.day.localeCompare(b.day));
+  }
+
   listActiveMessages(sessionId: string): readonly MessageRecord[] {
     return this.rows(
       "SELECT * FROM messages WHERE session_id = ? AND in_active_window = 1 ORDER BY seq",
@@ -2747,6 +2777,19 @@ export class SqliteStore {
 
   countRoutines(botId: string): number {
     return this.count("SELECT COUNT(*) AS n FROM routines WHERE bot_id = ?", botId);
+  }
+
+  getRoutineSummary(): { readonly activeCount: number; readonly nextRunAtIso?: string } {
+    const nextRunAtIso = this.row(
+      `SELECT MIN(next_run_at_iso) AS next_run FROM routine_triggers
+       JOIN routines ON routines.id = routine_triggers.routine_id
+       WHERE routine_triggers.kind = 'schedule' AND routine_triggers.enabled = 1
+         AND routines.enabled = 1`
+    )?.["next_run"];
+    return {
+      activeCount: this.count("SELECT COUNT(*) AS n FROM routines WHERE enabled = 1"),
+      ...(typeof nextRunAtIso === "string" ? { nextRunAtIso } : {})
+    };
   }
 
   deleteRoutine(id: string): boolean {

@@ -2,8 +2,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BotActionSchema, MessageRecordSchema, splitFencedBlocks, type UiToolArtifact } from "@requena-bots/shared";
 import { Chat } from "./Chat.js";
-import { splitAssistantText, transcriptRows } from "./ChatBlocks.js";
-import { conversation, localMessage, previewGroup, sampleConversation, type Conversation } from "./conversation.js";
+import { CallActivityItem, splitAssistantText, transcriptRows } from "./ChatBlocks.js";
+import {
+  applyEvent, cleanLegacyVoiceText, conversation, localMessage, previewGroup, sampleConversation, type Conversation
+} from "./conversation.js";
 import { localDaemon } from "./daemonClient.js";
 import { fleet } from "./preview.js";
 import { useWorkspace } from "./useWorkspace.js";
@@ -34,6 +36,57 @@ const action = (name: string) =>
   '```requena-action\n{"kind":"mcp","serverId":"tasks","toolName":"' + name + '"}\n```';
 
 describe("interactive chat transcript", () => {
+  it.each([
+    "Here:\n[EN] Hello\n[ES] Hola\n[JP] こんにちは\nLet me know.",
+    "Greeting:\n[JP] こんにちは",
+    "[JP] こんにちは",
+    "[JP] こんにちは\nA note\n[ES] Hola",
+    "  [ES] Hola\n[JP] こんにちは  "
+  ])("preserves language labels in ordinary replies: %s", (content) => {
+    const { session } = sampleConversation().thread;
+    const message = localMessage(session.id, content, "azusa");
+    expect(cleanLegacyVoiceText(content)).toBe(content);
+    expect(splitAssistantText(content)).toEqual([{ kind: "text", content }]);
+    expect(conversation(session, [message]).messages[0]?.content).toBe(content);
+  });
+  it.each([
+    [" \r\n  [jp]： はい！\r\n \r\n  [es]： ¡Sí!", "¡Sí!"],
+    ["\n [EMOTION]: neutral\n[JP]: はい！", "(no output)"],
+    ["[EMOTION] happy\n[JP] はい！\n[ES]: ", "(no output)"]
+  ])("recognizes legacy voice replies starting with %s", (content, expected) => {
+    const { session } = sampleConversation().thread;
+    expect(cleanLegacyVoiceText(content)).toBe(expected);
+    expect(splitAssistantText(content)).toEqual([{ kind: "text", content: expected }]);
+    expect(conversation(session, [localMessage(session.id, content, "azusa")]).messages[0]?.content).toBe(expected);
+  });
+  it("renders only the Spanish subtitle of a legacy assistant reply", () => {
+    const { session } = sampleConversation().thread;
+    const raw = "[EMOTION]: happy\n[JP]: はい！\n[ES]: ¡Sí!";
+    const reply = localMessage(session.id, raw, "azusa");
+    const parts = [{ kind: "text", content: "¡Sí!" }];
+    expect(splitAssistantText(raw)).toEqual(parts);
+    expect(transcriptRows([reply], fleet, false)[0]?.parts).toEqual(parts);
+    const html = render({ ...conversation(session), messages: [reply] });
+    expect(html).toContain("¡Sí!");
+    expect(html).not.toMatch(/\[EMOTION\]|\[JP\]|\[ES\]|はい/);
+    expect(transcriptRows([{ ...reply, content: "" }], fleet, false)).toEqual([]);
+  });
+  it("cleans hydrated and completed replies while keeping user text and streaming deltas intact", () => {
+    const { session } = sampleConversation().thread;
+    const raw = "[EMOTION]: neutral\n[JP]: こんにちは。\n[ES]: Hola.";
+    const message = localMessage(session.id, raw, "azusa");
+    const initial = conversation(session, [localMessage(session.id, raw), message]);
+    expect(initial.messages.map((m) => m.content)).toEqual([raw, "Hola."]);
+    const stream = applyEvent(initial, { type: "text_delta", turnId: message.turnId, text: raw });
+    expect(stream.delta).toBe(raw);
+    const completed = applyEvent(stream, {
+      type: "turn_completed", turnId: message.turnId, sessionId: session.id, message,
+      activeTokens: 50, providerInputTokens: 20, providerOutputTokens: 30
+    });
+    expect(completed.delta).toBe("");
+    expect(completed.messages.at(-1)?.content).toBe("Hola.");
+    expect(message.content).toBe(raw);
+  });
   it.each(["choice", "plan", "mermaid"] as const)("omits the raw footer for a %s-only action", (kind) => {
     const { thread } = sampleConversation();
     const card = thread.messages.find((item) => item.actionKind === kind);
@@ -214,6 +267,42 @@ it("keeps non-UI tool output inert even if it resembles a choice", () => {
     const stream = { ...choice, result: { ...result, ...change } };
     expect(transcriptRows([stream], fleet, false)[0]?.artifact).toBeNull();
   }
+});
+
+describe("call tool summaries", () => {
+  function visibleSummary(content: string) {
+    const message = { ...localMessage("session", content), role: "tool" as const };
+    const html = renderToStaticMarkup(<CallActivityItem message={message} bots={fleet} />);
+    return html.split("<details>")[0];
+  }
+
+  it("bounds work across long runs of empty lines", () => {
+    const output = "a" + "\n".repeat(100_000) + "b";
+    const start = performance.now();
+    const visible = visibleSummary(output);
+    expect(performance.now() - start).toBeLessThan(200);
+    expect(visible).toContain("<p>a");
+  });
+
+  it("parses the complete JSON before bounding the readable preview", () => {
+    const output = JSON.stringify({ payload: "x".repeat(10_000), summary: "Done" });
+    expect(visibleSummary(output)).toContain("<p>Done</p>");
+  });
+
+  const escaped = JSON.stringify({ 'a b"c': 1 });
+  it.each([
+    [escaped, "Structured response · 1 field"],
+    ["Ready " + escaped, "Ready"],
+    ["Ready\n  ```json\n" + escaped + "\n```", "Ready"],
+    [JSON.stringify({ summary: "Ready " + escaped }), "Ready"],
+    [JSON.stringify({ status: "Sent", token: "internal" }), "Sent"],
+    [JSON.stringify({ token: "internal" }), "Structured response · 1 field"],
+    [JSON.stringify([{ private: "internal" }]), "Structured response · 1 item"]
+  ])("keeps structured data out of the summary for %s", (output, summary) => {
+    const visible = visibleSummary(output);
+    expect(visible).toContain("<p>" + summary + "</p>");
+    expect(visible).not.toMatch(/&quot;|a b|internal|\{/);
+  });
 });
 
 describe("generated artifacts", () => {

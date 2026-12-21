@@ -29,7 +29,7 @@ export interface NativeTool {
 }
 
 const PAGE_BLOCKS_HELP =
-  "Blocks, each with a unique id: markdown (markdown), metric (label, value, tone), table (columns, rows), checklist (items: id, text, done), chart (chartType bar, line, or donut, series: label, value), tabs (tabs: id, label, rows: label, value). Plain text only, without HTML, images, or URLs.";
+  "Blocks, each with a unique id: markdown (markdown), metric (label, value, tone), table (columns, rows), checklist (items: id, text, done), chart (chartType bar, line, donut, or combo, series: label, value; a combo also needs secondarySeries, with one point per point of series, and takes optional primaryLabel and secondaryLabel), tabs (tabs: id, label, rows: label, value). A new page cannot hold an action_button (label, action, optional description); ask for one with page_update. Plain text only, without HTML, images, or URLs.";
 
 const text = (description: string): JsonSchema => ({ type: "string", description });
 const object = (properties: Readonly<Record<string, JsonSchema>>, required: readonly string[]): JsonSchema => ({

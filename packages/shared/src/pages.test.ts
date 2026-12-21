@@ -48,6 +48,13 @@ const tabs = (tab: object = {}, block: object = {}): object => ({
   tabs: [{ id: "a", label: "Concepts", summary: "S", rows: [{ label: "Q", value: "A" }], ...tab }],
   ...block
 });
+const button = (block: object = {}): object => ({
+  id: "go",
+  kind: "action_button",
+  label: "Run",
+  action: { kind: "run_routine", routineId: "r" },
+  ...block
+});
 const accepts = (block: unknown): boolean => PageBlockSchema.safeParse(block).success;
 
 describe("Pages v2 blocks", () => {
@@ -59,6 +66,30 @@ describe("Pages v2 blocks", () => {
     expect(accepts(chart({ value: -3 }, { chartType: "line" }))).toBe(true);
   });
 
+  it("pairs a combo chart with a secondary series of the same length, and no other chart", () => {
+    const secondarySeries = [{ label: "Food", value: 3 }];
+    const combo = chart({}, { chartType: "combo", primaryLabel: "Sent", secondaryLabel: "Received", secondarySeries });
+    expect(PageBlockSchema.parse(combo)).toEqual(combo);
+    for (const block of [
+      chart({}, { chartType: "combo" }),
+      chart({}, { chartType: "combo", secondarySeries: [] }),
+      chart({}, { chartType: "combo", secondarySeries: [...secondarySeries, ...secondarySeries] }),
+      ...["bar", "line", "donut"].map((chartType) => chart({}, { chartType, secondarySeries }))
+    ]) {
+      expect(PageBlockSchema.safeParse(block).error?.issues.map(({ path }) => path), JSON.stringify(block)).toContainEqual([
+        "secondarySeries"
+      ]);
+    }
+  });
+
+  it("lets an action button carry a description", () => {
+    for (const block of [button(), button({ description: "Sends the weekly report." })]) {
+      expect(PageBlockSchema.parse(block)).toEqual(block);
+    }
+    expect(accepts(button({ description: " " }))).toBe(false);
+    expect(accepts(button({ description: "x".repeat(401) }))).toBe(false);
+  });
+
   it.each(HOSTILE)("keeps %j out of every text field", (text) => {
     for (const block of [
       checklist({ text }),
@@ -67,6 +98,10 @@ describe("Pages v2 blocks", () => {
       chart({ label: text }),
       chart({}, { title: text }),
       chart({}, { unit: text }),
+      chart({}, { primaryLabel: text }),
+      chart({}, { secondaryLabel: text }),
+      chart({}, { chartType: "combo", secondarySeries: [{ label: text, value: 1 }] }),
+      button({ description: text }),
       tabs({ label: text }),
       tabs({ summary: text }),
       tabs({ rows: [{ label: text, value: "A" }] }),

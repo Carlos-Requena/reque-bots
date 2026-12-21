@@ -128,7 +128,8 @@ const hasUniqueIds = (entries: readonly { readonly id: string }[]): boolean =>
 
 /**
  * A declarative block. It holds data, never markup or code, so a client renders it natively. The ids
- * of the items of a `checklist`, and of the tabs of a `tabs` block, are unique within that block.
+ * of the items of a `checklist`, and of the tabs of a `tabs` block, are unique within that block. Only
+ * a `combo` chart has a `secondarySeries`, with one point for each point of `series`.
  */
 export const PageBlockSchema = z
   .discriminatedUnion("kind", [
@@ -164,6 +165,7 @@ export const PageBlockSchema = z
         id: PageBlockIdSchema,
         kind: z.literal("action_button"),
         label: requiredPageText(120),
+        description: requiredPageText(400).optional(),
         action: PageActionSchema
       })
       .strict(),
@@ -180,9 +182,12 @@ export const PageBlockSchema = z
         id: PageBlockIdSchema,
         kind: z.literal("chart"),
         title: requiredPageText(200).optional(),
-        chartType: z.enum(["bar", "line", "donut"]),
+        chartType: z.enum(["bar", "line", "donut", "combo"]),
         unit: requiredPageText(32).optional(),
-        series: z.array(ChartPointSchema).min(1).max(60)
+        primaryLabel: requiredPageText(60).optional(),
+        secondaryLabel: requiredPageText(60).optional(),
+        series: z.array(ChartPointSchema).min(1).max(60),
+        secondarySeries: z.array(ChartPointSchema).min(1).max(60).optional()
       })
       .strict(),
     z
@@ -201,6 +206,19 @@ export const PageBlockSchema = z
         path: ["rows"],
         message: "Every row needs one cell per column."
       });
+    }
+    if (block.kind === "chart") {
+      const expectedLength = block.chartType === "combo" ? block.series.length : undefined;
+      if (block.secondarySeries?.length !== expectedLength) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["secondarySeries"],
+          message:
+            expectedLength === undefined
+              ? "Only a combo chart can have a secondary series."
+              : "A combo chart needs one secondary point per primary point."
+        });
+      }
     }
     if (block.kind === "checklist" && !hasUniqueIds(block.items)) {
       context.addIssue({

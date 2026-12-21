@@ -1,10 +1,11 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   ArrowUp, AudioLines, ChevronUp, Keyboard, LoaderCircle, Mic, MicOff, Monitor, PhoneOff,
   ShieldCheck, Square, X
 } from "lucide-react";
-import { MAX_MESSAGE_CHARS } from "@requena-bots/shared";
-import { Approval, toolInfo, ToolResult } from "./Chat.js";
+import { MAX_MESSAGE_CHARS, voiceSubtitle } from "@requena-bots/shared";
+import { Approval } from "./Chat.js";
+import { activitySummary, ArtifactCard, artifactFor, CallActivityItem } from "./ChatBlocks.js";
 import { VideoAvatar } from "./avatar/VideoAvatar.js";
 import { VoiceMeter, voiceHint } from "./VoiceControls.js";
 import type { Workspace } from "./useWorkspace.js";
@@ -33,6 +34,7 @@ function Phase({ state, problem }: { state: CallState | null; problem: string })
 export function Captions({ state }: { state: CallState | null }) {
   const user = state?.lines.findLast((line) => line.role === "user");
   const reply = state?.lines.findLast((line) => line.role === "bot");
+  const [showJapanese, setShowJapanese] = useState(true);
   const scroll = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
     const node = scroll.current;
@@ -41,25 +43,29 @@ export function Captions({ state }: { state: CallState | null }) {
   return (
     <section className="call-captions" aria-label="Subtitles">
       {user && <small className="call-user">You · {user.text}</small>}
-      <p lang="es" ref={scroll} aria-live="polite" aria-atomic="true">{reply?.text}</p>
-      {reply?.spoken && <small lang="ja">{reply.spoken}</small>}
+      <p lang="es" ref={scroll} aria-live="polite" aria-atomic="true">{reply && voiceSubtitle(reply.text)}</p>
+      {reply?.spoken && <div className="call-japanese">
+        <button type="button" aria-label="JP · Japanese subtitles" aria-pressed={showJapanese}
+          onClick={() => setShowJapanese(!showJapanese)}>JP</button>
+        {showJapanese && <small lang="ja">{reply.spoken}</small>}
+      </div>}
     </section>
   );
 }
 
-const Activity = memo(function Activity({ workspace: w }: { workspace: Workspace }) {
+const Activity = memo(function Activity({ workspace: w, canReply, reply }: {
+  workspace: Workspace; canReply: boolean; reply: (text: string) => void;
+}) {
   const [expanded, expand] = useState(() => typeof window !== "undefined" &&
     window.matchMedia("(min-width: 1180px) and (min-height: 640px)").matches);
-  const recent = w.current?.messages.filter((m) => m.role === "tool" || m.role === "handoff").slice(-5).reverse() ?? [];
-  const name = (id: string) => w.bots.find((bot) => bot.id === id)?.name ?? id;
-  const handoff = (m: typeof recent[number]) => m.handoff
-    ? name(m.handoff.fromBotId) + " → " + name(m.handoff.toBotId)
-    : m.content;
+  const messages = w.current?.messages ?? [];
+  const recent = messages.filter((m) => m.role === "tool" || m.role === "handoff").slice(-5).reverse();
+  const lastUser = messages.findLastIndex((message) => message.role === "user");
   const latest = recent[0];
   const pending = w.pending[0];
   const status = w.current?.status;
   const summary = pending ? "Needs your OK · " + pending.actionKey :
-    status || (latest ? latest.role === "tool" ? toolInfo(latest).title : handoff(latest) : "No recent activity");
+    status || (latest ? activitySummary(latest, w.bots) : "No recent activity");
   return (
     <aside className="call-activity" aria-label="Chat activity">
       <button aria-expanded={expanded} aria-controls={expanded ? "call-events" : undefined} onClick={() => expand(!expanded)}>
@@ -73,8 +79,12 @@ const Activity = memo(function Activity({ workspace: w }: { workspace: Workspace
           {w.pending.map((record) => <Approval key={record.id} record={record} workspace={w} />)}
           {w.current?.notice && <small>{w.current.notice}</small>}
           {status && <small>{status}</small>}
-          {recent.map((m) => m.role === "tool" ? <ToolResult key={m.id} message={m} /> :
-            <small key={m.id}>Handoff · {handoff(m)}</small>)}
+          {recent.map((m) => {
+            const artifact = artifactFor(m);
+            if (!artifact) return <CallActivityItem key={m.id} message={m} bots={w.bots} />;
+            return <ArtifactCard key={m.id} compact artifact={artifact} workspace={w}
+              settled={messages.indexOf(m) < lastUser} disabled={!canReply} reply={reply} />;
+          })}
           {!pending && !latest && !status && <small>Tool results, approvals and handoffs will appear here.</small>}
         </div>
       )}
@@ -112,7 +122,13 @@ export function VoiceCall({ workspace: w, close, paused }: {
   const wasMuted = useRef(false);
   const canInterrupt = state?.phase === "speaking" || state?.phase === "thinking";
   const connected = active && state?.phase !== "connecting";
-  const canSend = state?.phase === "listening" && !w.busy && !!text.trim();
+  const canReply = state?.phase === "listening" && !w.busy;
+  const canSend = canReply && !!text.trim();
+  const type = useRef(call.type);
+  type.current = call.type;
+  const reply = useCallback((answer: string) => {
+    if (canReply) void type.current(answer);
+  }, [canReply]);
 
   useLayoutEffect(() => {
     const node = dialog.current;
@@ -177,7 +193,7 @@ export function VoiceCall({ workspace: w, close, paused }: {
           <button className="primary" onClick={finish}>Back to chat</button>
         ) : (
           <>
-            <Activity workspace={w} />
+            <Activity workspace={w} canReply={canReply} reply={reply} />
             {typing && (
               <form className="call-type" onSubmit={(event) => {
                 event.preventDefault();

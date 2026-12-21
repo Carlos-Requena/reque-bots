@@ -1,4 +1,7 @@
 import type {
+  DailyActivityPoint,
+  NotificationBreakdownItem,
+  NotificationKind,
   NotificationRecord,
   PageRecord,
   PendingApprovalRecord,
@@ -17,6 +20,9 @@ export interface TodayInput {
   readonly pages: readonly PageRecord[];
   readonly recentNotifications: readonly NotificationRecord[];
   readonly watches: readonly WebWatchRecord[];
+  readonly activitySeries?: readonly DailyActivityPoint[];
+  readonly activeRoutineCount?: number;
+  readonly nextRoutineAtIso?: string;
 }
 
 function summarizeChecklists(page: PageRecord): readonly TodayChecklistSummary[] {
@@ -41,11 +47,24 @@ function isOpen({ doneCount, totalCount }: TodayChecklistSummary): boolean {
   return doneCount < totalCount;
 }
 
+function countByKind(kinds: readonly NotificationKind[]): NotificationBreakdownItem[] {
+  const counts = new Map<NotificationKind, number>();
+  for (const kind of kinds) {
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
+  return [...counts]
+    .map(([kind, count]) => ({ kind, count }))
+    .toSorted((a, b) => b.count - a.count || a.kind.localeCompare(b.kind));
+}
+
 /** Puts the daily view together. Pages come newest first, and pinned ones before the others. */
 export function buildTodaySnapshot(input: TodayInput): TodaySnapshot {
   const newestFirst = input.pages.toSorted((a, b) => b.updatedAtIso.localeCompare(a.updatedAtIso));
   const pinned = newestFirst.filter(({ pinnedToToday }) => pinnedToToday);
   const others = newestFirst.filter(({ pinnedToToday }) => !pinnedToToday);
+  const checklists = input.pages.flatMap(summarizeChecklists);
+  const doneChecklistCount = checklists.reduce((sum, { doneCount }) => sum + doneCount, 0);
+  const totalChecklistCount = checklists.reduce((sum, { totalCount }) => sum + totalCount, 0);
   return {
     generatedAtIso: input.generatedAtIso,
     unreadNotifications: input.unreadNotifications,
@@ -56,7 +75,16 @@ export function buildTodaySnapshot(input: TodayInput): TodaySnapshot {
       ...others.flatMap(summarizeChecklists).filter(isOpen)
     ].slice(0, MAX_CHECKLISTS),
     recentNotifications: [...input.recentNotifications],
-    activeWatches: input.watches.filter(({ enabled }) => enabled)
+    activeWatches: input.watches.filter(({ enabled }) => enabled),
+    notificationBreakdown: countByKind([
+      ...input.pendingApprovals.map(() => "approval" as const),
+      ...input.recentNotifications.map(({ kind }) => kind)
+    ]),
+    doneChecklistCount,
+    openChecklistCount: totalChecklistCount - doneChecklistCount,
+    ...(input.activitySeries === undefined ? {} : { activitySeries: [...input.activitySeries] }),
+    ...(input.activeRoutineCount === undefined ? {} : { activeRoutineCount: input.activeRoutineCount }),
+    ...(input.nextRoutineAtIso === undefined ? {} : { nextRoutineAtIso: input.nextRoutineAtIso })
   };
 }
 
@@ -64,11 +92,14 @@ export function buildTodaySnapshot(input: TodayInput): TodaySnapshot {
 export function describeToday(today: TodaySnapshot): string {
   const list = (title: string, lines: readonly string[]): readonly string[] =>
     lines.length === 0 ? [] : ["", `**${title}**`, ...lines.map((line) => `- ${line}`)];
+  const openChecklistCount =
+    today.openChecklistCount ??
+    today.activeChecklists.reduce((open, { doneCount, totalCount }) => open + totalCount - doneCount, 0);
   return [
     `- Pending approvals: ${today.pendingApprovals.length}`,
     `- Unread notifications: ${today.unreadNotifications}`,
     `- Pinned pages: ${today.pinnedPages.length}`,
-    `- Open checklist items: ${today.activeChecklists.reduce((open, { doneCount, totalCount }) => open + totalCount - doneCount, 0)}`,
+    `- Open checklist items: ${openChecklistCount}`,
     `- Active watches: ${today.activeWatches.length}`,
     ...list(
       "Pinned pages",

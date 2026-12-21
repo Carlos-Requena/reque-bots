@@ -1,6 +1,7 @@
 import { defaultCharacterSelection, useResolvedCharacter, type CharacterSelection } from "./avatar/characterSchedule.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type MessageRecord,
   type ApprovalUserAction,
   type BotProfile,
   type Effort,
@@ -28,6 +29,8 @@ import {
 } from "./daemonClient.js";
 import {
   applyEvent,
+  cleanLegacyVoiceText,
+  cleanMessage,
   resumeConversation,
   conversation,
   groupRequest,
@@ -68,6 +71,11 @@ export function latest(sessions: SessionRecord[], botId: string) {
   return sessions.find(
     ({ isGroupChat, botIds, sessionKind }) => sessionKind === "chat" && !isGroupChat && botIds.includes(botId)
   );
+}
+
+function messageSnippet(message: MessageRecord) {
+  const text = message.role === "assistant" ? cleanLegacyVoiceText(message.content) : message.content;
+  return text.slice(0, 200);
 }
 
 export interface SendOptions {
@@ -393,8 +401,8 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       for (const item of visible) {
         if (!active || !item) return;
         const detail = await client.session(item.id).catch(() => null);
-        const text = detail?.messages.at(-1)?.content;
-        if (active && text) setSnippets((old) => new Map(old).set(item.id, text.slice(0, 200)));
+        const message = detail?.messages.at(-1);
+        if (active && message) setSnippets((old) => new Map(old).set(item.id, messageSnippet(message)));
       }
     }
     void load(api);
@@ -514,7 +522,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       (event.kind === "file_create" || event.kind === "delegate_to_bot" || event.kind === "ask_bot") &&
       event.message.actionKind === event.kind) void refreshFiles();
     if (event.type === "turn_completed")
-      setSnippets((old) => new Map(old).set(event.sessionId, event.message.content.slice(0, 200)));
+      setSnippets((old) => new Map(old).set(event.sessionId, messageSnippet(event.message)));
     if (event.type === "error" && id !== session?.id) setError(event.message);
     setData((d) => {
       if (d.api !== api) return d;
@@ -535,7 +543,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       d.api === client && d.current?.session.id === id
         ? {
             ...d,
-            current: { ...d.current, session: detail.session, messages: detail.messages },
+            current: { ...d.current, session: detail.session, messages: detail.messages.map(cleanMessage) },
             sessions: replaceSession(d.sessions, detail.session)
           }
         : d
@@ -589,7 +597,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
           },
           speaker.id
         );
-        setSnippets((old) => new Map(old).set(sessionId, reply.content));
+        setSnippets((old) => new Map(old).set(sessionId, messageSnippet(reply)));
         return;
       }
       const controller = new AbortController();
@@ -814,8 +822,10 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   }
   function snippet(b: BotProfile) {
     const item = latest(sessions, b.id);
-    if (item && item.id === session?.id)
-      return current?.messages.at(-1)?.content.slice(0, 200) ?? b.roleTitle;
+    if (item && item.id === session?.id) {
+      const message = current?.messages.at(-1);
+      return (message && messageSnippet(message)) || b.roleTitle;
+    }
     return (item && snippets.get(item.id)) || b.roleTitle;
   }
   return {
