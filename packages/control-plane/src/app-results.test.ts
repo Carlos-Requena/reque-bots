@@ -185,6 +185,29 @@ describe("describeAppResult", () => {
     expect(JSON.stringify([airtable, sheet])).not.toMatch(/plain-db-pass|sheet-pass/);
   });
 
+  it("hides a secret Notion title and finds the header below blank rows", () => {
+    const page = {
+      id: "n",
+      properties: { Password: { type: "title", title: [{ plain_text: "notion-pass" }] } }
+    };
+    expect(read("NOTION_QUERY_DATABASE", { results: [page] })).toBeNull();
+    const values = [[], ["Service", "Password"], ["ProdDB", "sheet-pass"]];
+    const sheet = read("GOOGLESHEETS_BATCH_GET", { valueRanges: [{ values }] });
+    expect(sheet?.items).toMatchObject([{ title: "ProdDB" }]);
+    expect(JSON.stringify(sheet)).not.toContain("sheet-pass");
+  });
+
+  it("refuses a failed entry and bounds many entries", () => {
+    const entry = { error: "Failed", response: { data: { message: "Something went wrong" } } };
+    const output = JSON.stringify({ successful: true, data: { results: [entry] } });
+    expect(describeAppResult(call("GITHUB_LIST_ISSUES"), output)).toBeUndefined();
+    const bare = JSON.stringify({ data: { results: [{ error: "Failed", message: "Bad request" }] } });
+    expect(describeAppResult(call("GITHUB_LIST_ISSUES"), bare)).toBeUndefined();
+    const many = Array.from({ length: 2000 }, (_, index) => ({ id: index, title: `Issue ${index}` }));
+    const result = parseAppResult(describeAppResult(call("GITHUB_LIST_ISSUES"), wrap(...many)) ?? "");
+    expect((result?.items.length ?? 0) + (result?.omitted ?? 0)).toBe(2000);
+  });
+
   it("says when fields were dropped", () => {
     const names = Array.from({ length: 20 }, (_, index) => `C${index}`);
     const item = read("GOOGLESHEETS_BATCH_GET", { values: [names, names] })?.items[0];

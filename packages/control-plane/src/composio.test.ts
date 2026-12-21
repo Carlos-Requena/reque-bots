@@ -89,7 +89,8 @@ describe("classifyMcpCall", () => {
       "https://connect.composio.dev.evil.example/mcp",
       "https://evil.example/connect.composio.dev",
       "https://connect.composio.dev:8443/mcp",
-      "http://connect.composio.dev/mcp"
+      "http://connect.composio.dev/mcp",
+      "https://user:pass@connect.composio.dev/mcp"
     ]) {
       expect(classifyMcpCall({ ...SERVER, endpointUrl }, EXECUTE, args)).toBe("destructive");
     }

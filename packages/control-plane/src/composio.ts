@@ -87,7 +87,7 @@ function isComposioServer({ transport, endpointUrl }: McpServerRecord): boolean 
     transport === "streamable_http" &&
     endpointUrl !== undefined &&
     URL.canParse(endpointUrl) &&
-    new URL(endpointUrl).origin === COMPOSIO_ORIGIN
+    `${COMPOSIO_ORIGIN}${new URL(endpointUrl).pathname}` === endpointUrl
   );
 }
 

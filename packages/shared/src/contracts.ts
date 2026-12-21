@@ -32,7 +32,10 @@ export interface ProviderToolDefinition {
   readonly inputSchema: Readonly<Record<string, unknown>>;
 }
 
-/** Only HTTP endpoints receive `tools`. Local CLIs ask for actions in the text of their reply. */
+/**
+ * Only HTTP endpoints receive `tools`. Local CLIs ask for actions in the text of their reply.
+ * `webSearch` lets a local CLI search the web, but not open an address that a message chose.
+ */
 export interface ProviderTurnRequest {
   readonly bot: BotProfile;
   readonly conversationId: ConversationId;
@@ -40,6 +43,7 @@ export interface ProviderTurnRequest {
   readonly prompt: string;
   readonly effort?: Effort | undefined;
   readonly workingDirectory?: string;
+  readonly webSearch?: boolean;
   readonly signal?: TurnAbortSignal;
   readonly attachments?: readonly ProviderAttachment[];
   readonly tools?: readonly ProviderToolDefinition[];

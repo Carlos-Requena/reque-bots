@@ -12,6 +12,7 @@
 
 ## Sub-features
 
+- Every prompt states the local date, time and time zone of the daemon. In a chat that may run actions, Claude and Codex may also search the web, and the prompt tells them to search before they say that they cannot know something current. Claude gets `WebSearch`, and `WebFetch` for the Open-Meteo weather service alone. Codex uses its cached index. Neither opens an address that a message chose. HTTP endpoints have no web search.
 - Level 1 `About you` facts shared across personal bots; Level 2 per-bot isolated memory (`preference`, `rule`, `work_log`) with temporal validity (`validFromIso` / `validUntilIso`); Level 3 `Knowledge -> To review` team approval queue.
 - Level 2 has two layers: `daily` notes and `long_term` entries (the default). Entries can be edited and deleted one by one, and account facts deleted.
 - `GET /api/memory/search?q=` finds account facts and currently valid entries by word start, without accents. Any text is a valid query: every word must match, and punctuation and uppercase operators are ignored. SQLite triggers keep the FTS5 table `memory_fts` in step with every write.

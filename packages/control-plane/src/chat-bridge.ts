@@ -194,6 +194,7 @@ type EffectResult =
       readonly toolClass: McpToolClass;
       readonly text: string;
       readonly fileId?: string;
+      readonly isError?: boolean;
     }
   | {
       readonly status: "approval_required";
@@ -554,7 +555,7 @@ export class ChatActionBridge {
       }
       const text = isArtifactAction(action)
         ? result.text
-        : ((action.kind === "mcp" ? describeAppResult(action, result.text) : undefined) ??
+        : ((action.kind === "mcp" && !result.isError ? describeAppResult(action, result.text) : undefined) ??
           describeRawOutput(result.text));
       return { ...target, ...result, text };
     } catch (error) {
@@ -736,7 +737,8 @@ export class ChatActionBridge {
       ? {
           status: "completed",
           toolClass: outcome.toolClass,
-          text: describeMcpResult(outcome.result)
+          text: describeMcpResult(outcome.result),
+          isError: outcome.result["isError"] === true
         }
       : outcome;
   }

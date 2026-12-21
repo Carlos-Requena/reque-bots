@@ -132,6 +132,8 @@ describe("CodexCliAdapter", () => {
       "read-only",
       "-m",
       "gpt-6.3-astra",
+      "-c",
+      'web_search="disabled"',
       "-C",
       "/work",
       "-"
@@ -285,6 +287,20 @@ describe("ClaudeCliAdapter", () => {
       "--model",
       "claude-opus-5-5"
     ]);
+  });
+
+  it("adds only search and the weather service when a turn may search the web", async () => {
+    const runner = new ScriptedRunner(() => [EXIT_OK]);
+    const webSearch = { webSearch: true };
+    await collect(new ClaudeCliAdapter({ runner }).runTurn({ ...turnRequest("claude"), ...webSearch }));
+    await collect(new CodexCliAdapter({ runner }).runTurn({ ...turnRequest("codex"), ...webSearch }));
+    const [claude, codex] = runner.requests.map(({ args }) => args.join(" "));
+    expect(claude).toContain(
+      "--tools Read,Glob,Grep,WebSearch,WebFetch --allowedTools WebSearch,WebFetch(domain:api.open-meteo.com),WebFetch(domain:geocoding-api.open-meteo.com)"
+    );
+    expect(codex).toContain('-c web_search="cached"');
+    await collect(new CodexCliAdapter({ runner }).runTurn(turnRequest("codex")));
+    expect(runner.requests[2]?.args.join(" ")).toContain('-c web_search="disabled"');
   });
 
   it("falls back to the result text when no partial deltas arrive", async () => {

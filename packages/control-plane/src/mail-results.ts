@@ -118,7 +118,7 @@ function readPages(value: unknown): readonly (MailPage | undefined)[] {
   const data = isJsonObject(value) && isJsonObject(value["data"]) ? value["data"] : undefined;
   const results: unknown = data?.["results"];
   return Array.isArray(results)
-    ? results.map((entry: unknown) => (isJsonObject(entry) ? readPage(entry["response"]) : undefined))
+    ? results.map((entry: unknown) => (isJsonObject(entry) && !isFailure(entry) ? readPage(entry["response"]) : undefined))
     : [readPage(value)];
 }
 
@@ -139,7 +139,7 @@ export function describeMailResult(output: string): string | undefined {
   if (pages.length === 0 || pages.length !== parts.length) {
     return undefined;
   }
-  const all = pages.flatMap(({ messages }) => messages);
+  const all = pages.flatMap(({ messages }) => messages).slice(0, MAX_MESSAGES);
   const total = pages.reduce((sum, page) => sum + page.total, 0);
   const nextPage = pages.length === 1 ? pages[0]?.nextPage : undefined;
   const render = (messages: readonly MailItem[]): string =>

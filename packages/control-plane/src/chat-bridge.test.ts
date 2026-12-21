@@ -282,6 +282,37 @@ describe("MCP actions in a chat", () => {
     expect(toolCalls).toHaveLength(1);
   });
 
+  it("never shows an MCP error as an app card", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer({
+      ...LINEAR,
+      tools: [{ name: "GITHUB_LIST_ISSUES", readOnlyHint: true }]
+    });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    toolResult = () => ({ isError: true, content: [{ type: "text", text: '{"message":"Bad credentials"}' }] });
+    replies = [ask({ ...READ, toolName: "GITHUB_LIST_ISSUES" }), "It failed."];
+    const content = results(await send(controlPlane, id))[0]?.message.content ?? "";
+    expect(content).toContain("Bad credentials");
+    expect(content).not.toContain('"kind":"app"');
+  });
+
+  it("tells the bot the time, and lets only a governed chat search the web", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    await send(controlPlane, id);
+    expect(turns[0]).toMatchObject({ webSearch: true });
+    expect(turns[0]?.prompt).toContain(
+      `It is now ${new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeStyle: "short" }).format(clock)}`
+    );
+    expect(turns[0]?.prompt).toContain("If you have a web search tool");
+    const ungoverned = controlPlane.sendMessage(id, { content: "Go" }, { allowActions: false });
+    for await (const event of ungoverned) {
+      ChatStreamEventSchema.parse(event);
+    }
+    expect(turns[1]).toMatchObject({ webSearch: false });
+    expect(turns[1]?.prompt).not.toContain("If you have a web search tool");
+  });
+
   it("never lets another server pass its output for a card", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);

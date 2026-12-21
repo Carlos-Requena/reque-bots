@@ -143,7 +143,9 @@ function limitFields(
 function notionTitle(source: JsonObject): string {
   const properties = source["properties"];
   const title = isJsonObject(properties)
-    ? Object.values(properties).find((property) => at(property, "type") === "title")
+    ? Object.entries(properties).find(
+        ([key, property]) => at(property, "type") === "title" && !isSecretKey(key)
+      )?.[1]
     : undefined;
   return toText(at(title, "title"));
 }
@@ -180,6 +182,9 @@ function listFields(source: JsonObject, depth = 1, prefix = ""): AppItem["fields
 }
 
 function toItem(app: string, source: JsonObject): AppItem | undefined {
+  if (isFailure(source)) {
+    return undefined;
+  }
   const heading = notionTitle(source) || firstText(source, TITLES) || recordTitle(source);
   const title = cutChars(heading.split("\n")[0] ?? "", MAX_TITLE_CHARS);
   if (title.length === 0) {
@@ -212,7 +217,9 @@ function toItem(app: string, source: JsonObject): AppItem | undefined {
 }
 
 function toRows(values: readonly unknown[]): AppPage | undefined {
-  const [header, ...others] = values.filter(Array.isArray);
+  const [header, ...others] = values
+    .filter(Array.isArray)
+    .filter((row) => row.some((cell) => toText(cell).length > 0));
   if (header === undefined) {
     return undefined;
   }
@@ -343,7 +350,9 @@ function readPages(app: string, output: unknown): readonly (AppPage | undefined)
     results.length > 0 &&
     results.every((entry) => isJsonObject(entry) && isJsonObject(entry["response"]));
   return isExecution
-    ? results.map((entry) => readPage(app, at(entry, "response")))
+    ? results.map((entry) =>
+        isJsonObject(entry) && !isFailure(entry) ? readPage(app, entry["response"]) : undefined
+      )
     : [readPage(app, output)];
 }
 
@@ -369,7 +378,7 @@ export function describeAppResult(call: AppCall, output: string): string | undef
   if (pages.length !== parts.length) {
     return undefined;
   }
-  const all = pages.flatMap(({ items }) => items);
+  const all = pages.flatMap(({ items }) => items).slice(0, MAX_ITEMS);
   const total = pages.reduce((sum, page) => sum + page.total, 0);
   const nextPage = pages.length === 1 ? pages[0]?.nextPage : undefined;
   const render = (items: readonly AppItem[]): string =>

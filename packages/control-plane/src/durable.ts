@@ -2994,6 +2994,7 @@ export class DurableControlPlane {
         conversationId: asConversationId(turn.session.id),
         turnId: asTurnId(turn.id),
         prompt: prompt.text,
+        webSearch: turn.allowActions,
         signal: controller.signal
       },
       {
@@ -3300,6 +3301,8 @@ export class DurableControlPlane {
     const voiceCharacter = turn.collaborationDepth > 0 ? undefined : turn.voice?.character;
     return buildTurnPrompt({
       ...window,
+      now: this.now(),
+      canSearchWeb: turn.allowActions,
       bot: turn.bot,
       accountFacts: this.store.listAccountFacts(),
       botMemory: this.listBotMemory(turn.bot.id),
@@ -3374,6 +3377,7 @@ export class DurableControlPlane {
         turnId: asTurnId(turn.id),
         prompt,
         effort: turn.effort,
+        webSearch: turn.allowActions,
         signal: turn.controller.signal
       },
       {

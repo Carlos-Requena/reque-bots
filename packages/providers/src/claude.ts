@@ -22,6 +22,20 @@ import {
 const SETUP_HINT =
   "Install Claude Code (npm install -g @anthropic-ai/claude-code), then run 'claude' once to sign in.";
 
+const READ_TOOLS = "Read,Glob,Grep";
+const WEB_TOOLS = [
+  "WebSearch",
+  "WebFetch(domain:api.open-meteo.com)",
+  "WebFetch(domain:geocoding-api.open-meteo.com)"
+];
+
+function describeTool(name: string | undefined): string {
+  if (name === "WebSearch") {
+    return "Searching the web";
+  }
+  return name === "WebFetch" ? "Using Weather" : `Using ${name ?? "a tool"}`;
+}
+
 function readFailure(result: JsonObject): string {
   const errors = result["errors"];
   const listed = Array.isArray(errors)
@@ -40,7 +54,7 @@ function createClaudeInterpreter(report: (info: JsonObject) => void): LineInterp
     if (eventType === "content_block_start") {
       const block = getObject(event, "content_block");
       if (getString(block, "type") === "tool_use") {
-        return [{ type: "status", message: `Using ${getString(block, "name") ?? "a tool"}` }];
+        return [{ type: "status", message: describeTool(getString(block, "name")) }];
       }
       return getString(block, "type") === "text" && hasText
         ? [{ type: "text_delta", text: "\n\n" }]
@@ -104,7 +118,9 @@ function createClaudeInterpreter(report: (info: JsonObject) => void): LineInterp
 /**
  * Runs turns on the local Claude subscription through `claude -p`. `--restricted` alone keeps
  * Edit/Write and the account's MCP connectors, so the tool list is pinned to read-only tools and
- * MCP is disabled: side effects must go through control-plane approvals.
+ * MCP is disabled: side effects must go through control-plane approvals. `webSearch` adds the
+ * search tool, and `WebFetch` for the Open-Meteo weather service alone, because any other address
+ * that a hostile message chose could leak data.
  */
 export class ClaudeCliAdapter implements AgentProviderAdapter {
   readonly provider = "claude";
@@ -166,7 +182,8 @@ export class ClaudeCliAdapter implements AgentProviderAdapter {
           "--restricted",
           "--strict-mcp-config",
           "--tools",
-          "Read,Glob,Grep",
+          request.webSearch ? `${READ_TOOLS},WebSearch,WebFetch` : READ_TOOLS,
+          ...(request.webSearch ? ["--allowedTools", WEB_TOOLS.join(",")] : []),
           ...(request.effort ? ["--effort", request.effort] : []),
           ...modelArguments("--model", request.bot.modelHint)
         ],

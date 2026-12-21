@@ -84,7 +84,8 @@ function createCodexInterpreter(): LineInterpreter {
 
 /**
  * Runs turns on the local ChatGPT subscription through `codex exec`. The user's `config.toml` is
- * ignored because MCP servers declared there run outside the read-only sandbox.
+ * ignored because MCP servers declared there run outside the read-only sandbox. Codex searches by default, so
+ * every turn states its mode. `webSearch` pins the cached index, because live search can also open an address that a hostile message chose.
  */
 export class CodexCliAdapter implements AgentProviderAdapter {
   readonly provider = "codex";
@@ -114,6 +115,8 @@ export class CodexCliAdapter implements AgentProviderAdapter {
           "--sandbox",
           "read-only",
           ...modelArguments("-m", request.bot.modelHint),
+          "-c",
+          `web_search="${request.webSearch ? "cached" : "disabled"}"`,
           ...(request.effort ? ["-c", "model_reasoning_effort=" + request.effort] : []),
           ...(request.workingDirectory === undefined ? [] : ["-C", request.workingDirectory]),
           "-"
