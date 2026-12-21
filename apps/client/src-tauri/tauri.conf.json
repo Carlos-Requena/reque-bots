@@ -24,6 +24,13 @@
       "csp": "default-src 'self'; connect-src 'self' blob: ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* https:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'"
     }
   },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/Carlos-Requena/reque-bots/releases/latest/download/latest.json"],
+      "pubkey": "",
+      "requireSignedVersion": true
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["app", "dmg"],

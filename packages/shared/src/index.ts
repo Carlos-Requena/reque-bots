@@ -26,3 +26,4 @@ export * from "./pairing.js";
 export * from "./subscription.js";
 export * from "./google.js";
 export * from "./voice.js";
+export * from "./updates.js";

@@ -14,6 +14,7 @@ import { themes, type Theme } from "./preferences.js";
 import { describe, providers, type Workspace } from "./useWorkspace.js";
 import { BotMark } from "./Avatar.js";
 import { ShortcutCard } from "./ShortcutCard.js";
+import { UpdatesCard } from "./UpdatesCard.js";
 import { DeviceJoin, DeviceManager } from "./Pairing.js";
 import { Plugins } from "./Plugins.js";
 import { Providers, Routing } from "./Providers.js";
@@ -64,6 +65,7 @@ export function Settings({ workspace: w, connection, remember, connect, theme, s
               <DeviceJoin connection={connection} connect={connect} />
             ))}
           {!w.connecting && <ShortcutCard api={w.api} url={w.connected?.url ?? connection.url} />}
+          <UpdatesCard />
           <details className="advanced">
             <summary>Advanced</summary>
             {children}

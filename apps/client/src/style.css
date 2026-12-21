@@ -2751,6 +2751,7 @@ dialog:has(.connection-settings) {
 .shortcut h3 svg { color: var(--blue); }
 .shortcut .pill { font-size: 12px; padding: 8px 10px; gap: 5px; }
 .shortcut .pill svg { width: 14px; }
+.shortcut .actions .primary { flex-basis: auto; flex-shrink: 0; }
 .shortcut details { min-width: 0; font-size: 13px; }
 .shortcut ol { padding-left: 20px; }
 .shortcut li { padding: 3px 0; }

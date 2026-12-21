@@ -1,6 +1,7 @@
 mod access;
 #[cfg(desktop)]
 mod daemon;
+mod updater;
 #[cfg(desktop)]
 use tauri::Manager;
 
@@ -8,15 +9,24 @@ use tauri::Manager;
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        daemon::get_local_daemon_connection,
-        access::open_google
-    ]);
+    let builder = builder
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            daemon::get_local_daemon_connection,
+            access::open_google,
+            updater::app_version,
+            updater::open_release_url,
+            updater::desktop::check_desktop_update,
+            updater::desktop::install_desktop_update
+        ]);
     #[cfg(target_os = "ios")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         access::keychain::paired_token,
         access::keychain::save_pairing,
-        access::keychain::forget_pairing
+        access::keychain::forget_pairing,
+        updater::app_version,
+        updater::open_release_url
     ]);
     let app = builder
         .setup(|app| {

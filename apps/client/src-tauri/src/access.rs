@@ -1,6 +1,6 @@
 use tauri::{Url, WebviewWindow};
 
-fn trusted_window(window: &WebviewWindow) -> Result<(), &'static str> {
+pub(crate) fn trusted_window(window: &WebviewWindow) -> Result<(), &'static str> {
     let url = window.url().map_err(|_| "Window unavailable")?;
     if window.label() == "main" && url.scheme() == "tauri" && url.host_str() == Some("localhost") {
         return Ok(());
