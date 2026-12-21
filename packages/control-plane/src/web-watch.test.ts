@@ -452,6 +452,7 @@ describe("the web_watch action", () => {
   it("ignores prefix-matching closing tags inside script and style blocks", () => {
     const html =
       '<p>Before</p><script>const x = "</scriptx>"; alert("LEAKED_JS");</script>' +
+      '<script>hidden </script\u00a0> invisible</script>' +
       '<style>.a::after { content: "</stylesheet>"; } body { color: red; }</style><p>After</p>';
     expect(extractPageText(html)).toBe("Before\nAfter");
   });

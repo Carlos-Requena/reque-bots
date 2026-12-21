@@ -86,7 +86,15 @@ function findRawTextClose(lower: string, name: string, from: number): number {
       return -1;
     }
     const next = lower[close + prefix.length];
-    if (next === ">" || next === "/" || (next !== undefined && /\s/.test(next))) {
+    if (
+      next === ">" ||
+      next === "/" ||
+      next === " " ||
+      next === "\t" ||
+      next === "\n" ||
+      next === "\f" ||
+      next === "\r"
+    ) {
       return close;
     }
     search = close + prefix.length;

@@ -173,7 +173,7 @@ export class PageLibrary {
         return next;
       });
     }
-    this.requireMarkdownBlock(page, dataBinding.targetBlockId);
+    const initialBlock = this.requireMarkdownBlock(page, dataBinding.targetBlockId);
     const markdown = toInertPageText(
       await this.readSource(page, dataBinding),
       MAX_REFRESHED_CHARS
@@ -187,6 +187,9 @@ export class PageLibrary {
         throw new ControlPlaneError("conflict", "The page changed while it was being refreshed.");
       }
       const block = this.requireMarkdownBlock(current, dataBinding.targetBlockId);
+      if (canonicalJson(block) !== canonicalJson(initialBlock)) {
+        throw new ControlPlaneError("conflict", "The target block changed while it was being refreshed.");
+      }
       const next: PageRecord = {
         ...this.replaceBlock(current, { ...block, markdown }),
         lastRefreshedAtIso: this.nowIso()

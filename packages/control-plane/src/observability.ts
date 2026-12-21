@@ -66,6 +66,10 @@ function scanValueEnd(
     if (start < unclosed.escaped) {
       let index = start + 2;
       while (index < text.length) {
+        if (text.startsWith('\\\\\\"', index) || text.startsWith("\\\\\\\\", index)) {
+          index += 4;
+          continue;
+        }
         if (text.charCodeAt(index) === 0x5c && text.charCodeAt(index + 1) === 0x22) {
           return index + 2;
         }

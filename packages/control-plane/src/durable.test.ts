@@ -1647,6 +1647,10 @@ describe("observability", () => {
     }
     expect(performance.now() - startedAt).toBeLessThan(3_000);
     expect(redactSecrets('{\\"password\\":\\"secret123\\"}')).toBe('{\\"password\\":[REDACTED]}');
+    const nested = JSON.stringify(JSON.stringify({ token: 'prefix "suffix" rest' }));
+    expect(redactSecrets(nested)).not.toContain("suffix");
+    expect(redactSecrets(nested)).not.toContain("rest");
+    expect(redactSecrets(nested)).toContain("[REDACTED]");
   });
 
   it("caps shell excerpts at exactly 8 KiB without splitting characters or leaking a cut secret", () => {

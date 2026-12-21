@@ -318,6 +318,20 @@ describe("page refresh from mcp_read", () => {
     const refreshed = await controlPlane.refreshPage(page.id);
     expect(refreshed).toMatchObject({ version: 3, blocks: [{ markdown: "fresh" }, { items: [{ done: true }, {}] }] });
   });
+
+  it("refuses to overwrite the target block when an owner edits it during refresh", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const page = bind(controlPlane, binding);
+    answer = async () => {
+      controlPlane.updatePage(page.id, {
+        blocks: [{ id: "live", kind: "markdown", markdown: "Owner edit" }, ...page.blocks.slice(1)]
+      });
+      return { content: [{ type: "text", text: "Refresh result" }] };
+    };
+    await expect(controlPlane.refreshPage(page.id)).rejects.toMatchObject({ code: "conflict" });
+    expect(markdownOf(controlPlane.getPage(page.id))).toBe("Owner edit");
+  });
 });
 
 describe("page refresh from inside", () => {
