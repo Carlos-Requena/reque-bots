@@ -560,16 +560,22 @@ function Files({ w }: ToolProps) {
 
 export function Panels({ initialPageId, ...props }: ToolProps & { initialPageId?: string }) {
   const [tab, select] = useState<"Panels" | "Files">("Panels");
-  const [id, choose] = useState(initialPageId ?? "");
+  const [panel, setPanel] = useState({ id: initialPageId ?? "", nonce: 0 });
+  function choose(id: string, from?: number) {
+    setPanel((current) => from !== undefined && from !== current.nonce ? current :
+      { id, nonce: current.nonce + (id ? 1 : 0) });
+  }
   return (
     <>
       <Tabs items={["Panels", "Files"]} active={tab} select={select} />
-      {tab === "Files" ? <Files {...props} /> : <Pages {...props} id={id} choose={choose} />}
+      {tab === "Files" ? <Files {...props} /> : <Pages {...props} {...panel} choose={choose} />}
     </>
   );
 }
 
-function Pages({ id, choose, ...props }: ToolProps & { id: string; choose: (id: string) => void }) {
+function Pages({ id, nonce, choose, ...props }: ToolProps & {
+  id: string; nonce: number; choose: (id: string, from?: number) => void;
+}) {
   const { w } = props;
   return (
     <Resource {...props} load={(api) => api.pages()}>
@@ -606,8 +612,8 @@ function Pages({ id, choose, ...props }: ToolProps & { id: string; choose: (id: 
               })}
             </div>
             {(page || id === "new") && (
-              <PanelDialog key={id} title={page?.title ?? "New panel"} close={() => choose("")}>
-                <PanelContent {...props} page={page} selectPage={(next) => { choose(next); void run(); }}
+              <PanelDialog key={id + ":" + nonce} title={page?.title ?? "New panel"} close={() => choose("", nonce)}>
+                <PanelContent {...props} page={page} selectPage={(next) => { choose(next, nonce); void run(); }}
                   refresh={() => run()} />
               </PanelDialog>
             )}

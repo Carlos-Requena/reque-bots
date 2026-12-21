@@ -11,8 +11,15 @@ import { ChartView } from "./PageBlocks.js";
 import { localMessage, previewGroup, sampleConversation } from "./conversation.js";
 import { fleet, primary as azusa } from "./preview.js";
 import { previewControls, previewToday } from "./previewControls.js";
+import { useDialog } from "./useDialog.js";
+import type * as VoiceHook from "./voice/useVoice.js";
+import { useVoiceCall } from "./voice/useVoice.js";
 
 vi.mock("./avatar/VideoAvatar.js", () => ({ VideoAvatar: () => null }));
+vi.mock("./voice/useVoice.js", async (importOriginal) => ({
+  ...await importOriginal<typeof VoiceHook>(),
+  useVoiceCall: vi.fn()
+}));
 
 class ElementStub extends EventTarget {
   readonly nodeType = 1;
@@ -69,6 +76,10 @@ class ElementStub extends EventTarget {
   getAnimations(): { finished: Promise<void> }[] {
     return [];
   }
+  getBoundingClientRect() {
+    return { top: 0, height: 0 };
+  }
+  animate(_keyframes: unknown, _timing: unknown) {}
   focus() {
     Object.assign(document, { activeElement: this });
   }
@@ -80,7 +91,7 @@ class ElementStub extends EventTarget {
 
 function mount(
   responses: Map<string, unknown>,
-  override?: (path: string, method: string, body?: string) => Response | undefined,
+  override?: (path: string, method: string, body?: string) => Response | Promise<Response> | undefined,
   mobile = false
 ) {
   vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
@@ -2015,13 +2026,35 @@ it("marks only messages and cards that arrive after the session opens", async ()
   }
 });
 
-it("keeps a closing drawer mounted until its transition ends and never closes the panel that replaced it", async () => {
-  const { root, get, named, click, dispatch } = mount(new Map());
+function holdExits() {
   const exits: (() => void)[] = [];
   vi.spyOn(ElementStub.prototype, "getAnimations").mockImplementation(() => [
     { finished: new Promise<void>((resolve) => exits.push(resolve)) }
   ]);
-  const finish = () => act(async () => { for (const exit of exits.splice(0)) exit(); });
+  return () => act(async () => { for (const exit of exits.splice(0)) exit(); });
+}
+
+function mockCall() {
+  const call = {
+    state: null, analyser: null, isSpeechPaused: false, mood: "idle" as const, active: false,
+    start: vi.fn(), end: vi.fn(), interrupt: vi.fn(), mute: vi.fn(), type: vi.fn()
+  };
+  vi.mocked(useVoiceCall).mockReturnValue(call);
+  return call;
+}
+
+function callReply(path: string, status: () => Response | Promise<Response>): Response | Promise<Response> | undefined {
+  if (path === "bots") return Response.json({ bots: fleet.map((bot) => ({ ...bot, providerEndpointId: "local" })) });
+  if (path === "voice/status") return status();
+}
+
+function voiceStatus(ready: boolean) {
+  return Response.json({ transcription: { ready, detail: "" }, speech: { ready, detail: "" } });
+}
+
+it("keeps a closing drawer mounted until its transition ends and never closes the panel that replaced it", async () => {
+  const { root, get, named, click, dispatch } = mount(new Map());
+  const finish = holdExits();
   try {
     await act(async () => root.render(<App />));
     await click("Settings");
@@ -2034,6 +2067,112 @@ it("keeps a closing drawer mounted until its transition ends and never closes th
     await click("Customize");
     await finish();
     expect(get("dialog").attributes.get("aria-label")).toBe("Studio");
+  } finally {
+    vi.restoreAllMocks();
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  ["Settings", "Settings", "Close"], ["Call", "Call with Azusa", "End call"], ["Launch report", "Launch report", "Close panel"]
+])("reopens %s during its exit and keeps the new dialog when the old exit settles", async (opener, label, close) => {
+  const { root, get, named, click, dispatch } = mount(new Map<string, unknown>([
+    ["pages", { pages: [await previewControls().page("azusa")] }], ["routines?botId=azusa", { routines: [] }]
+  ]), (path) => callReply(path, () => voiceStatus(true)));
+  mockCall();
+  const finish = holdExits();
+  const showModal = vi.spyOn(ElementStub.prototype, "showModal");
+  try {
+    await act(async () => root.render(<App />));
+    if (opener === "Launch report") await click("Panels");
+    await click(opener);
+    const first = get("dialog");
+    await dispatch(named(close), "click");
+    await click(opener);
+    const second = get("dialog");
+    expect(second).not.toBe(first);
+    expect(showModal.mock.contexts).toEqual([first, second]);
+    await finish();
+    expect(get("dialog")).toBe(second);
+    expect(second.attributes.get("aria-label")).toBe(label);
+    await dispatch(named(close), "click");
+    await finish();
+    expect(() => get("dialog")).toThrow();
+  } finally {
+    vi.restoreAllMocks();
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("closes once when Close and Escape repeat during one exit", async () => {
+  const { root, get, click } = mount(new Map());
+  const finish = holdExits();
+  const close = vi.fn();
+  function Probe() {
+    const [ref, dismiss] = useDialog(close);
+    return <dialog ref={ref} onCancel={dismiss}><button onClick={dismiss}>Close</button></dialog>;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    await click("Close");
+    await click("Close");
+    await act(async () => { get("dialog").dispatchEvent(new Event("cancel")); });
+    await finish();
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    vi.restoreAllMocks();
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([true, false])("ignores a voice status of ready=%s that arrives after End call", async (ready) => {
+  const replies: ((response: Response) => void)[] = [];
+  const { root, get, named, click, dispatch } = mount(new Map(), (path) =>
+    callReply(path, () => new Promise((resolve) => replies.push(resolve))));
+  const call = mockCall();
+  const finish = holdExits();
+  const answer = () => act(async () => { for (const reply of replies.splice(0)) reply(voiceStatus(ready)); });
+  try {
+    await act(async () => root.render(<App />));
+    await click("Call");
+    await dispatch(named("End call"), "click");
+    expect(replies).toHaveLength(1);
+    await answer();
+    expect(call.end).toHaveBeenCalledOnce();
+    expect(call.start).not.toHaveBeenCalled();
+    expect(get("dialog").text).not.toContain("Set up Whisper");
+    await finish();
+    await click("Call");
+    await answer();
+    expect(call.start).toHaveBeenCalledTimes(ready ? 1 : 0);
+    expect(get("dialog").text.includes("Set up Whisper")).toBe(!ready);
+  } finally {
+    vi.restoreAllMocks();
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("skips the call activity resize when a measured height is zero", async () => {
+  const { root, click } = mount(new Map(), (path) => callReply(path, () => voiceStatus(true)));
+  mockCall();
+  const animate = vi.spyOn(ElementStub.prototype, "animate");
+  const measure = vi.spyOn(ElementStub.prototype, "getBoundingClientRect");
+  try {
+    await act(async () => root.render(<App />));
+    await click("Call");
+    for (const [old, next] of [[0, 0], [40, 0], [0, 40]] as const) {
+      measure.mockReturnValueOnce({ top: 0, height: old }).mockReturnValueOnce({ top: 0, height: next });
+      await click("Activity");
+    }
+    expect(measure).toHaveBeenCalledTimes(6);
+    expect(animate).not.toHaveBeenCalled();
+    measure.mockReturnValueOnce({ top: 0, height: 40 }).mockReturnValueOnce({ top: 0, height: 80 });
+    await click("Activity");
+    expect(animate).toHaveBeenCalledWith({ transform: ["scaleY(0.5)", "none"] }, expect.anything());
   } finally {
     vi.restoreAllMocks();
     await act(async () => root.unmount());

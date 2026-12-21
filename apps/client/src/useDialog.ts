@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 
 export function useDialog(close: () => void) {
   const ref = useRef<HTMLDialogElement>(null);
+  const closing = useRef(false);
   useLayoutEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
@@ -10,7 +11,8 @@ export function useDialog(close: () => void) {
   }, []);
   async function dismiss() {
     const dialog = ref.current;
-    if (!dialog) return;
+    if (!dialog || closing.current) return;
+    closing.current = true;
     dialog.close();
     await Promise.allSettled(dialog.getAnimations().map((animation) => animation.finished));
     if (ref.current) close();

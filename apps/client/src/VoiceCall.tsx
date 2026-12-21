@@ -63,6 +63,7 @@ function useSmoothResize(expanded: boolean) {
     before.current = undefined;
     if (!node || !old || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const next = node.getBoundingClientRect();
+    if (!old.height || !next.height || !node.animate) return;
     const shift = old.top - next.top;
     const timing = { duration: 200, easing: "cubic-bezier(0.16, 1, 0.3, 1)" };
     node.animate({ transform: ["scaleY(" + old.height / next.height + ")", "none"] },
@@ -144,6 +145,7 @@ export function VoiceCall({ workspace: w, close, paused }: {
   const [typing, setTyping] = useState(false);
   const [text, setText] = useState("");
   const wasMuted = useRef(false);
+  const closing = useRef(false);
   const phase = problem ? "failed" : state?.phase ?? "connecting";
   const emotion = state?.emotion ?? "neutral";
   const tone = voiceStyleForEmotion(emotion);
@@ -176,7 +178,7 @@ export function VoiceCall({ workspace: w, close, paused }: {
   useEffect(() => {
     let cancelled = false;
     void voiceHint(w.api, true).then((hint) => {
-      if (cancelled) return;
+      if (cancelled || closing.current) return;
       if (hint) setProblem(hint);
       else call.start();
     });
@@ -192,6 +194,7 @@ export function VoiceCall({ workspace: w, close, paused }: {
     setTyping(!typing);
   }
   function finish() {
+    closing.current = true;
     call.end();
     dismiss();
   }

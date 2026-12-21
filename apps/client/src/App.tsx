@@ -1,5 +1,5 @@
 import { Quota } from "./ChatControls.js";
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   BookOpen, CalendarDays, ChevronRight, ChevronLeft, PanelsTopLeft, Plug, LibraryBig, Radar,
   Square, ClipboardList, Gauge, Monitor, Plus, Settings as Gear, ShieldCheck, X, UserRound,
@@ -267,7 +267,8 @@ export function App() {
   const [theme, setTheme] = useState(() => readTheme(preferenceStorage()));
   const [connection, setConnection] = useState(() => readConnection(preferenceStorage()));
   const [remember, rememberToken] = useState(!!connection.token);
-  const [drawer, setDrawer] = useState<{ panel: Panel; botId: string; swapped: boolean } | null>(null);
+  const [drawer, setDrawer] = useState<{ panel: Panel; botId: string; swapped: boolean; nonce: number } | null>(null);
+  const lastNonce = useRef(0);
   const panel = drawer?.panel ?? null;
   const [studio, showStudio] = useState(true);
   const [view, setView] = useState<View>("Chat");
@@ -323,12 +324,16 @@ export function App() {
     setConnection(value);
   }
   function close() {
+    if (drawer && drawer.nonce !== lastNonce.current) return;
     setDrawer(null);
     w.setError("");
   }
   function open(next: Panel) {
     w.setError("");
-    setDrawer({ panel: next, botId: w.selected, swapped: panel !== null && panel !== "Call" });
+    lastNonce.current += 1;
+    setDrawer({
+      panel: next, botId: w.selected, swapped: panel !== null && panel !== "Call", nonce: lastNonce.current
+    });
   }
   function go(next: View) {
     close();
@@ -345,7 +350,7 @@ export function App() {
     title={sidebarLabel + " (⌘B / Ctrl+B)"} aria-keyshortcuts="Meta+B Control+B" aria-expanded={!collapsed}
     onClick={toggleSidebar}>{collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</button>;
   const Managed = management.find(([name]) => name === panel)?.[2];
-  const settings = () => open("Settings");
+  const settings = () => panel === "Settings" ? w.setError("") : open("Settings");
   const problem =
     w.error === tokenPrompt ? (
       <TokenNotice settings={settings} />
@@ -359,6 +364,7 @@ export function App() {
         </div>
       )
     );
+  const drawerKey = drawer && drawer.panel + ":" + drawer.nonce;
   const key = generation + ":" + (live.api ? "live" : "preview");
   return (
     <>
@@ -386,12 +392,12 @@ export function App() {
         </aside>
       )}
       {!panel && problem}
-      {panel === "Call" && <VoiceCall workspace={w} close={close} paused={hidden} />}
+      {panel === "Call" && <VoiceCall key={drawerKey} workspace={w} close={close} paused={hidden} />}
       {panel && panel !== "Call" && (
         <Drawer
           label={panel}
           close={close}
-          key={panel}
+          key={drawerKey}
           back={tools.some(([name]) => name === panel) ? settings : null}
           stop={w.stop}
           swapped={!!drawer?.swapped}

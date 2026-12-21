@@ -698,7 +698,7 @@ time:first-child {
   height: 25px;
   background: linear-gradient(transparent, var(--canvas));
 }
-[data-theme="Dark"] :is(.primary, .composer .send):disabled {
+[data-theme="Dark"] :is(.primary, .composer .send):disabled:not([inert]) {
   background: var(--bubble);
   color: var(--muted);
   opacity: .8;
