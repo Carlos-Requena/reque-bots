@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AvatarOverlays } from "./AvatarOverlays.js";
-import { VIDEO_CHARACTERS, clipUrl, resolveClipScale, type VideoCharacterId } from "./manifest.js";
+import {
+  FALLBACK_IDLE_CLIP, VIDEO_CHARACTERS, clipUrl, posterUrl, resolveClipScale, type VideoCharacterId
+} from "./manifest.js";
 import {
   DEFAULT_IDLE_COOLDOWN_MS, pickNextClip, resolveAvatarTarget, resolvePlaybackRate,
   type AvatarSignal, type AvatarTarget
@@ -193,11 +195,16 @@ export function VideoAvatar({
     });
   }
 
+  const posterFraming = {
+    objectPosition: VIDEO_CHARACTERS[character].objectPosition,
+    "--clip-scale": resolveClipScale(character, FALLBACK_IDLE_CLIP)
+  };
   const displayed = info ?? resolveAvatarTarget(character, signal);
   return (
     <div className="video-avatar" data-variant={variant} data-style={containerStyle} data-hair={hairClipSide}
       data-character={character} data-mode={displayed.mode} role="img" aria-label={label ?? VIDEO_CHARACTERS[character].name}>
       <div className="avatar-motion" data-paused={stopped}>
+        <img key={character} src={posterUrl(character)} alt="" decoding="sync" style={posterFraming} />
         {[first, second].map((ref, index) => (
           <video key={index} ref={ref} playsInline muted autoPlay preload="auto" aria-hidden="true"
             onError={(event) => fail(event.currentTarget)} />

@@ -107,6 +107,10 @@ export function clipUrl(characterId: VideoCharacterId, clip: string) {
   return VIDEO_CHARACTERS[characterId].basePath + clip;
 }
 
+export function posterUrl(characterId: VideoCharacterId) {
+  return VIDEO_CHARACTERS[characterId].basePath + "poster.jpg";
+}
+
 export function resolveClipScale(characterId: VideoCharacterId, clip: string, specScale = 1) {
   return (VIDEO_CHARACTERS[characterId].clipScales?.[clip] ?? 1) * specScale;
 }

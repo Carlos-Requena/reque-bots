@@ -441,6 +441,28 @@ async function mountAvatar(initial: AvatarProps) {
 const url = (character: string, clip: string) => `/avatars/${character}/${clip}`;
 
 describe("video avatar DOM lifecycle", () => {
+  it.each(VIDEO_CHARACTER_IDS)("frames the %s poster exactly like its first FrameCentral.mp4 frame", async (character) => {
+    const view = await mountAvatar({ character, emotion: "neutral" });
+    const [poster, ...buffers] = view.container.children[0]?.children[0]?.children ?? [];
+    expect(poster?.tagName).toBe("img");
+    expect(buffers).toEqual([view.a, view.b]);
+    expect(poster?.attributes.get("src")).toBe(url(character, "poster.jpg"));
+    expect(view.front()).toEqual([]);
+    await view.buffer(view.a);
+    expect(poster?.style.objectPosition).toBe(view.a.style.objectPosition);
+    expect(String(poster?.style.custom.get("--clip-scale"))).toBe(view.a.style.custom.get("--clip-scale"));
+  });
+
+  it("replaces the poster element when the character changes", async () => {
+    const view = await mountAvatar({ character: "azusa", emotion: "neutral" });
+    const poster = () => view.container.all().filter((node) => node.tagName === "img");
+    const [before] = poster();
+    await view.render({ character: "mio" });
+    expect(poster()).toHaveLength(1);
+    expect(poster()[0] === before).toBe(false);
+    expect(poster()[0]?.attributes.get("src")).toBe(url("mio", "poster.jpg"));
+  });
+
   it("never hot-swaps the visible slot and flips layers only once the incoming clip can play", async () => {
     const view = await mountAvatar({ character: "azusa", emotion: "neutral" });
     const { a, b } = view;

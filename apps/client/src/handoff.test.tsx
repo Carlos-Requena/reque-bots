@@ -15,7 +15,10 @@ import { useDialog } from "./useDialog.js";
 import type * as VoiceHook from "./voice/useVoice.js";
 import { useVoiceCall } from "./voice/useVoice.js";
 
-vi.mock("./avatar/VideoAvatar.js", () => ({ VideoAvatar: () => null }));
+vi.mock("./avatar/VideoAvatar.js", () => ({
+  VideoAvatar: ({ character, paused }: { character: string; paused?: boolean }) =>
+    <video data-character={character} data-paused={paused} />
+}));
 vi.mock("./voice/useVoice.js", async (importOriginal) => ({
   ...await importOriginal<typeof VoiceHook>(),
   useVoiceCall: vi.fn()
@@ -893,9 +896,33 @@ it.each([true, false])("renders the companion when storage reads throw SecurityE
     expect(getItem).toHaveBeenCalledWith("requena.chat.pipCollapsed");
     const portrait = (mobile ? get("main") : get("aside", "Customize"))
       .find((n) => n.attributes.get("class") === "portrait-frame");
-    expect(portrait?.find((n) => n.tagName === "img")?.attributes.get("src")).toMatch(/^\/avatars\/azusa(-sleepy)?\/icon.png$/);
+    expect(portrait?.children.map((n) => n.tagName)).toEqual(["video"]);
+    expect(portrait?.children[0]?.attributes.get("data-character")).toMatch(/^azusa(-sleepy)?$/);
     if (mobile) expect(named("Collapse avatar").attributes.get("aria-expanded")).toBe("true");
     else expect(get("aside", "Customize")).toBeDefined();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the desktop companion mounted, hidden and paused while Today or Panels is open", async () => {
+  const { root, get, click } = mount(new Map());
+  try {
+    await act(async () => root.render(<App />));
+    const dock = get("aside", "Customize");
+    const player = dock.find((n) => n.tagName === "video");
+    expect(player?.attributes.get("data-paused")).toBe("false");
+    for (const view of ["Today", "Panels"]) {
+      await click(view);
+      expect(get("aside", "Customize") === dock).toBe(true);
+      expect(dock.attributes.has("hidden")).toBe(true);
+      expect(player?.attributes.get("data-paused")).toBe("true");
+    }
+    await click(azusa.name);
+    expect(dock.attributes.has("hidden")).toBe(false);
+    expect(dock.find((n) => n.tagName === "video") === player).toBe(true);
+    expect(player?.attributes.get("data-paused")).toBe("false");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

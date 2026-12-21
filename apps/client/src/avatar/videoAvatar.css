@@ -27,7 +27,7 @@
 .video-avatar[data-character="azusa"] { --eye: calc(3cqh + max(17cqh, 19cqw)); }
 .video-avatar[data-variant="dock"][data-style="framed"] { border-radius: 20px; }
 .video-avatar::after,
-.avatar-motion, .avatar-motion video {
+.avatar-motion, .avatar-motion > * {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -41,12 +41,13 @@
 .video-avatar[data-variant="call"]::after {
   background: linear-gradient(transparent 68%, #0d09121c 86%, #0d091256);
 }
-.avatar-motion video {
+.avatar-motion { isolation: isolate; }
+.avatar-motion > * {
   object-fit: cover;
   transform: scale(calc(var(--zoom) * var(--clip-scale, 1)));
   transform-origin: center 40%;
-  opacity: 0;
 }
+.avatar-motion video { opacity: 0; }
 .avatar-motion video[data-layer="back"] { opacity: 1; }
 .avatar-motion video[data-layer="front"] {
   z-index: 1;

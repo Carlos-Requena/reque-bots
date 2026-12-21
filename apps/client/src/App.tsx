@@ -377,13 +377,13 @@ export function App() {
         {!chat && <Daily pageId={pageId} openPage={openPage} sidebarToggle={sidebarToggle} key={key + view} {...navigation} />}
       </>}
       {mobile && <NavigationBar {...navigation} mobile />}
-      {chat && studio && !narrow && !mobile && (
-        <aside className="companion">
+      {studio && !narrow && !mobile && (
+        <aside className="companion" hidden={!chat}>
           <div className="row">
             <h2>{live.bot.name}</h2>
             <button title="Close companion" className="icon" onClick={() => showStudio(false)}><X /></button>
           </div>
-          <Companion w={live} paused={hidden || panel !== null} />
+          <Companion w={live} paused={hidden || panel !== null || !chat} />
           <div className="actions dock-actions">
             <button className="pill" disabled={live.busy} onClick={() => open("Call")}><Phone />Call</button>
             <button className="pill" onClick={() => open("Studio")}><SlidersHorizontal />Customize</button>
