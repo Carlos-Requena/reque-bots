@@ -16,6 +16,7 @@ export {
   type SandboxEgressProxyOptions,
   type ZonePolicy
 } from "./sandbox-egress-proxy.js";
+export type { TailscaleCommandResult, TailscaleRunner } from "./tailscale.js";
 export { DaemonScheduler, type DaemonSchedulerOptions } from "./scheduler.js";
 export {
   createDaemonServer,

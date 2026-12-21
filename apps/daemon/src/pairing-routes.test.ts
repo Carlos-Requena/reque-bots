@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProviderRegistry } from "@requena-bots/providers";
@@ -11,11 +13,18 @@ import {
   PairingStateSchema,
   SessionDetailSchema,
   SessionRecordSchema,
+  TailscaleStatusSchema,
   type PairingState,
   type SubscriptionProvider
 } from "@requena-bots/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDaemonServer, type DaemonServer, type DaemonServerOptions } from "./index.js";
+
+const TAILSCALE_ROUTES = [
+  ["GET", "/api/pairing/tailscale"],
+  ["POST", "/api/pairing/tailscale/enable"],
+  ["POST", "/api/pairing/tailscale/disable"]
+] as const;
 
 const TOKEN = "correct-horse-battery-staple";
 const OWNER = { Authorization: `Bearer ${TOKEN}` };
@@ -360,5 +369,158 @@ describe("pairing routes", () => {
     const url = await start();
     const device = await pair(url);
     expect((await send(`${url}/api/mcp/servers`, "POST", {}, device.headers)).status).toBe(400);
+  });
+
+  it("opens the Tailscale routes to the owner only", async () => {
+    const commands: (readonly string[])[] = [];
+    const url = await start({
+      runTailscale: async (args) => {
+        commands.push(args);
+        return undefined;
+      }
+    });
+    const device = await pair(url);
+    const statusOf = async (
+      method: string,
+      path: string,
+      headers?: Record<string, string>
+    ): Promise<number> =>
+      (await send(`${url}${path}`, method, method === "POST" ? {} : undefined, headers)).status;
+
+    for (const [method, path] of [
+      ...TAILSCALE_ROUTES,
+      ["POST", "/api/%70airing/tailscale/%65nable"]
+    ] as const) {
+      expect([path, await statusOf(method, path)]).toEqual([path, 401]);
+      expect([path, await statusOf(method, path, device.headers)]).toEqual([path, 403]);
+    }
+    expect(commands).toEqual([]);
+    for (const [method, path] of TAILSCALE_ROUTES) {
+      expect([path, await statusOf(method, path, OWNER)]).toEqual([path, 200]);
+    }
+  });
+
+  it("serves the port that the daemon really bound, and nothing from the request", async () => {
+    let proxy: string | undefined;
+    const mutations: (readonly string[])[] = [];
+    const url = await start({
+      runTailscale: async (args) => {
+        const answer = (value: unknown) => ({
+          exitCode: 0,
+          stdout: JSON.stringify(value),
+          stderr: ""
+        });
+        if (args[0] === "status") {
+          return answer({
+            BackendState: "Running",
+            Self: { DNSName: "mac.tail1.ts.net." },
+            CurrentTailnet: { MagicDNSEnabled: true },
+            CertDomains: ["mac.tail1.ts.net"]
+          });
+        }
+        if (args[1] === "status") {
+          return answer(
+            proxy === undefined
+              ? {}
+              : {
+                  TCP: { "443": { HTTPS: true } },
+                  Web: { "mac.tail1.ts.net:443": { Handlers: { "/": { Proxy: proxy } } } }
+                }
+          );
+        }
+        mutations.push(args);
+        proxy = args.at(-1) === "off" ? undefined : `http://127.0.0.1:${args.at(-1)}`;
+        return answer({});
+      }
+    });
+    const port = Number(new URL(url).port);
+
+    for (const action of ["enable", "disable"]) {
+      const path = `${url}/api/pairing/tailscale/${action}`;
+      for (const body of [{ port: 22 }, { url: "https://evil.ts.net" }, [], "4781"]) {
+        expect((await send(path, "POST", body, OWNER)).status).toBe(400);
+      }
+    }
+    expect(mutations).toEqual([]);
+
+    const enabled = await send(`${url}/api/pairing/tailscale/enable`, "POST", {}, OWNER);
+    expect(TailscaleStatusSchema.parse(await enabled.json())).toEqual({
+      status: "ready",
+      installed: true,
+      running: true,
+      serving: true,
+      url: "https://mac.tail1.ts.net",
+      daemonPort: port,
+      proxiedTarget: `http://127.0.0.1:${port}`,
+      serveMode: "background"
+    });
+    expect(mutations).toEqual([["serve", "--bg", "--yes", String(port)]]);
+
+    const disabled = await send(`${url}/api/pairing/tailscale/disable`, "POST", undefined, OWNER);
+    expect(TailscaleStatusSchema.parse(await disabled.json()).status).toBe("serve_inactive");
+  });
+
+  it("refuses Tailscale setup on a daemon that listens beyond loopback", async () => {
+    const commands: (readonly string[])[] = [];
+    const url = await start({
+      config: { bindHost: "0.0.0.0" },
+      allowInsecureLanForTests: true,
+      runTailscale: async (args) => {
+        commands.push(args);
+        return undefined;
+      }
+    });
+    for (const [method, path] of TAILSCALE_ROUTES) {
+      const response = await send(`${url}${path}`, method, undefined, OWNER);
+      expect([path, response.status]).toEqual([path, 409]);
+    }
+    expect(commands).toEqual([]);
+  });
+
+  it("refuses Tailscale setup on a loopback daemon with its own certificate", async () => {
+    const keyPath = join(directory, "key.pem");
+    const certPath = join(directory, "cert.pem");
+    execFileSync(
+      "openssl",
+      [
+        ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1"],
+        ...["-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+        ...["-keyout", keyPath, "-out", certPath]
+      ],
+      { stdio: "ignore" }
+    );
+    const cert = readFileSync(certPath);
+    const commands: (readonly string[])[] = [];
+    const url = await start({
+      config: { bindHost: "127.0.0.1" },
+      tls: { cert, key: readFileSync(keyPath) },
+      runTailscale: async (args) => {
+        commands.push(args);
+        return undefined;
+      }
+    });
+    expect(url).toMatch(/^https:\/\/127\.0\.0\.1:/);
+    for (const [method, path] of TAILSCALE_ROUTES) {
+      const answer = await new Promise<{ status: number | undefined; body: string }>(
+        (resolve, reject) => {
+          const request = httpsRequest(
+            `${url}${path}`,
+            { method, headers: OWNER, ca: cert, agent: false },
+            (response) => {
+              let body = "";
+              response.setEncoding("utf8");
+              response.on("data", (chunk: string) => (body += chunk));
+              response.on("end", () => resolve({ status: response.statusCode, body }));
+              response.on("error", reject);
+            }
+          );
+          request.on("error", reject);
+          request.end();
+        }
+      );
+      expect([path, answer.status]).toEqual([path, 409]);
+      expect(JSON.parse(answer.body)).toMatchObject({ error: { code: "conflict" } });
+    }
+    expect(commands).toEqual([]);
   });
 });

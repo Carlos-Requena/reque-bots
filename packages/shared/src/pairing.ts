@@ -84,3 +84,58 @@ export const PairingApproveRequestSchema = z
 
 /** Body of the cancel request, with a pending id, and of the revoke request, with a device id. */
 export const PairingIdRequestSchema = z.object({ id: PairingIdSchema }).strict();
+
+/** The canonical HTTPS origin of this Mac on its tailnet: lowercase, without port, path or trailing dot. */
+export const TailscaleOriginSchema = z
+  .string()
+  .regex(/^https:\/\/(?=[^/]{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$/);
+
+/**
+ * `serve_inactive` means that nothing answers at the address yet, and `serve_wrong_target` that
+ * something other than this daemon does. Only `ready` lets a phone reach the daemon.
+ */
+export const TailscaleStateSchema = z.enum([
+  "ready",
+  "serve_inactive",
+  "serve_wrong_target",
+  "https_disabled",
+  "logged_out",
+  "not_running",
+  "not_installed",
+  "error"
+]);
+export type TailscaleState = z.infer<typeof TailscaleStateSchema>;
+
+/** A `foreground` proxy belongs to a running `tailscale serve` command and ends with it. */
+export const TailscaleServeModeSchema = z.enum(["background", "foreground", "none"]);
+export type TailscaleServeMode = z.infer<typeof TailscaleServeModeSchema>;
+
+/**
+ * `serving` tells whether Tailscale Serve publishes this daemon, so it is true only when `ready`.
+ * `proxiedTarget` is what the address forwards to, and is absent for files and text.
+ */
+export const TailscaleStatusSchema = z
+  .object({
+    status: TailscaleStateSchema,
+    installed: z.boolean(),
+    running: z.boolean(),
+    serving: z.boolean(),
+    url: TailscaleOriginSchema.optional(),
+    daemonPort: z.number().int().min(1).max(65_535),
+    proxiedTarget: z.string().min(1).optional(),
+    serveMode: TailscaleServeModeSchema,
+    detail: z.string().min(1).optional()
+  })
+  .strict()
+  .refine((value) => value.serving === (value.status === "ready"), {
+    message: "Serve publishes the daemon exactly when the status is ready.",
+    path: ["serving"]
+  })
+  .refine(
+    (value) => value.status !== "ready" || (value.url !== undefined && value.serveMode !== "none"),
+    { message: "A ready status needs its address and serve mode.", path: ["url"] }
+  );
+export type TailscaleStatus = z.infer<typeof TailscaleStatusSchema>;
+
+/** Body of the enable and disable requests. The daemon picks the port and the address itself. */
+export const TailscaleActionRequestSchema = z.object({}).strict();

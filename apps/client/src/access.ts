@@ -8,9 +8,10 @@ import {
   PairingStartResponseSchema as invitation,
   PairingClaimResponseSchema as claim,
   PairingPollResponseSchema as poll,
+  TailscaleStatusSchema as tailscaleStatusSchema,
   type GoogleService
 } from "@requena-bots/shared";
-export type { GoogleService, GoogleStatus } from "@requena-bots/shared";
+export type { GoogleService, GoogleStatus, TailscaleStatus } from "@requena-bots/shared";
 import type { Connection } from "./daemonClient.js";
 export type PairingState = z.infer<typeof pairing>;
 export type Invitation = z.infer<typeof invitation>;
@@ -93,6 +94,11 @@ export function access(json: Request) {
       googleUrl(await json("google/start", "POST", { services })),
     cancelGoogle: async () => google.parse(await json("google/cancel", "POST", {})),
     disconnectGoogle: async () => google.parse(await json("google/disconnect", "POST", {})),
+    tailscaleStatus: async () => tailscaleStatusSchema.parse(await json("pairing/tailscale")),
+    enableTailscale: async () =>
+      tailscaleStatusSchema.parse(await json("pairing/tailscale/enable", "POST", {})),
+    disableTailscale: async () =>
+      tailscaleStatusSchema.parse(await json("pairing/tailscale/disable", "POST", {})),
     devices: async () => pairing.parse(await json("pairing")),
     invite: async () => invitation.parse(await json("pairing/start", "POST", {})),
     approveDevice: (id: string, code: string) => change("approve", { id, code }),
