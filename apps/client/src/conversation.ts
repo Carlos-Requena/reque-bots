@@ -27,9 +27,20 @@ export interface Conversation {
   error: string;
 }
 
+export function cleanLegacyVoiceText(content: string): string {
+  const start = content.trimStart();
+  if (!/^\[EMOTION\]/i.test(start)) {
+    if (!/^\[JP\]/i.test(start)) return content;
+    const end = start.indexOf("\n");
+    if (end < 0 || !/^\[ES\]/i.test(start.slice(end + 1).trimStart())) return content;
+  }
+  const subtitle = voiceSubtitle(content);
+  return subtitle && subtitle !== content ? subtitle : "(no output)";
+}
+
 export function cleanMessage(message: MessageRecord): MessageRecord {
   if (message.role !== "assistant") return message;
-  const content = voiceSubtitle(message.content);
+  const content = cleanLegacyVoiceText(message.content);
   return content === message.content ? message : { ...message, content };
 }
 

@@ -4,7 +4,7 @@ import {
   Files, Mail, Monitor, PanelsTopLeft, Wrench
 } from "lucide-react";
 import {
-  BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS, voiceSubtitle,
+  BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
   PageArtifactSchema, type PageArtifact, CameoArtifactSchema, GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
   type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
@@ -13,7 +13,7 @@ import { FileCard, GeneratedChip } from "./ChatFiles.js";
 import { BotMark } from "./Avatar.js";
 import { Faces } from "./Groups.js";
 import { MermaidViewer } from "./MermaidViewer.js";
-import type { Conversation } from "./conversation.js";
+import { cleanLegacyVoiceText, type Conversation } from "./conversation.js";
 import type { Workspace } from "./useWorkspace.js";
 
 type Message = Conversation["messages"][number];
@@ -80,7 +80,7 @@ function parseAction(part: Segment) {
 
 export function splitAssistantText(text: string): Segment[] {
   const parts: Segment[] = [];
-  const lines = voiceSubtitle(text).split(/\r?\n/);
+  const lines = cleanLegacyVoiceText(text).split(/\r?\n/);
   let start = 0;
   let fence: { marker: string; info: string; line: number } | undefined;
   for (const [index, line] of lines.entries()) {
@@ -193,11 +193,16 @@ function shorten(text: string, limit: number) {
   return text.length > limit ? text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "") + "…" : text;
 }
 
+function compactReply(reply: string) {
+  const data = parseOutput(reply);
+  return data && typeof data === "object" ? structuredSummary(data) : cleanLegacyVoiceText(reply);
+}
+
 function CameoCard({ cameo, w, compact }: { cameo: CameoArtifact; w: Workspace; compact?: boolean }) {
   const [expanded, toggle] = useState(false);
   const guest = w.bots.find((bot) => bot.id === cameo.targetBotId);
   const limit = compact ? 220 : 500;
-  const reply = compact ? readableOutput(voiceSubtitle(cameo.reply)) : cameo.reply;
+  const reply = compact ? compactReply(cameo.reply) : cameo.reply;
   const duration = (cameo.durationMs / 1000).toFixed(1) + "s";
   return (
     <article className="cameo-card">
@@ -429,21 +434,33 @@ export function activitySummary(message: Message, bots: Workspace["bots"]) {
 
 function plainText(value: unknown) {
   if (typeof value !== "string") return "";
-  return value.split(/(?:^|\n)\s*(?:```json\b|\[|\{)|\{\s*"[^"]+"\s*:/i, 1)[0]?.trim() ?? "";
+  const lines: string[] = [];
+  for (const line of value.slice(0, 8192).split("\n")) {
+    const text = line.trim();
+    if (!text) continue;
+    if (text.startsWith("```") || text.startsWith("~~~")) break;
+    let end = 0;
+    while (end < text.length && text[end] !== "{" && text[end] !== "[") end++;
+    if (end) lines.push(text.slice(0, end).trimEnd());
+    if (end < text.length) break;
+  }
+  return lines.join("\n");
 }
 
-function readableOutput(output: string) {
+function parseOutput(output: string): unknown {
   const text = output.trim();
-  if (!text.startsWith("{") && !text.startsWith("[") && !text.startsWith('"')) return plainText(text);
-  let data: unknown;
+  if (!text.startsWith("{") && !text.startsWith("[") && !text.startsWith('"')) return;
   try {
-    data = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
-    return plainText(text);
+    return;
   }
-  if (!data || typeof data !== "object") return plainText(data);
+}
+
+function structuredSummary(data: object) {
+  if (Array.isArray(data)) return "Structured response · " + data.length + (data.length === 1 ? " item" : " items");
   const fields = new Map<string, unknown>(Object.entries(data));
-  for (const key of ["summary", "message", "reply", "title", "error"]) {
+  for (const key of ["summary", "message", "reply", "title", "error", "status", "note"]) {
     const value = plainText(fields.get(key));
     if (value) return value;
   }
@@ -451,12 +468,13 @@ function readableOutput(output: string) {
     const items = fields.get(key);
     if (Array.isArray(items)) return items.length + " " + (items.length === 1 ? key.slice(0, -1) : key);
   }
-  for (const [name, value] of fields) {
-    if (/^(kind|status|mode|prompt|type|id|nextPageToken)$|Id$/.test(name)) continue;
-    const field = plainText(value);
-    if (field) return field;
-  }
-  return "";
+  return "Structured response · " + fields.size + (fields.size === 1 ? " field" : " fields");
+}
+
+function readableOutput(output: string) {
+  const data = parseOutput(output);
+  if (data && typeof data === "object") return structuredSummary(data);
+  return plainText(data ?? output);
 }
 
 export function CallActivityItem({ message, bots }: { message: Message; bots: Workspace["bots"] }) {

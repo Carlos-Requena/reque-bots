@@ -1,7 +1,6 @@
 import { defaultCharacterSelection, useResolvedCharacter, type CharacterSelection } from "./avatar/characterSchedule.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  voiceSubtitle,
   type MessageRecord,
   type ApprovalUserAction,
   type BotProfile,
@@ -30,6 +29,7 @@ import {
 } from "./daemonClient.js";
 import {
   applyEvent,
+  cleanLegacyVoiceText,
   cleanMessage,
   resumeConversation,
   conversation,
@@ -74,7 +74,7 @@ export function latest(sessions: SessionRecord[], botId: string) {
 }
 
 function messageSnippet(message: MessageRecord) {
-  const text = message.role === "assistant" ? voiceSubtitle(message.content) : message.content;
+  const text = message.role === "assistant" ? cleanLegacyVoiceText(message.content) : message.content;
   return text.slice(0, 200);
 }
 
