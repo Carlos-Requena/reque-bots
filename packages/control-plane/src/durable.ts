@@ -39,6 +39,7 @@ import {
   ReviewKnowledgeRequestSchema,
   SendMessageRequestSchema,
   SuspendedChatTurnStateSchema,
+  voiceSubtitle,
   type AccountMemoryFact,
   type ActionRecordingEvent,
   type ApprovalRule,
@@ -152,7 +153,8 @@ import {
   formatActionReply,
   parseBotAction,
   redactActionReply,
-  type BotActionOutcome
+  type BotActionOutcome,
+  type ParsedBotAction
 } from "./chat-bridge.js";
 import {
   buildCompilePrompt,
@@ -409,6 +411,7 @@ const CHAT_ACTION_RE = /^\s*(?:sandbox|page)\./i;
 const CODE_BOT_ID = "mihari";
 const LEGACY_CODE_BOT_ID = "code";
 const INVALID_NATIVE_CALL = "The bot asked for an action that did not run: its tool call is not valid.";
+const NO_OUTPUT = "(no output)";
 const HELD_PROVIDER_FAILURE = "Provider execution failed under active response policy.";
 
 const GEN_AI_PROVIDER_NAME: Readonly<Record<SubscriptionProvider, string>> = {
@@ -420,6 +423,17 @@ const GEN_AI_PROVIDER_NAME: Readonly<Record<SubscriptionProvider, string>> = {
 function withRedactedContent(message: MessageRecord): MessageRecord {
   const content = redactActionReply(message.content);
   return { ...message, content, estimatedTokens: estimateTokens(content) };
+}
+
+function withVoiceDisplayText(message: MessageRecord, asked: ParsedBotAction): MessageRecord {
+  const content = voiceSubtitle(message.content) || NO_OUTPUT;
+  const kind = asked.kind === "action" ? asked.action.kind : undefined;
+  return {
+    ...message,
+    content,
+    estimatedTokens: estimateTokens(content),
+    ...(kind === "file_create" || kind === "page_create" ? { actionKind: kind } : {})
+  };
 }
 
 function replayedEvaluation(approval: PendingApprovalRecord): PolicyEvaluationResult {
@@ -2737,13 +2751,17 @@ export class DurableControlPlane {
       });
       const written = parseBotAction(answer.text);
       const parsed = turn.allowActions ? written : { kind: "none" as const };
-      const stored = written.kind === "none" ? reply : withRedactedContent(reply);
+      const redacted = written.kind === "none" ? reply : withRedactedContent(reply);
+      const stored =
+        turn.voice !== undefined && turn.collaborationDepth === 0
+          ? withVoiceDisplayText(redacted, written)
+          : redacted;
       if (parsed.kind !== "action" || !canAct) {
         if (parsed.kind !== "none") {
           this.reportIgnoredAction(turn, parsed.kind === "invalid");
         }
         await this.completeTurn(turn, stored, usage, true, answer.auditTarget);
-        return stored.content;
+        return redacted.content;
       }
 
       this.appendMessage(stored, () =>
@@ -3081,7 +3099,7 @@ export class DurableControlPlane {
       });
       return undefined;
     }
-    const text = outcome.text.trim().length === 0 ? "(no output)" : outcome.text;
+    const text = outcome.text.trim().length === 0 ? NO_OUTPUT : outcome.text;
     const message = this.createMessage(turn, {
       role: "tool",
       content: describeToolResult(outcome, text),

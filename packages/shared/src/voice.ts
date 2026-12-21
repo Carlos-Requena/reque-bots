@@ -157,7 +157,7 @@ export function sanitizeSpoken(text: string): string {
     .trim();
 }
 
-type Field = "emotion" | "jp" | "es" | "fence" | "none";
+type Field = "emotion" | "jp" | "es" | "none";
 
 function fieldOf(line: string): { field: Field; rest: string } | null {
   const match = /^\s*\[(EMOTION|JP|ES)\]\s*[:：]?\s*/i.exec(line);
@@ -166,13 +166,64 @@ function fieldOf(line: string): { field: Field; rest: string } | null {
   return { field: tag === "EMOTION" ? "emotion" : tag === "JP" ? "jp" : "es", rest: line.slice(match[0].length) };
 }
 
+const ACTION_FENCE_INFO = "requena-action";
+const FENCE_START = /^\s*(?:`{3}|~{3})/;
+const FENCE_LINE = /^\s*(`{3,}|~{3,})[ \t]*(.*?)\s*$/;
+
+interface Fence {
+  readonly marker: string;
+  readonly info: string;
+}
+
+interface ScannedLine {
+  readonly kind: "marker" | "fence" | "text";
+  readonly field: Field;
+  readonly text: string;
+  readonly fence?: Fence;
+}
+
+function openingFence(line: string): Fence | undefined {
+  const [, marker = "", info = ""] = FENCE_LINE.exec(line) ?? [];
+  return marker === "" || (marker.startsWith("`") && info.includes("`")) ? undefined : { marker, info };
+}
+
+function createLineScanner() {
+  let field: Field = "none";
+  let open: Fence | undefined;
+  return {
+    get field(): Field {
+      return field;
+    },
+    isFenced(line: string): boolean {
+      return open !== undefined || openingFence(line) !== undefined;
+    },
+    scan(line: string): ScannedLine {
+      if (open) {
+        const fence = open;
+        const [, marker = "", info = ""] = FENCE_LINE.exec(line) ?? [];
+        if (info === "" && marker.startsWith(fence.marker)) open = undefined;
+        return { kind: "fence", field, text: line, fence };
+      }
+      open = openingFence(line);
+      if (open) {
+        if (field === "emotion") field = "none";
+        return { kind: "fence", field, text: line, fence: open };
+      }
+      const marker = fieldOf(line);
+      if (!marker) return { kind: "text", field, text: line };
+      field = marker.field;
+      return { kind: "marker", field, text: marker.rest };
+    }
+  };
+}
+
 /**
  * Incremental parser for a streamed `[EMOTION]` / `[JP]` / `[ES]` reply. It yields the emotion once,
  * each Japanese sentence as soon as it ends (for chunked speech) and Spanish subtitle text as it
  * arrives. Text before any marker is treated as subtitles, so a bot that ignores the format still shows.
  */
 export function createVoiceReplyParser() {
-  let field: Field = "none";
+  let scanner = createLineScanner();
   let line = "";
   let spoken = "";
   let emotion = "";
@@ -197,52 +248,48 @@ export function createVoiceReplyParser() {
     return out;
   }
 
-  function closeEmotion(): VoiceReplyEvent[] {
+  function closeField(field: Field): VoiceReplyEvent[] {
+    if (field === "jp") return flushSentences(true);
     if (field !== "emotion") return [];
     const parsed = AvatarEmotionSchema.safeParse(emotion.trim().toLowerCase().split(/[\s|,]/)[0]);
     emotion = "";
     return [{ type: "emotion", emotion: parsed.success ? parsed.data : "neutral" }];
   }
 
-  function consume(text: string, atLineStart: boolean): VoiceReplyEvent[] {
-    const out: VoiceReplyEvent[] = [];
-    let rest = text;
-    if (atLineStart) {
-      const marker = fieldOf(text);
-      if (marker) {
-        sawMarker = true;
-        out.push(...closeEmotion());
-        if (field === "jp") out.push(...flushSentences(true));
-        field = marker.field;
-        rest = marker.rest;
-      }
-    }
-    if (!rest) return out;
-    if (field === "emotion") emotion += rest;
+  function consume(text: string): VoiceReplyEvent[] {
+    if (!text) return [];
+    const { field } = scanner;
+    if (field === "emotion") emotion += text;
     else if (field === "jp") {
-      spoken += rest;
-      out.push(...flushSentences(false));
-    } else if (field === "es" || !sawMarker) out.push({ type: "subtitle", text: rest });
-    return out;
+      spoken += text;
+      return flushSentences(false);
+    } else if (field === "es" || !sawMarker) return [{ type: "subtitle", text }];
+    return [];
   }
 
   let atStart = true;
-  let resume: Field = "none";
-  const partialMarker = /^\s*(?:\[[A-Za-z]*\]?\s*[:：]?\s*|`{0,2})$/;
+  const partialMarker = /^\s*(?:\[[A-Za-z]*\]?\s*[:：]?\s*|`{0,2}|~{0,2})$/;
 
   function takeLine(text: string, start: boolean): VoiceReplyEvent[] {
-    if (start && /^\s*```/.test(text)) {
-      if (field === "fence") field = resume;
-      else {
-        const out = [...closeEmotion(), ...(field === "jp" ? flushSentences(true) : [])];
-        resume = field === "emotion" ? "none" : field;
-        field = "fence";
-        return out;
-      }
-      return [];
+    if (!start) return consume(text);
+    const previous = scanner.field;
+    const scanned = scanner.scan(text);
+    if (scanned.kind === "text") return consume(text);
+    const out = closeField(previous);
+    if (scanned.kind === "marker") {
+      sawMarker = true;
+      out.push(...consume(scanned.text));
     }
-    if (field === "fence") return [];
-    return consume(text, start);
+    return out;
+  }
+
+  function isHeld(partial: string): boolean {
+    return (
+      scanner.isFenced(partial) ||
+      FENCE_START.test(partial) ||
+      partialMarker.test(partial) ||
+      fieldOf(partial)?.rest === ""
+    );
   }
 
   return {
@@ -254,15 +301,16 @@ export function createVoiceReplyParser() {
         if (newline < 0) break;
         const complete = line.slice(0, newline);
         line = line.slice(newline + 1);
-        const fenced = field === "fence" || (atStart && /^\s*```/.test(complete));
+        const fenced = atStart && scanner.isFenced(complete);
         out.push(...takeLine(complete, atStart));
         atStart = true;
-        if (fenced || field === "fence") continue;
+        if (fenced) continue;
+        const { field } = scanner;
         if (field === "jp") out.push(...flushSentences(true));
         else if (field === "es" || !sawMarker) out.push({ type: "subtitle", text: "\n" });
       }
       if (!line) return out;
-      if (atStart && (partialMarker.test(line) || (fieldOf(line) && !fieldOf(line)?.rest))) return out;
+      if (atStart && isHeld(line)) return out;
       out.push(...takeLine(line, atStart));
       atStart = false;
       line = "";
@@ -272,15 +320,25 @@ export function createVoiceReplyParser() {
       const out = line ? takeLine(line, atStart) : [];
       line = "";
       atStart = true;
-      out.push(...closeEmotion(), ...flushSentences(true));
-      field = "none";
+      out.push(...closeField(scanner.field));
+      scanner = createLineScanner();
       return out;
     }
   };
 }
 
-/** The Spanish subtitle of a stored voice reply, or the whole text when it is not in that format. */
+/**
+ * The display text of a finished voice reply: everything under `[ES]` except action blocks, or an empty
+ * string if the reply has no `[ES]`. Text that is not in the voice format comes back unchanged.
+ */
 export function voiceSubtitle(content: string): string {
-  const match = /^\s*\[ES\]\s*[:：]?\s*(.*)$/im.exec(content);
-  return match ? (match[1] ?? "").trim() : content;
+  const scanner = createLineScanner();
+  const body: string[] = [];
+  let sawMarker = false;
+  for (const line of content.split(/\r?\n/)) {
+    const { kind, field, text, fence } = scanner.scan(line);
+    if (kind === "marker") sawMarker = true;
+    if (field === "es" && fence?.info !== ACTION_FENCE_INFO) body.push(text);
+  }
+  return sawMarker ? body.join("\n").replace(/^\s*\n/, "").trimEnd() : content;
 }

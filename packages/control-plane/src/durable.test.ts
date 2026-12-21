@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DurableControlPlane,
   SqliteStore,
+  withoutPrivateFiles,
   type DurableControlPlaneOptions,
   type DurableStep,
   type DurableWorkflow
@@ -168,6 +169,73 @@ describe("voice replies", () => {
     expect(spoken.indexOf("[ES]:")).toBeLessThan(spoken.lastIndexOf("Reply to the latest message"));
     await collect(controlPlane.sendMessage(id, { content: "y ahora por escrito" }));
     expect(prompts.at(-1) ?? "").not.toContain("[JP]:");
+  });
+
+  const TAG = /\[(?:EMOTION|JP|ES)\]/;
+  const voice = { character: "azusa" } as const;
+  const streamed = (events: readonly ChatStreamEvent[]): string =>
+    events.flatMap((event) => (event.type === "text_delta" ? [event.text] : [])).join("");
+  const completed = (events: readonly ChatStreamEvent[]) =>
+    events.find((event) => event.type === "turn_completed")?.message;
+  const storedReplies = () => {
+    const raw = new DatabaseSync(databasePath, { readOnly: true });
+    const rows = raw
+      .prepare("SELECT content, estimated_tokens AS tokens FROM messages WHERE role = 'assistant' ORDER BY seq")
+      .all();
+    raw.close();
+    return rows;
+  };
+
+  it("streams the raw reply but stores and replays only its Spanish text", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    const text = "Primero, afina.\n\n- Mi grave\n- La\n\nLuego, practica.";
+    const chunks = ["[EMOTION]: happy\n[J", "P]: まず、チューニング。\n[ES]: ", text];
+    script = () => replyWith(...chunks);
+    const events = await collect(controlPlane.sendMessage(id, { content: "hola", voice }));
+    expect(streamed(events)).toBe(chunks.join(""));
+    expect(completed(events)).toMatchObject({ content: text, estimatedTokens: estimateTokens(text) });
+    expect(storedReplies()).toEqual([{ content: text, tokens: estimateTokens(text) }]);
+
+    script = () => replyWith("Vale.");
+    await collect(controlPlane.sendMessage(id, { content: "y ahora por escrito" }));
+    expect(prompts.at(-1)).toContain(text);
+    expect(prompts.at(-1)).not.toMatch(TAG);
+    expect(prompts.at(-1)).not.toContain("チューニング");
+  });
+
+  it("stores a placeholder for a voice reply without Spanish text", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    script = () => replyWith("[EMOTION]: happy\n[JP]: はい。");
+    const events = await collect(controlPlane.sendMessage(id, { content: "hola", voice }));
+    expect(completed(events)?.content).toBe("(no output)");
+    expect(storedReplies()).toEqual([
+      { content: "(no output)", tokens: estimateTokens("(no output)") }
+    ]);
+  });
+
+  it("runs the action of a voice reply, stores clean text and keeps private files hidden", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    const action = { kind: "file_create", filename: "secreto.md", format: "md", content: "Hola" };
+    const block = `\`\`\`requena-action\n${JSON.stringify(action)}\n\`\`\``;
+    const replies = [
+      `[EMOTION]: nod\n[JP]: 作ります。\n[ES]: Creo secreto.md.\n${block}`,
+      "[EMOTION]: happy\n[JP]: できました。\n[ES]: Listo."
+    ];
+    script = () => replyWith(replies.shift() ?? "");
+    const events = await collect(
+      controlPlane.sendMessage(id, { content: "hazlo", voice, acceptToolEvents: true })
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "tool_result", kind: "file_create", status: "completed" })
+    );
+    expect(streamed(events)).toContain(block);
+    expect(completed(events)?.content).toBe("Listo.");
+    expect(storedReplies().map(({ content }) => content)).toEqual(["Creo secreto.md.", "Listo."]);
+    const forGuests = controlPlane.getSession(id).messages.map(withoutPrivateFiles);
+    expect(JSON.stringify(forGuests)).not.toContain("secreto");
   });
 });
 

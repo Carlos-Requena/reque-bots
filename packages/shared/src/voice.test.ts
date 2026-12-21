@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AVATAR_EMOTIONS,
   AvatarEmotionSchema,
+  BOT_ACTION_FENCE,
   createVoiceReplyParser,
   sanitizeSpoken,
   SendMessageRequestSchema,
@@ -96,6 +97,51 @@ describe("voice reply parser", () => {
     expect(sanitizeSpoken("*笑う* 「こんにちは」😊（小声で）ね【メモ】")).toBe("笑う こんにちはねメモ");
     expect(voiceSubtitle(reply)).toBe("¡Vamos, practica en serio! Otra vez estás solo tomando té...");
     expect(voiceSubtitle("plain")).toBe("plain");
+  });
+});
+
+describe("voice reply display text", () => {
+  const spoken = "[EMOTION]: happy\n[JP]: はい。\n";
+  const action = `\`\`\`${BOT_ACTION_FENCE}\n{"kind":"plan"}\n\`\`\``;
+  const mermaid = "```mermaid\nflowchart LR\n    A --> B\n\n[JP]: --> C\n```";
+
+  it("keeps every paragraph, list and diagram under [ES]", () => {
+    const body = `Primer párrafo.\n\n- uno\n  - dos\n\n${mermaid}\n\nÚltimo párrafo.`;
+    expect(voiceSubtitle(`${spoken}[ES]: ${body}\n\n`)).toBe(body);
+    expect(voiceSubtitle(`${spoken}[ES]:\n\n${body}`)).toBe(body);
+    expect(voiceSubtitle(`${spoken}[ES]: ${body}`.replaceAll("\n", "\r\n"))).toBe(body);
+    expect(voiceSubtitle(`${spoken}[ES]:\n  ${mermaid}`)).toBe(`  ${mermaid}`);
+  });
+
+  it("drops action blocks wherever they are, but not one quoted in a longer fence", () => {
+    expect(voiceSubtitle(`${spoken}[ES]: Lo busco.\n${action}\n`)).toBe("Lo busco.");
+    expect(voiceSubtitle(`${action}\n\n${spoken}[ES]: Lo busco.`)).toBe("Lo busco.");
+    expect(voiceSubtitle(`${spoken}[ES]: Uno.\n${action}\nDos.`)).toBe("Uno.\nDos.");
+    const quoted = `\`\`\`\`md\n${action}\n[JP]: x\n\`\`\`\``;
+    expect(voiceSubtitle(`${spoken}[ES]: Así:\n${quoted}\nFin.`)).toBe(`Así:\n${quoted}\nFin.`);
+  });
+
+  it("reads markers only at line starts outside fenced blocks", () => {
+    const inline = "Escribe la etiqueta [JP]: y luego el texto.";
+    expect(voiceSubtitle(`${spoken}[ES]: ${inline}`)).toBe(inline);
+    for (const text of [inline, `Ejemplo:\n${mermaid}\n`, "~~~md\n[EMOTION]: happy\n[ES]: hola\n~~~", "  hola\n\n"])
+      expect(voiceSubtitle(text)).toBe(text);
+  });
+
+  it("is empty when a voice reply has no [ES] text", () => {
+    expect(voiceSubtitle("[EMOTION]: happy\n[JP]: はい。")).toBe("");
+    expect(voiceSubtitle("[JP]: はい。\n続き。")).toBe("");
+    expect(voiceSubtitle(`${spoken}[ES]:\n${action}`)).toBe("");
+  });
+
+  it("agrees with the streamed subtitles about fences, however the stream is split", () => {
+    const quoted = `\`\`\`\`md\n${action}\n[JP]: 秘密。\n\`\`\`\``;
+    const text = `${spoken}[ES]: Uno.\n${quoted}\n~~~sh\n[JP]: 秘密。\n~~~\nDos.`;
+    for (const sizes of [[1], [2, 3], [7, 1, 4], [1000]]) {
+      const events = run(split(text, sizes));
+      expect(events.filter((e) => e.type === "say")).toEqual([{ type: "say", text: "はい。" }]);
+      expect(events.flatMap((e) => (e.type === "subtitle" ? [e.text] : [])).join("")).toBe("Uno.\nDos.");
+    }
   });
 });
 
