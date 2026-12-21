@@ -2404,13 +2404,18 @@ export class DurableControlPlane {
   }
 
   getToday(): TodaySnapshot {
+    const sinceIso = new Date(this.now().getTime() - 6 * 86_400_000).toISOString().slice(0, 10) + "T00:00:00.000Z";
+    const routines = this.store.getRoutineSummary();
     return buildTodaySnapshot({
       generatedAtIso: this.nowIso(),
       unreadNotifications: this.notifications.countUnread(),
       pendingApprovals: this.listApprovals("pending"),
       pages: this.listPages(),
       recentNotifications: this.notifications.list({ limit: TODAY_NOTIFICATIONS }),
-      watches: this.watches.list()
+      watches: this.watches.list(),
+      activitySeries: this.store.listDailyMessageCounts(sinceIso).map(({ day, ...counts }) => ({ label: day, ...counts })),
+      activeRoutineCount: routines.activeCount,
+      ...(routines.nextRunAtIso === undefined ? {} : { nextRoutineAtIso: routines.nextRunAtIso })
     });
   }
 

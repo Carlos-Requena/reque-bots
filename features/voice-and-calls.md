@@ -28,9 +28,9 @@ Other 3D models use Azusa's voice.
 
 ## In chat
 
-- Tap **Call** in the header to check the Mac's voice engines and request microphone access. The [saved companion](ralsei-3d-and-animated-bots.md) fills the screen, shows the reply's emotion and offers with `Ofrecer.mp4` while this bot waits for an approval. The current Spanish subtitle appears above the spoken Japanese line.
+- Tap **Call** in the header to check the Mac's voice engines and request microphone access. The [saved companion](ralsei-3d-and-animated-bots.md) fills the screen, shows the reply's emotion and offers with `Ofrecer.mp4` while this bot waits for an approval. The current Spanish subtitle appears above the spoken Japanese line, with a **JP** toggle to show or hide the Japanese captions.
 - **Mute** pauses listening. **Type** mutes the mic until you close the keyboard, restoring the previous mute setting. **Interrupt** stops the current reply. **End call** or Escape returns to chat.
-- Expand **Activity** for this conversation's pending approvals and five latest tool results or handoffs. It opens alongside the companion on wide desktops.
+- Expand **Activity** for this conversation's pending approvals and five latest tool results or handoffs. It opens alongside the companion on wide desktops. Rich tool artifacts render compact cards (consulted bot cameos, plans, choices enabled only while listening, pages, files and diagrams), generic tool outputs show readable summaries with raw JSON tucked inside closed **Technical details**, and the collapsed header shows a human summary.
 - Tap the composer microphone to dictate, then tap Stop to insert the transcript at the cursor or replace the selection. Review the draft before sending. Cancel discards the recording. Dictation only requires Whisper.
 
 ## Engines

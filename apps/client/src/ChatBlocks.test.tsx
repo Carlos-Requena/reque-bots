@@ -305,6 +305,15 @@ describe("call tool summaries", () => {
   });
 });
 
+describe("integrated voice cleanup", () => {
+  it("preserves multiline Spanish replies with mermaid and turns degraded envelopes into (no output)", () => {
+    const multiline = "[EMOTION]: happy\n[JP]: はい。\n[ES]: Primer párrafo.\n\n- Uno\n- Dos\n```mermaid\nflowchart LR\n  A --> B\n```";
+    expect(cleanLegacyVoiceText(multiline)).toBe("Primer párrafo.\n\n- Uno\n- Dos\n```mermaid\nflowchart LR\n  A --> B\n```");
+    expect(cleanLegacyVoiceText("[EMOTION]: neutral\n[JP]: はい。")).toBe("(no output)");
+    expect(splitAssistantText(multiline).map((part) => part.kind)).toEqual(["text", "mermaid"]);
+  });
+});
+
 describe("generated artifacts", () => {
   const { session } = sampleConversation().thread;
   const turnId = "turn";

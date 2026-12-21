@@ -235,7 +235,7 @@ const ARTIFACT_ACTION_ENTRIES = [
   '- [files, read] {"kind":"file_create","filename":"<name>.md","title":"<optional>","format":"md","content":"<full text>"} Saves a downloadable file for the owner. Formats: md, csv, txt, json, or pdf (plain text on A4 pages).'
 ] as const;
 const PAGE_CREATE_ENTRY =
-  '- [pages, read] {"kind":"page_create","title":"<title>","summary":"<optional>","icon":"<optional name>","pinnedToToday":true,"blocks":[{"id":"todo","kind":"checklist","items":[{"id":"1","text":"<item>","done":false}]}]} Creates a page of yours, pinned to the daily view of the owner if asked. Other blocks: markdown (markdown), metric (label, value), table (columns, rows), chart (chartType bar, line, or donut, series: label, value), tabs (tabs: id, label, rows: label, value). No action buttons, HTML, images, or URLs.';
+  '- [pages, read] {"kind":"page_create","title":"<title>","summary":"<optional>","icon":"<optional name>","pinnedToToday":true,"blocks":[{"id":"todo","kind":"checklist","items":[{"id":"1","text":"<item>","done":false}]}]} Creates a page of yours, pinned to the daily view of the owner if asked. Other blocks: markdown (markdown), metric (label, value), table (columns, rows), chart (chartType bar, line, donut, or combo with secondarySeries matching series length and optional primaryLabel/secondaryLabel; series: label, value), tabs (tabs: id, label, rows: label, value). No action buttons, HTML, images, or URLs (request action buttons and optional description via page_update).';
 const PAGE_BUTTON_REFUSED =
   "A new page cannot hold action buttons. Create it without them, then ask the owner for each one with page_update.";
 const MAX_LISTED_BOTS = 12;
