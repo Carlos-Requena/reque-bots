@@ -28,6 +28,9 @@ export interface NativeTool {
   readonly toAction: (toolArguments: Readonly<Record<string, unknown>>) => ActionTemplate;
 }
 
+const PAGE_BLOCKS_HELP =
+  "Blocks, each with a unique id: markdown (markdown), metric (label, value, tone), table (columns, rows), checklist (items: id, text, done), chart (chartType bar, line, or donut, series: label, value), tabs (tabs: id, label, rows: label, value). Plain text only, without HTML, images, or URLs.";
+
 const text = (description: string): JsonSchema => ({ type: "string", description });
 const object = (properties: Readonly<Record<string, JsonSchema>>, required: readonly string[]): JsonSchema => ({
   type: "object",
@@ -191,6 +194,33 @@ export const PAGE_TOOL: NativeTool = builtIn(
     ["pageId", "blockId", "comment"]
   )
 );
+
+/** Creates a page of the bot. Unlike a page update, it needs no approval, because it changes nothing. */
+export const PAGE_CREATE_TOOL: NativeTool = builtIn(
+  "page_create",
+  "page_create",
+  "Create a page for the owner, optionally pinned to their daily view. It cannot hold action buttons.",
+  object(
+    {
+      title: text("Plain-text title."),
+      summary: text("Plain-text summary."),
+      icon: { type: "string", pattern: "^[a-z0-9_-]{1,32}$", description: "Icon name, such as cart." },
+      pinnedToToday: { type: "boolean", description: "Whether the daily view shows the page." },
+      blocks: { type: "array", maxItems: 100, items: { type: "object" }, description: PAGE_BLOCKS_HELP }
+    },
+    ["title", "blocks"]
+  )
+);
+
+/** Checks one of the watches in `watchIds`, which the owner configured for the bot. */
+export function webWatchTool(watchIds: readonly string[]): NativeTool {
+  return builtIn(
+    "web_watch",
+    "web_watch",
+    "Check a web page that the owner watches, and get its current text and latest change.",
+    object({ watchId: { type: "string", enum: watchIds, description: "Id of the watch." } }, ["watchId"])
+  );
+}
 
 /** Names an MCP tool by its position, because server and tool names may not fit a function name. */
 export function mcpTool(

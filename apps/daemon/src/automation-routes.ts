@@ -14,6 +14,7 @@ import {
   SetProactivityRequestSchema,
   SkillFilterSchema,
   SyncSkillRequestSchema,
+  ToggleChecklistItemRequestSchema,
   TriggerPageActionRequestSchema
 } from "@requena-bots/shared";
 import { json, param, route, type Route } from "./routing.js";
@@ -187,8 +188,16 @@ export function createPageRoutes(controlPlane: DurableControlPlane): readonly Ro
       controlPlane.deletePage(param(context, "id"));
       return json({ deleted: true });
     }),
-    route("POST", "/api/pages/:id/refresh", (context) =>
-      json(controlPlane.refreshPage(param(context, "id")))
+    route("POST", "/api/pages/:id/refresh", async (context) =>
+      json(await controlPlane.refreshPage(param(context, "id")))
+    ),
+    route("POST", "/api/pages/:id/checklist", async (context) =>
+      json(
+        controlPlane.togglePageChecklistItem(
+          param(context, "id"),
+          parseInput(ToggleChecklistItemRequestSchema, await context.readBody())
+        )
+      )
     ),
     route("POST", "/api/pages/:id/blocks/:blockId/comment", async (context) =>
       json(

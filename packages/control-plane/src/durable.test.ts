@@ -1615,6 +1615,7 @@ describe("observability", () => {
     ["echo sk-proj-abcdefghijklmnop", "sk-proj-abcdefghijklmnop"],
     ["echo ghp_abcdefghijklmnopqrstuv", "ghp_abcdefghijklmnopqrstuv"],
     ["echo eyJhbGciOi.eyJzdWIiOi.c2lnbmF0", "eyJhbGciOi"],
+    ["id=x-eyJ-eyJhbGciOi.eyJzdWIiOi.c2lnbmF0", "eyJhbGciOi"],
     ["-----BEGIN RSA PRIVATE KEY-----\nMIIEsecret\n-----END RSA PRIVATE KEY-----", "MIIEsecret"],
     ["-----BEGIN PRIVATE KEY-----\nMIIEcutoff", "MIIEcutoff"]
   ])("redacts secrets from %j", (text, secret) => {
@@ -1630,7 +1631,7 @@ describe("observability", () => {
     );
     expect(redactSecrets(ordinary)).toContain("ls -la && echo");
     const startedAt = performance.now();
-    for (const unit of ["a://", "token", "-", "password=", "eyJaaaaa.", "https://a:"]) {
+    for (const unit of ["a://", "token", "-", "password=", "eyJaaaaa.", "-eyJ", "https://a:"]) {
       redactSecrets(unit.repeat(200_000));
     }
     expect(performance.now() - startedAt).toBeLessThan(3_000);

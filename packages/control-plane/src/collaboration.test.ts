@@ -550,7 +550,7 @@ describe("serializeCameo", () => {
 });
 
 describe("reserved server ids", () => {
-  it.each(["files", "bots"])("never registers, calls, lists, or discovers a server named %s", async (id) => {
+  it.each(["files", "bots", "pages", "watches"])("never registers, calls, lists, or discovers a server named %s", async (id) => {
     const controlPlane = open();
     expect(() => controlPlane.registerMcpServer({ ...LINEAR, id })).toThrow(`'${id}' is reserved`);
     await expect(

@@ -1,7 +1,11 @@
 import {
+  classifyMcpTool,
   CommentOnPageBlockRequestSchema,
   CreatePageRequestSchema,
+  DEFAULT_OWNER_USER,
+  McpApprovalParametersSchema,
   PatchPageRequestSchema,
+  ToggleChecklistItemRequestSchema,
   TriggerPageActionRequestSchema,
   type CommentOnPageBlockRequest,
   type CreatePageRequest,
@@ -10,13 +14,28 @@ import {
   type PageActionResult,
   type PageBlock,
   type PageCommentRecord,
+  type PageDataBinding,
   type PageRecord,
   type PatchPageRequest,
+  type PendingApprovalRecord,
   type RoutineRunRecord,
-  type TriggerPageActionRequest
+  type TodaySnapshot,
+  type ToggleChecklistItemRequest,
+  type TriggerPageActionRequest,
+  type WebWatchRecord
 } from "@requena-bots/shared";
+import { canonicalJson } from "./canonical.js";
 import { controlPlaneCorrelation, newId, type GovernanceContext } from "./context.js";
 import { ControlPlaneError, parseInput } from "./errors.js";
+import { toInertPageText } from "./inert-text.js";
+import { describeMcpResult } from "./text.js";
+import { describeToday } from "./today.js";
+import { describeWatch } from "./web-watch.js";
+
+const MAX_REFRESHED_CHARS = 20_000;
+const REUSE_APPROVAL_MS = 30 * 60 * 1000;
+
+type McpReadBinding = Extract<PageDataBinding, { kind: "mcp_read" }>;
 
 export interface PageLibraryDeps {
   readonly context: GovernanceContext;
@@ -27,6 +46,8 @@ export interface PageLibraryDeps {
     serverId: string,
     request: InvokeMcpToolRequest
   ) => Promise<McpInvocationOutcome>;
+  readonly getWatch: (id: string) => WebWatchRecord;
+  readonly readToday: () => TodaySnapshot;
 }
 
 /**
@@ -37,6 +58,12 @@ export interface PageLibraryDeps {
  * - An action button has no authority of its own. A routine starts under the same quotas as any
  *   other run, and a tool call goes through the MCP gateway as the bot of the page. If that asks for
  *   an approval, trigger the button again with the returned ids once the owner has decided.
+ * - `refresh` fills the `markdown` block of a data binding from its source, as inert text. An MCP source
+ *   must be a tool registered as read-only, and runs through the gateway as the bot of the page. If an
+ *   `ask_first` rule matches it, the refresh fails until the owner allows the pending approval, and the
+ *   next refresh within 30 minutes uses it. A watch must belong to the bot of the page. If the page or
+ *   its binding changes while the source answers, nothing is stored. Without a binding, a refresh only
+ *   updates `lastRefreshedAtIso`.
  */
 export class PageLibrary {
   constructor(private readonly deps: PageLibraryDeps) {}
@@ -84,6 +111,10 @@ export class PageLibrary {
         title: patch.title ?? current.title,
         summary: patch.summary ?? current.summary,
         blocks: patch.blocks ?? current.blocks,
+        pinnedToToday: patch.pinnedToToday ?? current.pinnedToToday,
+        icon: patch.icon === undefined ? current.icon : (patch.icon ?? undefined),
+        dataBinding:
+          patch.dataBinding === undefined ? current.dataBinding : (patch.dataBinding ?? undefined),
         version: current.version + 1,
         updatedAtIso: this.nowIso()
       };
@@ -103,14 +134,139 @@ export class PageLibrary {
     });
   }
 
-  refresh(id: string): PageRecord {
+  toggleChecklistItem(id: string, input: ToggleChecklistItemRequest): PageRecord {
+    const { blockId, itemId, done } = parseInput(ToggleChecklistItemRequestSchema, input);
     const { store } = this.deps.context;
     return store.transaction(() => {
-      const next: PageRecord = { ...this.get(id), lastRefreshedAtIso: this.nowIso() };
+      const page = this.get(id);
+      const block = this.requireBlock(page, blockId);
+      if (block.kind !== "checklist") {
+        throw new ControlPlaneError("invalid", `Block '${blockId}' is not a checklist.`);
+      }
+      if (!block.items.some((item) => item.id === itemId)) {
+        throw new ControlPlaneError("not_found", `Checklist '${blockId}' has no item '${itemId}'.`);
+      }
+      const updatedBlock: PageBlock = {
+        ...block,
+        items: block.items.map((item) => (item.id === itemId ? { ...item, done } : item))
+      };
+      const next = this.replaceBlock(page, updatedBlock);
       store.updatePage(next);
-      this.audit(`Refreshed page '${id}'.`);
+      this.audit(
+        `Marked item '${itemId}' of checklist '${blockId}' on page '${id}' as ${done ? "done" : "open"}.`
+      );
       return next;
     });
+  }
+
+  async refresh(id: string): Promise<PageRecord> {
+    const { store } = this.deps.context;
+    const page = this.get(id);
+    const { dataBinding } = page;
+    if (dataBinding === undefined) {
+      return store.transaction(() => {
+        const next: PageRecord = { ...this.get(id), lastRefreshedAtIso: this.nowIso() };
+        store.updatePage(next);
+        this.audit(`Refreshed page '${id}'.`);
+        return next;
+      });
+    }
+    this.requireMarkdownBlock(page, dataBinding.targetBlockId);
+    const markdown = toInertPageText(
+      await this.readSource(page, dataBinding),
+      MAX_REFRESHED_CHARS
+    );
+    return store.transaction(() => {
+      const current = this.get(id);
+      const isSameBinding =
+        current.dataBinding !== undefined &&
+        canonicalJson(current.dataBinding) === canonicalJson(dataBinding);
+      if (!isSameBinding) {
+        throw new ControlPlaneError("conflict", "The page changed while it was being refreshed.");
+      }
+      const block = this.requireMarkdownBlock(current, dataBinding.targetBlockId);
+      const next: PageRecord = {
+        ...this.replaceBlock(current, { ...block, markdown }),
+        lastRefreshedAtIso: this.nowIso()
+      };
+      store.updatePage(next);
+      this.audit(
+        `Refreshed block '${block.id}' of page '${id}' from ${dataBinding.kind} to version ${next.version}.`
+      );
+      return next;
+    });
+  }
+
+  private async readSource(page: PageRecord, binding: PageDataBinding): Promise<string> {
+    switch (binding.kind) {
+      case "mcp_read":
+        return this.readTool(page, binding);
+      case "web_watch": {
+        const watch = this.deps.getWatch(binding.watchId);
+        if (watch.botId !== page.botId) {
+          throw new ControlPlaneError("forbidden", "A page can only show watches of its own bot.");
+        }
+        return describeWatch(watch);
+      }
+      case "today_summary":
+        return describeToday(this.deps.readToday());
+    }
+  }
+
+  private async readTool(page: PageRecord, binding: McpReadBinding): Promise<string> {
+    const { serverId, toolName, skillId } = binding;
+    const toolArguments = binding.arguments ?? {};
+    const tool = this.deps.context.store
+      .getMcpServer(serverId)
+      ?.tools.find(({ name }) => name === toolName);
+    if (tool === undefined || classifyMcpTool(tool) !== "read") {
+      throw new ControlPlaneError(
+        "forbidden",
+        `A page can only refresh from a registered read-only tool, and '${serverId}.${toolName}' is not one.`
+      );
+    }
+    const sessionId = this.deps.openSession(page);
+    const open = this.findOpenApproval(sessionId, page.botId, binding);
+    const outcome = await this.deps.invoke(serverId, {
+      sessionId,
+      turnId: open?.turnId ?? newId("turn"),
+      toolCallId: open?.toolCallId ?? newId("call"),
+      botId: page.botId,
+      toolName,
+      arguments: toolArguments,
+      skillId
+    });
+    if (outcome.status !== "completed") {
+      throw new ControlPlaneError(
+        "forbidden",
+        `This read waits for approval '${outcome.approval.id}'. Refresh again after you allow it.`
+      );
+    }
+    return describeMcpResult(outcome.result);
+  }
+
+  private findOpenApproval(
+    sessionId: string,
+    botId: string,
+    { serverId, toolName, arguments: toolArguments = {} }: McpReadBinding
+  ): PendingApprovalRecord | undefined {
+    const { store, now } = this.deps.context;
+    return store
+      .listOpenApprovals(
+        {
+          sessionId,
+          botId,
+          actionKey: `mcp.${serverId}.${toolName}`,
+          originatingUser: DEFAULT_OWNER_USER
+        },
+        new Date(now().getTime() - REUSE_APPROVAL_MS).toISOString()
+      )
+      .find(({ parameters }) => {
+        const asked = McpApprovalParametersSchema.safeParse(parameters).data;
+        return (
+          asked !== undefined && canonicalJson(asked.arguments) === canonicalJson(toolArguments)
+        );
+      });
   }
 
   commentOnBlock(id: string, blockId: string, input: CommentOnPageBlockRequest): PageRecord {
@@ -176,6 +332,26 @@ export class PageLibrary {
       skillId: action.skillId
     });
     return { kind: "invoke_mcp", ...ids, outcome };
+  }
+
+  private replaceBlock(page: PageRecord, updatedBlock: PageBlock): PageRecord {
+    return {
+      ...page,
+      blocks: page.blocks.map((block) => (block.id === updatedBlock.id ? updatedBlock : block)),
+      version: page.version + 1,
+      updatedAtIso: this.nowIso()
+    };
+  }
+
+  private requireMarkdownBlock(
+    page: PageRecord,
+    blockId: string
+  ): Extract<PageBlock, { kind: "markdown" }> {
+    const block = this.requireBlock(page, blockId);
+    if (block.kind !== "markdown") {
+      throw new ControlPlaneError("invalid", `Block '${blockId}' is not a markdown block.`);
+    }
+    return block;
   }
 
   private requireBlock(page: PageRecord, blockId: string): PageBlock {

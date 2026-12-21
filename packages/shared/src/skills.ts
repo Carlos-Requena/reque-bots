@@ -39,7 +39,8 @@ function checkSkillScope(
 
 /**
  * `contentHash` is computed by the control plane, never by a client. `version` increases only when
- * the content changes. A copy synced from the team catalog keeps its source in `syncedFromSkillId`.
+ * the content changes. A copy synced from the team catalog keeps its source in `syncedFromSkillId`, and
+ * a skill installed from the Daily Skills Pack has `template:<template id>` there.
  */
 export const SkillRecordSchema = SkillContentSchema.extend({
   id: IdSchema,

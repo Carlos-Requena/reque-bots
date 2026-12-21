@@ -218,15 +218,11 @@ export const sendPinnedRequest: EgressTransport = ({
     request.end(body);
   });
 
-/**
- * The only way out of the control plane. It parses the destination, resolves its host once, refuses
- * it before any connection if a single address is not public, and hands the pinned addresses to the
- * transport. Redirects and compressed answers are rejected, whatever the transport let through.
- */
-export async function sendEgress(
-  settings: EgressSettings,
-  request: EgressRequest
-): Promise<Response> {
+function isRedirect({ status }: Response): boolean {
+  return status >= 300 && status < 400;
+}
+
+async function sendPinned(settings: EgressSettings, request: EgressRequest): Promise<Response> {
   const { url, host } = parseEgressUrl(request.url, settings.allowLoopback);
   const addresses = await pinAddresses(settings, host, request.signal);
   let response: Response;
@@ -238,15 +234,34 @@ export async function sendEgress(
   } catch (error) {
     throw new ControlPlaneError("upstream_failed", describeError(error));
   }
-  if (response.redirected || (response.status >= 300 && response.status < 400)) {
-    await response.body?.cancel();
-    throw new ControlPlaneError("forbidden", "The destination answered with a redirect.");
+  if (response.redirected) {
+    return refuseRedirect(response);
   }
-  if ((response.headers.get("content-encoding") ?? "identity").toLowerCase() !== "identity") {
+  const encoding = response.headers.get("content-encoding") ?? "identity";
+  if (!isRedirect(response) && encoding.toLowerCase() !== "identity") {
     await response.body?.cancel();
     throw new ControlPlaneError("upstream_failed", "The destination sent a compressed answer.");
   }
   return response;
+}
+
+async function refuseRedirect(response: Response): Promise<never> {
+  await response.body?.cancel();
+  throw new ControlPlaneError("forbidden", "The destination answered with a redirect.");
+}
+
+/**
+ * The only way out of the control plane. It parses the destination, resolves its host once, refuses
+ * it before any connection if a single address is not public, and hands the pinned addresses to the
+ * transport. Redirects and compressed answers are rejected, whatever the transport let through.
+ * Only `GovernedEgressClient` follows a redirect.
+ */
+export async function sendEgress(
+  settings: EgressSettings,
+  request: EgressRequest
+): Promise<Response> {
+  const response = await sendPinned(settings, request);
+  return isRedirect(response) ? refuseRedirect(response) : response;
 }
 
 /** Rejects as soon as `signal` aborts, even if `work` ignores the signal. */
@@ -306,4 +321,82 @@ export async function readBoundedText(
     text += chunk;
   }
   return text;
+}
+
+/** `allowedHosts` bounds the first URL and every redirect. `signal` cancels at any point. */
+export interface GovernedTextRequest {
+  readonly url: string;
+  readonly allowedHosts: readonly string[];
+  readonly headers: Readonly<Record<string, string>>;
+  readonly maxBytes: number;
+  readonly timeoutMs: number;
+  readonly signal: AbortSignal;
+}
+
+const MAX_REDIRECTS = 3;
+const TEXT_CONTENT_TYPE_RE = /^(?:text\/|application\/(?:[a-z0-9.+-]+\+)?(?:json|xml)\b)/i;
+
+/**
+ * Reads public text over HTTPS with GET. Every hop, the first URL and at most three redirects, is
+ * parsed again, must be on `allowedHosts`, and gets its own DNS lookup, public-address check, and
+ * pinned connection. An answer that is not a successful one, not text, or larger than `maxBytes` fails.
+ */
+export class GovernedEgressClient {
+  constructor(private readonly settings: EgressSettings) {}
+
+  async getText(request: GovernedTextRequest): Promise<string> {
+    const timeout = AbortSignal.timeout(request.timeoutMs);
+    const signal = AbortSignal.any([timeout, request.signal]);
+    try {
+      const response = await this.follow(request, signal);
+      return await readBoundedText(response, request.maxBytes, signal);
+    } catch (error) {
+      if (timeout.aborted) {
+        throw new ControlPlaneError("upstream_failed", "The destination took too long to answer.");
+      }
+      throw error instanceof ControlPlaneError
+        ? error
+        : new ControlPlaneError("upstream_failed", describeError(error));
+    }
+  }
+
+  private async follow(
+    { url: firstUrl, allowedHosts, headers }: GovernedTextRequest,
+    signal: AbortSignal
+  ): Promise<Response> {
+    let url = firstUrl;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      const target = parseEgressUrl(url, this.settings.allowLoopback);
+      if (!allowedHosts.includes(target.host)) {
+        throw new EgressDestinationError("forbidden", `'${target.host}' is not an allowed host.`);
+      }
+      const response = await sendPinned(this.settings, { url: target.url, method: "GET", headers, signal });
+      if (!isRedirect(response)) {
+        return this.requireText(response);
+      }
+      await response.body?.cancel();
+      const location = response.headers.get("location");
+      if (location === null || !URL.canParse(location, target.url)) {
+        throw new ControlPlaneError("upstream_failed", "The destination sent an unusable redirect.");
+      }
+      const next = new URL(location, target.url);
+      next.hash = "";
+      url = next.href;
+    }
+    throw new ControlPlaneError("upstream_failed", "The destination redirects too many times.");
+  }
+
+  private async requireText(response: Response): Promise<Response> {
+    const contentType = response.headers.get("content-type");
+    const refusal = !response.ok
+      ? `The destination answered with HTTP ${response.status}.`
+      : contentType !== null && !TEXT_CONTENT_TYPE_RE.test(contentType)
+        ? "The destination did not answer with text."
+        : undefined;
+    if (refusal === undefined) {
+      return response;
+    }
+    await response.body?.cancel();
+    throw new ControlPlaneError("upstream_failed", refusal);
+  }
 }

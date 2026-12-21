@@ -22,8 +22,10 @@ import {
   createNativeToolset,
   MAX_NATIVE_TOOLS,
   mcpTool,
+  PAGE_CREATE_TOOL,
   PAGE_TOOL,
-  SANDBOX_TOOL
+  SANDBOX_TOOL,
+  webWatchTool
 } from "./native-tools.js";
 
 const LINEAR: CreateMcpServerRequest = {
@@ -177,7 +179,9 @@ describe("native tool definitions", () => {
     ...ARTIFACT_TOOLS,
     ...collaborationTools(["mio"]),
     SANDBOX_TOOL,
-    PAGE_TOOL
+    PAGE_TOOL,
+    PAGE_CREATE_TOOL,
+    webWatchTool(["w"])
   ]);
   const samples: Readonly<Record<string, Record<string, unknown>>> = {
     ui_mermaid: { code: "flowchart TD\n  A --> B", title: "T", caption: "C" },
@@ -191,7 +195,15 @@ describe("native tool definitions", () => {
     ask_bot: { targetBotId: "mio", question: "Why?" },
     delegate_to_bot: { targetBotId: "mio", task: "Do it.", context: "C" },
     sandbox_exec: { argv: ["ls"], timeoutSeconds: 5 },
-    page_update: { pageId: "p", blockId: "b", comment: "C", updatedBlock: {} }
+    page_update: { pageId: "p", blockId: "b", comment: "C", updatedBlock: {} },
+    page_create: {
+      title: "T",
+      summary: "S",
+      icon: "cart",
+      pinnedToToday: true,
+      blocks: [{ id: "a", kind: "checklist", items: [{ id: "1", text: "Milk", done: false }] }]
+    },
+    web_watch: { watchId: "w" }
   };
 
   it("describes exactly the fields that each action accepts and requires", () => {
@@ -265,6 +277,7 @@ describe("native tool calls in a chat", () => {
       "file_create",
       "ask_bot",
       "delegate_to_bot",
+      "page_create",
       "mcp_0_linear_list_issues",
       "mcp_1_linear_create_issue"
     ]);

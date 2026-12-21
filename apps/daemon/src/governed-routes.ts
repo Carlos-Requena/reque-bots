@@ -42,19 +42,32 @@ const GOVERNED_GROUPS: ReadonlySet<string> = new Set([
   "provider-endpoints",
   "integrations",
   "google",
-  "files"
+  "files",
+  "today",
+  "notifications",
+  "watches"
 ]);
+const GOVERNED_MEMORY_PATHS: ReadonlySet<string> = new Set(["search", "proposals", "distill"]);
+const BOT_MEMORY_ENTRY_SEGMENTS = 6;
 
 /**
  * Tells whether a decoded path belongs to a privileged route group: sandboxes, MCP, vault, hooks,
- * approval rules, skills, routines, pages, generated files, Google, or proactivity, which includes the
- * proactivity routes of a bot. These need a bearer token even on loopback, because any local process can reach them.
+ * approval rules, skills, routines, pages, generated files, Google, the daily view, notifications, web
+ * watches, or proactivity, which includes the proactivity routes of a bot. So does memory search, its
+ * proposals and distillation, and a single bot memory entry. These need a bearer token even on loopback,
+ * because any local process can reach them.
  */
 export function isGovernedPath(segments: readonly string[]): boolean {
-  const [, api, group = "", , subgroup] = segments;
+  const [, api, group = "", section = "", subgroup] = segments;
+  const isGovernedMemory =
+    group === "memory" &&
+    (GOVERNED_MEMORY_PATHS.has(section) ||
+      (section === "bots" && segments.length >= BOT_MEMORY_ENTRY_SEGMENTS));
   return (
     api === "api" &&
-    (GOVERNED_GROUPS.has(group) || (group === "bots" && subgroup === "proactivity"))
+    (GOVERNED_GROUPS.has(group) ||
+      isGovernedMemory ||
+      (group === "bots" && subgroup === "proactivity"))
   );
 }
 

@@ -68,6 +68,7 @@ import {
   type DaemonConfig,
   type TlsCredentials
 } from "./config.js";
+import { createDailyRoutes } from "./daily-routes.js";
 import { DockerCliTransport } from "./docker-transport.js";
 import { createFileRoutes } from "./file-routes.js";
 import { createGoogleRoutes } from "./google-routes.js";
@@ -114,8 +115,8 @@ import { SseWriter } from "./sse.js";
  * waive one requirement each, for tests and local development only. `maxSseQueueBytes` bounds the
  * events held for a slow SSE client before it is disconnected.
  *
- * The sandbox, MCP, vault, hook, rule, skill, routine, page, file, and proactivity routes always require a
- * configured `bearerToken`, even on loopback. A webhook delivery carries the secret of its trigger
+ * The sandbox, MCP, vault, hook, rule, skill, routine, page, file, daily view, notification, watch, and
+ * proactivity routes always require a configured `bearerToken`, even on loopback. A webhook delivery carries the secret of its trigger
  * instead. `dangerouslyAllowUnauthenticatedGovernedRoutesForTests` opens them on a daemon without
  * a token, for unit tests only. `allowStdioMcpServers` is an administrative switch, off by default:
  * a stdio MCP server runs a local command with the rights of the daemon.
@@ -622,6 +623,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     ...createRoutineRoutes(controlPlane),
     ...createProactivityRoutes(controlPlane),
     ...createPageRoutes(controlPlane),
+    ...createDailyRoutes(controlPlane),
     ...createPairingRoutes(controlPlane, disconnectRevokedDevices),
     ...createInboxRoutes(controlPlane),
     ...createFileRoutes(controlPlane)

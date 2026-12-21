@@ -7,7 +7,13 @@ import {
   MAX_GENERATED_FILE_TITLE_LENGTH
 } from "./generated-files.js";
 import { McpServerIdSchema, McpToolNameSchema } from "./mcp.js";
-import { isInertPageText } from "./pages.js";
+import {
+  isInertPageText,
+  PageBlocksSchema,
+  PageIconSchema,
+  pageText,
+  requiredPageText
+} from "./pages.js";
 import { SandboxExecCommandSchema } from "./sandbox.js";
 import { EffortSchema } from "./subscription.js";
 
@@ -23,11 +29,15 @@ export const MAX_DELEGATED_TOOL_ROUNDS = 2;
 export const UI_SERVER_ID = "ui";
 export const FILES_SERVER_ID = "files";
 export const BOTS_SERVER_ID = "bots";
+export const PAGES_SERVER_ID = "pages";
+export const WATCHES_SERVER_ID = "watches";
 /** The server ids that events of built-in actions use. No MCP server may ever take one. */
 export const RESERVED_MCP_SERVER_IDS: ReadonlySet<string> = new Set([
   UI_SERVER_ID,
   FILES_SERVER_ID,
-  BOTS_SERVER_ID
+  BOTS_SERVER_ID,
+  PAGES_SERVER_ID,
+  WATCHES_SERVER_ID
 ]);
 
 /** Mermaid diagram headers that a `mermaid` action may start with. */
@@ -293,11 +303,31 @@ export const DelegateToBotActionSchema = z
   .strict();
 export type DelegateToBotAction = z.output<typeof DelegateToBotActionSchema>;
 
+/** Creates a page that the bot owns. Its blocks are inert, and the bridge refuses action buttons. */
+export const CreatePageActionSchema = z
+  .object({
+    kind: z.literal("page_create"),
+    title: requiredPageText(200),
+    summary: pageText(2000).optional(),
+    icon: PageIconSchema.optional(),
+    pinnedToToday: z.boolean().optional(),
+    blocks: PageBlocksSchema
+  })
+  .strict();
+export type CreatePageAction = z.output<typeof CreatePageActionSchema>;
+
+/** Checks a web watch that the owner configured. It never names a URL. */
+export const WebWatchActionSchema = z
+  .object({ kind: z.literal("web_watch"), watchId: IdSchema })
+  .strict();
+export type WebWatchAction = z.output<typeof WebWatchActionSchema>;
+
 /**
  * An action that a bot asks for in a fenced `requena-action` block of its reply. It carries no
  * authority: the gateway, the sandbox, or the page library checks it again before it runs. The UI
  * kinds `mermaid`, `plan`, and `choice` only present inert content in the chat, `file_create` saves a
- * private download, and `ask_bot` and `delegate_to_bot` involve one other bot.
+ * private download, `ask_bot` and `delegate_to_bot` involve one other bot, `page_create` adds a page
+ * of the bot, and `web_watch` checks a watch that the owner configured.
  */
 export const BotActionSchema = z.discriminatedUnion("kind", [
   z
@@ -324,7 +354,9 @@ export const BotActionSchema = z.discriminatedUnion("kind", [
   ChoiceActionSchema,
   CreateFileActionSchema,
   AskBotActionSchema,
-  DelegateToBotActionSchema
+  DelegateToBotActionSchema,
+  CreatePageActionSchema,
+  WebWatchActionSchema
 ]);
 export type BotAction = z.output<typeof BotActionSchema>;
 
@@ -384,6 +416,20 @@ export const CameoArtifactSchema = z
   })
   .strict();
 export type CameoArtifact = z.output<typeof CameoArtifactSchema>;
+
+/** The JSON body of the `tool` message that `page_create` stores. The page itself stays behind `/api/pages`. */
+export const PageArtifactSchema = z
+  .object({
+    kind: z.literal("page"),
+    pageId: IdSchema,
+    title: z.string(),
+    summary: z.string(),
+    icon: z.string().optional(),
+    pinnedToToday: z.boolean(),
+    blockCount: z.number().int().nonnegative()
+  })
+  .strict();
+export type PageArtifact = z.output<typeof PageArtifactSchema>;
 
 const NoteSchema = inertText(400).optional();
 

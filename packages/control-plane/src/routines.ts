@@ -29,6 +29,7 @@ import { controlPlaneCorrelation, newId, type GovernanceContext } from "./contex
 import { parseEgressUrl } from "./egress.js";
 import { ControlPlaneError, parseInput } from "./errors.js";
 import type { RuntimeLease } from "./runtime-lease.js";
+import type { NewNotification } from "./notifications.js";
 import { requireUsableSkill } from "./skills.js";
 import type { SealedWebhookTrigger } from "./sqlite-store.js";
 import type { VaultCipher } from "./vault-cipher.js";
@@ -41,8 +42,12 @@ const INTERRUPTED = "The daemon stopped before this run finished.";
 const WITHDRAWN = "The routine was disabled or deleted before this run started.";
 const SUPERSEDED = "The routine mode or script changed before this run started.";
 
-/** `error` is a fixed message, because details of a provider failure may name paths or secrets. */
+/**
+ * `error` is a fixed message, because details of a provider failure may name paths or secrets.
+ * `output` is what a successful run found, if anything.
+ */
 export interface RoutineTurnOutcome {
+  readonly output?: string | undefined;
   readonly turnId?: string | undefined;
   readonly error?: string | undefined;
 }
@@ -60,6 +65,7 @@ export interface RoutineEngineDeps {
     script: RoutineCodeScript
   ) => Promise<RoutineTurnOutcome>;
   readonly track: <T>(work: Promise<T>) => Promise<T>;
+  readonly notify: (notification: NewNotification) => void;
 }
 
 interface RunCause {
@@ -133,6 +139,7 @@ function rateLimited(): ControlPlaneError {
  *   body of a webhook call is ignored, so a caller cannot put text in front of the bot.
  * - `tick` starts the due `schedule` and `watch` triggers. Each one waits a full interval from the
  *   tick that claimed it, even if a quota refused the run, and missed intervals never pile up.
+ * - A run that succeeds with some output also leaves a notification, in the same transaction.
  */
 export class RoutineEngine {
   private readonly tails = new Map<string, Promise<RoutineRunRecord>>();
@@ -580,9 +587,23 @@ export class RoutineEngine {
           finished,
           `Run '${run.id}' of routine '${run.routineId}' ${finished.status}${detail}`
         );
+        this.notifyResult(finished, outcome.output?.trim() ?? "");
       }
     });
     return finished;
+  }
+
+  private notifyResult(run: RoutineRunRecord, output: string): void {
+    const routine = this.deps.context.store.getRoutine(run.routineId);
+    if (run.status === "succeeded" && output.length > 0 && routine !== undefined) {
+      this.deps.notify({
+        kind: "routine",
+        title: `Routine: ${routine.name}`,
+        body: output,
+        botId: routine.botId,
+        sessionId: run.sessionId
+      });
+    }
   }
 
   private authenticateWebhook(

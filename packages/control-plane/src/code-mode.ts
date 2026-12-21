@@ -157,7 +157,7 @@ export class CodeRoutineRunner {
       sanitizeShellExcerpt(`${title}\n\n${output.length === 0 ? "(no output)" : output}`)
     );
     return isSuccess
-      ? { turnId }
+      ? { turnId, output }
       : { turnId, error: `The script exited with code ${result.exitCode}.` };
   }
 

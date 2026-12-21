@@ -23,6 +23,7 @@ import { PrivateFileStore } from "./private-files.js";
 
 const FALLBACK_NAME = "file";
 const PRIVATE_FILE_PLACEHOLDER = "[A bot created a private file here.]";
+const PRIVATE_PAGE_PLACEHOLDER = "[A bot created a private page here.]";
 const EXTENSION_RE = new RegExp(`\\.(?:${GeneratedFileFormatSchema.options.join("|")})$`, "i");
 
 /** `storagePath` is relative to the private `artifacts` directory beside the database. */
@@ -195,21 +196,29 @@ function isCameoWithFiles({ role, actionKind, content }: MessageRecord): boolean
   return cameo !== undefined && cameo.fileIds.length > 0;
 }
 
+function asksFor(message: MessageRecord, kind: "file_create" | "page_create"): boolean {
+  return (
+    message.actionKind === kind ||
+    (message.role === "assistant" &&
+      splitFencedBlocks(message.content).blocks.some(
+        ({ info, content }) => info === BOT_ACTION_FENCE && parseActionKind(content) === kind
+      ))
+  );
+}
+
 /**
  * A message as a caller without governed access may see it: no attachments, and a placeholder instead
- * of the result of a `file_create` action, of the reply that asked for one, or of the cameo of a bot
- * that created files, because each holds the id, name, or text of a private file.
+ * of the result of a `file_create` or `page_create` action, of the reply that asked for one, or of the
+ * cameo of a bot that created files, because each holds the id, name, or text of a private file or page.
  */
 export function withoutPrivateFiles(message: MessageRecord): MessageRecord {
   const { attachments: _attachments, ...visible } = message;
-  const holdsFile =
-    message.actionKind === "file_create" ||
-    isCameoWithFiles(message) ||
-    (message.role === "assistant" &&
-      splitFencedBlocks(message.content).blocks.some(
-        ({ info, content }) => info === BOT_ACTION_FENCE && parseActionKind(content) === "file_create"
-      ));
-  return holdsFile ? { ...visible, content: PRIVATE_FILE_PLACEHOLDER } : visible;
+  if (asksFor(message, "file_create") || isCameoWithFiles(message)) {
+    return { ...visible, content: PRIVATE_FILE_PLACEHOLDER };
+  }
+  return asksFor(message, "page_create")
+    ? { ...visible, content: PRIVATE_PAGE_PLACEHOLDER }
+    : visible;
 }
 
 /**

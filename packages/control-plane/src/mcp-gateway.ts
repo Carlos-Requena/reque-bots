@@ -4,7 +4,6 @@ import {
   classifyMcpTool,
   CreateMcpServerRequestSchema,
   DiscoverMcpToolsRequestSchema,
-  FILES_SERVER_ID,
   InvokeMcpToolRequestSchema,
   MAX_DISCOVERED_MCP_TOOLS,
   McpDiscoveryResultSchema,
@@ -13,7 +12,6 @@ import {
   McpToolNameSchema,
   PatchMcpServerRequestSchema,
   RESERVED_MCP_SERVER_IDS,
-  UI_SERVER_ID,
   type CreateApprovalRequest,
   type CreateMcpServerRequest,
   type DiscoverMcpToolsRequest,
@@ -61,6 +59,14 @@ const MCP_RESERVED_INJECTION_HEADERS: ReadonlySet<string> = new Set([
   "traceparent",
   "baggage"
 ]);
+
+const RESERVED_SERVER_LABELS: Readonly<Record<string, string>> = {
+  ui: "UI",
+  files: "file",
+  bots: "bot",
+  pages: "page",
+  watches: "watch"
+};
 
 /** What a standing rule must match exactly. The gateway derives both values, never the caller. */
 export interface McpCallIdentity {
@@ -118,8 +124,10 @@ function sha256(text: string): string {
 
 function assertServerIdAvailable(serverId: string, code: "invalid" | "forbidden"): void {
   if (RESERVED_MCP_SERVER_IDS.has(serverId)) {
-    const owner = serverId === UI_SERVER_ID ? "UI" : serverId === FILES_SERVER_ID ? "file" : "bot";
-    throw new ControlPlaneError(code, `Server id '${serverId}' is reserved for built-in ${owner} tools.`);
+    throw new ControlPlaneError(
+      code,
+      `Server id '${serverId}' is reserved for built-in ${RESERVED_SERVER_LABELS[serverId] ?? "bot"} tools.`
+    );
   }
 }
 
@@ -201,8 +209,8 @@ function childTraceparent(parent: string | undefined): string {
  *   on the same endpoint. The DELETE is recorded in both logs.
  * - Only the Google connector registers or deletes the built-in Google servers, through
  *   `registerBuiltInServer` and `deleteBuiltInServer`. The owner can only enable or disable them.
- * - No server may take an id in `RESERVED_MCP_SERVER_IDS`, which the built-in UI, file, and bot tools
- *   use, and a server with such an id left in an older database is never called or discovered.
+ * - No server may take an id in `RESERVED_MCP_SERVER_IDS`, which the built-in UI, file, bot, page, and
+ *   watch tools use, and a server with such an id left in an older database is never called or discovered.
  * - `issueCapability` issues the token of an approved call ahead of time. It expires after
  *   `CAPABILITY_TOKEN_TTL_MS`, and only `invoke` with the same request can spend it.
  * - `invoke` throws `forbidden` for blocked calls, and records every outcome in both logs.

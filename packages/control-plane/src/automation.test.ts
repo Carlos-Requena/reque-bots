@@ -1072,7 +1072,7 @@ describe("pages", () => {
       first.updatePage(page.id, { blocks: [{ ...blocks[0], markdown: "<script>x</script>" }] })
     ).toThrow("local-only");
     advance(1000);
-    const refreshed = first.refreshPage(page.id);
+    const refreshed = await first.refreshPage(page.id);
     expect(refreshed).toEqual({ ...page, lastRefreshedAtIso: clock.toISOString() });
     const updated = first.updatePage(page.id, { summary: "Day one" });
     expect(updated).toMatchObject({ version: 2, summary: "Day one", blocks });

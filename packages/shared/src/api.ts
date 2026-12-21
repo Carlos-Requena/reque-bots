@@ -41,7 +41,8 @@ export const DEFAULT_OWNER_USER = "owner";
 
 export const IdSchema = z.string().trim().min(1).max(256);
 export const UserSchema = z.string().trim().min(1).max(128);
-const MemoryContentSchema = z.string().trim().min(1).max(4000);
+export const MAX_MEMORY_CONTENT_CHARS = 4000;
+export const MemoryContentSchema = z.string().trim().min(1).max(MAX_MEMORY_CONTENT_CHARS);
 const ModelHintSchema = z
   .string()
   .trim()
@@ -88,7 +89,9 @@ export const ToolActionKindSchema = z.enum([
   "choice",
   "file_create",
   "ask_bot",
-  "delegate_to_bot"
+  "delegate_to_bot",
+  "page_create",
+  "web_watch"
 ]);
 export type ToolActionKind = z.infer<typeof ToolActionKindSchema>;
 
@@ -130,11 +133,17 @@ export type AccountMemoryFact = z.infer<typeof AccountMemoryFactSchema>;
 export const BotMemoryCategorySchema = z.enum(["preference", "rule", "work_log"]);
 export type BotMemoryCategory = z.infer<typeof BotMemoryCategorySchema>;
 
+/** `daily` notes are distilled into `long_term` ones by the evening check-in. */
+export const MemoryLayerSchema = z.enum(["daily", "long_term"]);
+export type MemoryLayer = z.infer<typeof MemoryLayerSchema>;
+
+/** The control plane always sends `layer`. A record built elsewhere may leave it out: `long_term`. */
 export const BotMemoryEntrySchema = z
   .object({
     id: IdSchema,
     botId: IdSchema,
     category: BotMemoryCategorySchema,
+    layer: MemoryLayerSchema.optional(),
     content: MemoryContentSchema,
     validFromIso: IsoTimestampSchema,
     validUntilIso: IsoTimestampSchema.optional(),
@@ -279,6 +288,7 @@ export const AuditLogRecordSchema = z
       "automation_rate_limited",
       "proactivity_policy",
       "page_change",
+      "web_watch",
       "provider_endpoint_change",
       "provider_fallback",
       "mcp_tools_discovered",
@@ -399,9 +409,10 @@ const ToolActionFields = {
  * An action that a bot asked for in its reply has ended. `blocked` covers refusals and failures, and
  * `message` is the stored `tool` message, whose text is scrubbed and bounded. If the turn goes on,
  * the bot answers again with that message in view. Actions outside MCP use the server ids `sandbox`,
- * `pages`, `ui`, `files`, and `bots`, and `kind` tells them apart from a real server of that name. A
- * completed `ui`, `files`, or `bots` result holds a `UiToolArtifact`, a `GeneratedFileArtifact`, or a
- * `CameoArtifact` as JSON after the first blank line of its message.
+ * `pages`, `watches`, `ui`, `files`, and `bots`, and `kind` tells them apart from a real server of
+ * that name. A completed `ui`, `files`, `bots`, or `page_create` result holds a `UiToolArtifact`, a
+ * `GeneratedFileArtifact`, a `CameoArtifact`, or a `PageArtifact` as JSON after the first blank line of
+ * its message.
  */
 export const ToolResultEventSchema = z
   .object({
@@ -554,12 +565,28 @@ export type PutAccountMemoryRequest = z.infer<typeof PutAccountMemoryRequestSche
 export const CreateBotMemoryRequestSchema = z
   .object({
     category: BotMemoryCategorySchema,
+    layer: MemoryLayerSchema.optional(),
     content: MemoryContentSchema,
     validFromIso: IsoTimestampSchema.optional(),
     validUntilIso: IsoTimestampSchema.optional()
   })
   .strict();
 export type CreateBotMemoryRequest = z.infer<typeof CreateBotMemoryRequestSchema>;
+
+/** `validUntilIso: null` makes the entry valid without an end. */
+export const PatchBotMemoryRequestSchema = z
+  .object({
+    content: MemoryContentSchema,
+    category: BotMemoryCategorySchema,
+    layer: MemoryLayerSchema,
+    validUntilIso: IsoTimestampSchema.nullable()
+  })
+  .partial()
+  .strict()
+  .refine((patch) => Object.values(patch).some((value) => value !== undefined), {
+    message: "A memory patch must change at least one field."
+  });
+export type PatchBotMemoryRequest = z.infer<typeof PatchBotMemoryRequestSchema>;
 
 export const CreateKnowledgeProposalRequestSchema = z
   .object({ botId: IdSchema, proposedBy: UserSchema, content: MemoryContentSchema })

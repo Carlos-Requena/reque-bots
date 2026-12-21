@@ -14,6 +14,10 @@ import {
   InferenceHookRecordSchema,
   MessageAttachmentSchema,
   McpServerRecordSchema,
+  MemoryProposalRecordSchema,
+  MemorySearchResultSchema,
+  NotificationRecordSchema,
+  WebWatchRecordSchema,
   MAX_RUN_HISTORY_PER_ROUTINE,
   MessageRecordSchema,
   PageCommentRecordSchema,
@@ -39,6 +43,11 @@ import {
   type InferenceHookRecord,
   type InferenceHookStage,
   type McpServerRecord,
+  type MemoryProposalRecord,
+  type MemoryProposalStatus,
+  type MemorySearchResult,
+  type NotificationRecord,
+  type WebWatchRecord,
   type GeneratedFileRecord,
   type MessageAttachment,
   type MessageRecord,
@@ -84,7 +93,10 @@ const OWNER_DATA_TABLES = [
   "google_oauth",
   "action_recordings",
   "attachments",
-  "generated_files"
+  "generated_files",
+  "web_watches",
+  "notifications",
+  "memory_proposals"
 ] as const;
 
 const INITIAL_SCHEMA_SQL = `
@@ -484,16 +496,25 @@ function applySql(sql: string): (database: DatabaseSync) => void {
   return (database) => database.exec(sql);
 }
 
+function addColumn(
+  database: DatabaseSync,
+  table: string,
+  column: string,
+  definition: string
+): void {
+  const columns = database.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some((info) => info["name"] === column)) {
+    database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 function addTextColumn(
   database: DatabaseSync,
   table: string,
   column: string,
   constraint = ""
 ): void {
-  const columns = database.prepare(`PRAGMA table_info(${table})`).all();
-  if (!columns.some((info) => info["name"] === column)) {
-    database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT ${constraint}`);
-  }
+  addColumn(database, table, column, `TEXT ${constraint}`);
 }
 
 function applyAuditFixes(database: DatabaseSync): void {
@@ -597,6 +618,114 @@ CREATE INDEX IF NOT EXISTS generated_files_by_session ON generated_files (sessio
 CREATE INDEX IF NOT EXISTS generated_files_by_turn ON generated_files (turn_id);
 `;
 
+const DAILY_APP_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS web_watches (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  bot_id TEXT NOT NULL REFERENCES bots(id),
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  allowed_hosts_json TEXT NOT NULL,
+  interval_minutes INTEGER NOT NULL CHECK (interval_minutes BETWEEN 5 AND 10080),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  last_checked_at_iso TEXT,
+  last_changed_at_iso TEXT,
+  last_hash TEXT,
+  last_excerpt TEXT,
+  last_diff TEXT,
+  last_error TEXT,
+  created_at_iso TEXT NOT NULL,
+  updated_at_iso TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS notifications (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN
+    ('approval', 'routine', 'proactive', 'web_watch', 'memory_proposal', 'evening_checkin')),
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  bot_id TEXT,
+  session_id TEXT,
+  page_id TEXT,
+  watch_id TEXT,
+  approval_id TEXT,
+  is_read INTEGER NOT NULL DEFAULT 0 CHECK (is_read IN (0, 1)),
+  created_at_iso TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS notifications_by_read ON notifications (is_read, seq);
+
+CREATE TABLE IF NOT EXISTS memory_proposals (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  scope TEXT NOT NULL CHECK (scope IN ('account', 'bot')),
+  bot_id TEXT REFERENCES bots(id),
+  key TEXT,
+  category TEXT NOT NULL,
+  layer TEXT NOT NULL CHECK (layer IN ('daily', 'long_term')),
+  content TEXT NOT NULL,
+  source_session_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'dismissed')),
+  created_at_iso TEXT NOT NULL,
+  resolved_at_iso TEXT,
+  CHECK ((scope = 'account') = (key IS NOT NULL)),
+  CHECK ((scope = 'bot') = (bot_id IS NOT NULL))
+) STRICT;
+CREATE INDEX IF NOT EXISTS memory_proposals_by_status ON memory_proposals (status, seq);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+  entry_id UNINDEXED, scope UNINDEXED, bot_id UNINDEXED, title, content, tokenize = 'unicode61'
+);
+DELETE FROM memory_fts;
+INSERT INTO memory_fts (entry_id, scope, bot_id, title, content)
+  SELECT key, 'account', NULL, key, value FROM account_memory;
+INSERT INTO memory_fts (entry_id, scope, bot_id, title, content)
+  SELECT id, 'bot', bot_id, category, content FROM bot_memory;
+
+CREATE TRIGGER IF NOT EXISTS account_memory_fts_insert AFTER INSERT ON account_memory BEGIN
+  INSERT INTO memory_fts (entry_id, scope, bot_id, title, content)
+    VALUES (NEW.key, 'account', NULL, NEW.key, NEW.value);
+END;
+CREATE TRIGGER IF NOT EXISTS account_memory_fts_update AFTER UPDATE ON account_memory BEGIN
+  DELETE FROM memory_fts WHERE scope = 'account' AND entry_id = OLD.key;
+  INSERT INTO memory_fts (entry_id, scope, bot_id, title, content)
+    VALUES (NEW.key, 'account', NULL, NEW.key, NEW.value);
+END;
+CREATE TRIGGER IF NOT EXISTS account_memory_fts_delete AFTER DELETE ON account_memory BEGIN
+  DELETE FROM memory_fts WHERE scope = 'account' AND entry_id = OLD.key;
+END;
+CREATE TRIGGER IF NOT EXISTS bot_memory_fts_insert AFTER INSERT ON bot_memory BEGIN
+  INSERT INTO memory_fts (entry_id, scope, bot_id, title, content)
+    VALUES (NEW.id, 'bot', NEW.bot_id, NEW.category, NEW.content);
+END;
+CREATE TRIGGER IF NOT EXISTS bot_memory_fts_update AFTER UPDATE ON bot_memory BEGIN
+  DELETE FROM memory_fts WHERE scope = 'bot' AND entry_id = OLD.id;
+  INSERT INTO memory_fts (entry_id, scope, bot_id, title, content)
+    VALUES (NEW.id, 'bot', NEW.bot_id, NEW.category, NEW.content);
+END;
+CREATE TRIGGER IF NOT EXISTS bot_memory_fts_delete AFTER DELETE ON bot_memory BEGIN
+  DELETE FROM memory_fts WHERE scope = 'bot' AND entry_id = OLD.id;
+END;
+`;
+
+function applyDailyApp(database: DatabaseSync): void {
+  addColumn(
+    database,
+    "pages",
+    "pinned_to_today",
+    "INTEGER NOT NULL DEFAULT 0 CHECK (pinned_to_today IN (0, 1))"
+  );
+  addTextColumn(database, "pages", "icon");
+  addTextColumn(database, "pages", "data_binding_json");
+  addTextColumn(
+    database,
+    "bot_memory",
+    "layer",
+    "NOT NULL DEFAULT 'long_term' CHECK (layer IN ('daily', 'long_term'))"
+  );
+  database.exec(DAILY_APP_SCHEMA_SQL);
+}
+
 /** One step per schema version. Released steps never change; add a new one instead. */
 export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(INITIAL_SCHEMA_SQL),
@@ -609,7 +738,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applyProviderEndpoints,
   (database) => addTextColumn(database, "messages", "action_kind"),
   applyAttachments,
-  applySql(GENERATED_FILES_SCHEMA_SQL)
+  applySql(GENERATED_FILES_SCHEMA_SQL),
+  applyDailyApp
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -745,6 +875,7 @@ function toBotMemory(row: Row): BotMemoryEntry {
     id: row["id"],
     botId: row["bot_id"],
     category: row["category"],
+    layer: row["layer"],
     content: row["content"],
     validFromIso: row["valid_from"],
     validUntilIso: optional(row["valid_until"]),
@@ -1005,13 +1136,82 @@ function toPageComment(row: Row): PageCommentRecord {
   });
 }
 
+function toWebWatch(row: Row): WebWatchRecord {
+  return WebWatchRecordSchema.parse({
+    id: row["id"],
+    botId: row["bot_id"],
+    title: row["title"],
+    url: row["url"],
+    allowedHosts: parseJson(row["allowed_hosts_json"]),
+    intervalMinutes: row["interval_minutes"],
+    enabled: row["enabled"] === 1,
+    lastCheckedAtIso: optional(row["last_checked_at_iso"]),
+    lastChangedAtIso: optional(row["last_changed_at_iso"]),
+    lastHash: optional(row["last_hash"]),
+    lastExcerpt: optional(row["last_excerpt"]),
+    lastDiff: optional(row["last_diff"]),
+    lastError: optional(row["last_error"]),
+    createdAtIso: row["created_at_iso"],
+    updatedAtIso: row["updated_at_iso"]
+  });
+}
+
+function toNotification(row: Row): NotificationRecord {
+  return NotificationRecordSchema.parse({
+    id: row["id"],
+    kind: row["kind"],
+    title: row["title"],
+    body: row["body"],
+    botId: optional(row["bot_id"]),
+    sessionId: optional(row["session_id"]),
+    pageId: optional(row["page_id"]),
+    watchId: optional(row["watch_id"]),
+    approvalId: optional(row["approval_id"]),
+    read: row["is_read"] === 1,
+    createdAtIso: row["created_at_iso"]
+  });
+}
+
+function toMemoryProposal(row: Row): MemoryProposalRecord {
+  return MemoryProposalRecordSchema.parse({
+    id: row["id"],
+    scope: row["scope"],
+    botId: optional(row["bot_id"]),
+    key: optional(row["key"]),
+    category: row["category"],
+    layer: row["layer"],
+    content: row["content"],
+    sourceSessionId: optional(row["source_session_id"]),
+    status: row["status"],
+    createdAtIso: row["created_at_iso"],
+    resolvedAtIso: optional(row["resolved_at_iso"])
+  });
+}
+
+function toMemorySearchResult(row: Row): MemorySearchResult {
+  const isAccount = row["scope"] === "account";
+  return MemorySearchResultSchema.parse({
+    scope: row["scope"],
+    id: row["entry_id"],
+    ...(isAccount
+      ? { key: row["entry_id"] }
+      : { botId: row["bot_id"], category: row["category"], layer: row["layer"] }),
+    content: row["content"],
+    snippet: row["snippet"]
+  });
+}
+
 function toPage(row: Row, comments: readonly PageCommentRecord[]): PageRecord {
+  const dataBinding = optional(row["data_binding_json"]);
   return PageRecordSchema.parse({
     id: row["id"],
     botId: row["bot_id"],
     title: row["title"],
     summary: row["summary"],
     blocks: parseJson(row["blocks_json"]),
+    pinnedToToday: row["pinned_to_today"] === 1,
+    icon: optional(row["icon"]),
+    ...(dataBinding === undefined ? {} : { dataBinding: parseJson(dataBinding) }),
     version: row["version"],
     createdAtIso: row["created_at_iso"],
     updatedAtIso: row["updated_at_iso"],
@@ -1022,6 +1222,10 @@ function toPage(row: Row, comments: readonly PageCommentRecord[]): PageRecord {
 
 function flag(value: boolean): number {
   return value ? 1 : 0;
+}
+
+function dataBindingJson({ dataBinding }: PageRecord): string | null {
+  return dataBinding === undefined ? null : JSON.stringify(dataBinding);
 }
 
 function scriptJson({ codeScript }: StoredRoutineRecord): string | null {
@@ -1448,16 +1652,245 @@ export class SqliteStore {
 
   insertBotMemory(entry: BotMemoryEntry): void {
     this.run(
-      `INSERT INTO bot_memory (id, bot_id, category, content, valid_from, valid_until, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO bot_memory (id, bot_id, category, layer, content, valid_from, valid_until,
+         created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       entry.id,
       entry.botId,
       entry.category,
+      entry.layer ?? "long_term",
       entry.content,
       entry.validFromIso,
       entry.validUntilIso ?? null,
       entry.createdAtIso
     );
+  }
+
+  deleteAccountFact(key: string): boolean {
+    return this.run("DELETE FROM account_memory WHERE key = ?", key) === 1;
+  }
+
+  getBotMemory(id: string): BotMemoryEntry | undefined {
+    const row = this.row("SELECT * FROM bot_memory WHERE id = ?", id);
+    return row === undefined ? undefined : toBotMemory(row);
+  }
+
+  updateBotMemory(entry: BotMemoryEntry): void {
+    this.run(
+      "UPDATE bot_memory SET category = ?, layer = ?, content = ?, valid_until = ? WHERE id = ?",
+      entry.category,
+      entry.layer ?? "long_term",
+      entry.content,
+      entry.validUntilIso ?? null,
+      entry.id
+    );
+  }
+
+  deleteBotMemory(id: string): boolean {
+    return this.run("DELETE FROM bot_memory WHERE id = ?", id) === 1;
+  }
+
+  searchMemory(
+    match: string,
+    options: {
+      readonly botId?: string | undefined;
+      readonly atIso: string;
+      readonly limit: number;
+    }
+  ): readonly MemorySearchResult[] {
+    const { botId, atIso, limit } = options;
+    return this.rows(
+      `SELECT memory_fts.entry_id, memory_fts.scope, memory_fts.bot_id, memory_fts.content,
+         bot_memory.category, bot_memory.layer, snippet(memory_fts, 4, '', '', '…', 24) AS snippet
+       FROM memory_fts
+       LEFT JOIN bot_memory ON memory_fts.scope = 'bot' AND bot_memory.id = memory_fts.entry_id
+       WHERE memory_fts MATCH ? AND (memory_fts.scope = 'account' OR (
+         bot_memory.bot_id = COALESCE(?, bot_memory.bot_id) AND bot_memory.valid_from <= ?
+         AND (bot_memory.valid_until IS NULL OR bot_memory.valid_until > ?)))
+       ORDER BY memory_fts.rank, memory_fts.rowid DESC LIMIT ?`,
+      match,
+      botId ?? null,
+      atIso,
+      atIso,
+      limit
+    ).map(toMemorySearchResult);
+  }
+
+  insertMemoryProposal(proposal: MemoryProposalRecord): void {
+    this.run(
+      `INSERT INTO memory_proposals (id, scope, bot_id, key, category, layer, content,
+         source_session_id, status, created_at_iso, resolved_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      proposal.id,
+      proposal.scope,
+      proposal.botId ?? null,
+      proposal.key ?? null,
+      proposal.category,
+      proposal.layer,
+      proposal.content,
+      proposal.sourceSessionId ?? null,
+      proposal.status,
+      proposal.createdAtIso,
+      proposal.resolvedAtIso ?? null
+    );
+  }
+
+  getMemoryProposal(id: string): MemoryProposalRecord | undefined {
+    const row = this.row("SELECT * FROM memory_proposals WHERE id = ?", id);
+    return row === undefined ? undefined : toMemoryProposal(row);
+  }
+
+  listMemoryProposals(status?: MemoryProposalStatus): readonly MemoryProposalRecord[] {
+    return this.rows(
+      "SELECT * FROM memory_proposals WHERE status = COALESCE(?, status) ORDER BY seq DESC",
+      status ?? null
+    ).map(toMemoryProposal);
+  }
+
+  resolveMemoryProposal(
+    id: string,
+    status: "accepted" | "dismissed",
+    resolvedAtIso: string
+  ): boolean {
+    return (
+      this.run(
+        `UPDATE memory_proposals SET status = ?, resolved_at_iso = ?
+         WHERE id = ? AND status = 'pending'`,
+        status,
+        resolvedAtIso,
+        id
+      ) === 1
+    );
+  }
+
+  insertNotification(notification: NotificationRecord): void {
+    this.run(
+      `INSERT INTO notifications (id, kind, title, body, bot_id, session_id, page_id, watch_id,
+         approval_id, is_read, created_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      notification.id,
+      notification.kind,
+      notification.title,
+      notification.body,
+      notification.botId ?? null,
+      notification.sessionId ?? null,
+      notification.pageId ?? null,
+      notification.watchId ?? null,
+      notification.approvalId ?? null,
+      flag(notification.read),
+      notification.createdAtIso
+    );
+  }
+
+  pruneNotifications(keep: number): void {
+    this.run(
+      `DELETE FROM notifications WHERE seq <=
+         (SELECT seq FROM notifications ORDER BY seq DESC LIMIT 1 OFFSET ?)`,
+      keep
+    );
+  }
+
+  getNotification(id: string): NotificationRecord | undefined {
+    const row = this.row("SELECT * FROM notifications WHERE id = ?", id);
+    return row === undefined ? undefined : toNotification(row);
+  }
+
+  listNotifications(unreadOnly: boolean, limit: number): readonly NotificationRecord[] {
+    return this.rows(
+      `SELECT * FROM notifications WHERE is_read = 0 OR ? = 0 ORDER BY seq DESC LIMIT ?`,
+      flag(unreadOnly),
+      limit
+    ).map(toNotification);
+  }
+
+  countUnreadNotifications(): number {
+    return this.count("SELECT COUNT(*) AS n FROM notifications WHERE is_read = 0");
+  }
+
+  markNotificationRead(id: string): void {
+    this.run("UPDATE notifications SET is_read = 1 WHERE id = ?", id);
+  }
+
+  markAllNotificationsRead(): number {
+    return this.run("UPDATE notifications SET is_read = 1 WHERE is_read = 0");
+  }
+
+  insertWebWatch(watch: WebWatchRecord): void {
+    this.run(
+      `INSERT INTO web_watches (id, bot_id, title, url, allowed_hosts_json, interval_minutes,
+         enabled, created_at_iso, updated_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      watch.id,
+      watch.botId,
+      watch.title,
+      watch.url,
+      JSON.stringify(watch.allowedHosts),
+      watch.intervalMinutes,
+      flag(watch.enabled),
+      watch.createdAtIso,
+      watch.updatedAtIso
+    );
+  }
+
+  updateWebWatch(watch: WebWatchRecord): void {
+    this.run(
+      `UPDATE web_watches SET title = ?, url = ?, allowed_hosts_json = ?, interval_minutes = ?,
+         enabled = ?, last_checked_at_iso = ?, last_changed_at_iso = ?, last_hash = ?,
+         last_excerpt = ?, last_diff = ?, last_error = ?, updated_at_iso = ?
+       WHERE id = ?`,
+      watch.title,
+      watch.url,
+      JSON.stringify(watch.allowedHosts),
+      watch.intervalMinutes,
+      flag(watch.enabled),
+      watch.lastCheckedAtIso ?? null,
+      watch.lastChangedAtIso ?? null,
+      watch.lastHash ?? null,
+      watch.lastExcerpt ?? null,
+      watch.lastDiff ?? null,
+      watch.lastError ?? null,
+      watch.updatedAtIso,
+      watch.id
+    );
+  }
+
+  getWebWatch(id: string): WebWatchRecord | undefined {
+    const row = this.row("SELECT * FROM web_watches WHERE id = ?", id);
+    return row === undefined ? undefined : toWebWatch(row);
+  }
+
+  listWebWatches(botId?: string): readonly WebWatchRecord[] {
+    return this.rows(
+      "SELECT * FROM web_watches WHERE bot_id = COALESCE(?, bot_id) ORDER BY seq",
+      botId ?? null
+    ).map(toWebWatch);
+  }
+
+  listDueWebWatches(atIso: string, limit: number): readonly WebWatchRecord[] {
+    return this.rows(
+      `SELECT * FROM web_watches
+       WHERE enabled = 1 AND (last_checked_at_iso IS NULL
+         OR unixepoch(last_checked_at_iso) + interval_minutes * 60 <= unixepoch(?))
+       ORDER BY last_checked_at_iso NULLS FIRST, seq LIMIT ?`,
+      atIso,
+      limit
+    ).map(toWebWatch);
+  }
+
+  claimWebWatch(id: string, lastCheckedAtIso: string | undefined, atIso: string): boolean {
+    return (
+      this.run(
+        `UPDATE web_watches SET last_checked_at_iso = ?
+         WHERE id = ? AND enabled = 1 AND last_checked_at_iso IS ?`,
+        atIso,
+        id,
+        lastCheckedAtIso ?? null
+      ) === 1
+    );
+  }
+
+  deleteWebWatch(id: string): boolean {
+    return this.run("DELETE FROM web_watches WHERE id = ?", id) === 1;
   }
 
   listBotMemoryValidAt(botId: string, atIso: string): readonly BotMemoryEntry[] {
@@ -2500,8 +2933,8 @@ export class SqliteStore {
   insertPage(page: PageRecord): void {
     this.run(
       `INSERT INTO pages (id, bot_id, title, summary, blocks_json, version, created_at_iso,
-         updated_at_iso, last_refreshed_at_iso)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         updated_at_iso, last_refreshed_at_iso, pinned_to_today, icon, data_binding_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       page.id,
       page.botId,
       page.title,
@@ -2510,14 +2943,17 @@ export class SqliteStore {
       page.version,
       page.createdAtIso,
       page.updatedAtIso,
-      page.lastRefreshedAtIso
+      page.lastRefreshedAtIso,
+      flag(page.pinnedToToday),
+      page.icon ?? null,
+      dataBindingJson(page)
     );
   }
 
   updatePage(page: PageRecord): void {
     this.run(
       `UPDATE pages SET title = ?, summary = ?, blocks_json = ?, version = ?, updated_at_iso = ?,
-         last_refreshed_at_iso = ?
+         last_refreshed_at_iso = ?, pinned_to_today = ?, icon = ?, data_binding_json = ?
        WHERE id = ?`,
       page.title,
       page.summary,
@@ -2525,6 +2961,9 @@ export class SqliteStore {
       page.version,
       page.updatedAtIso,
       page.lastRefreshedAtIso,
+      flag(page.pinnedToToday),
+      page.icon ?? null,
+      dataBindingJson(page),
       page.id
     );
   }

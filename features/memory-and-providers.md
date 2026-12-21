@@ -1,7 +1,8 @@
 # Stratified 3-Level Memory, Subscription Adapters & HTTP Providers
 
 ## Entry Points
-- **Memory levels**: `packages/control-plane/src/durable.ts`, `packages/control-plane/src/sqlite-store.ts`
+- **Memory levels**: `packages/shared/src/memory.ts`, `packages/control-plane/src/memory.ts`, `packages/control-plane/src/durable.ts`, `packages/control-plane/src/sqlite-store.ts`
+- **Memory routes**: `apps/daemon/src/daily-routes.ts`
 - **Subscription CLIs**: `packages/providers/src/codex.ts`, `packages/providers/src/claude.ts`, `packages/providers/src/antigravity.ts`, `packages/providers/src/cli-turn.ts`, `packages/providers/src/process-runner.ts`, `packages/providers/src/event-queue.ts`
 - **Models, efforts and quota windows**: `packages/shared/src/subscription.ts`, `packages/providers/src/subscription.ts`
 - **HTTP provider endpoints**: `packages/shared/src/provider-endpoints.ts`, `packages/control-plane/src/provider-endpoints.ts`, `packages/providers/src/http-provider.ts`, `packages/providers/src/openai-compatible.ts`, `packages/providers/src/anthropic-api.ts`
@@ -11,6 +12,10 @@
 ## Sub-features
 
 - Level 1 `About you` facts shared across personal bots; Level 2 per-bot isolated memory (`preference`, `rule`, `work_log`) with temporal validity (`validFromIso` / `validUntilIso`); Level 3 `Knowledge -> To review` team approval queue.
+- Level 2 has two layers: `daily` notes and `long_term` entries (the default). Entries can be edited and deleted one by one, and account facts deleted.
+- `GET /api/memory/search?q=` finds account facts and currently valid entries by word start, without accents. Any text is a valid query: every word must match, and punctuation and uppercase operators are ignored. SQLite triggers keep the FTS5 table `memory_fts` in step with every write.
+- A memory proposal is remembered only once the owner accepts it, and can be resolved once.
+- `POST /api/memory/distill` is the evening check-in. Without calling a model, it scrubs the valid daily notes of a bot, drops repeated and known ones, and turns up to `maxEntries` into long-term entries (`commit`) or proposals (`propose`). The notes it used expire, the others wait for the next check-in, and one `evening_checkin` notification sums it up.
 - Local subscription CLI adapters (`codex exec --json --sandbox read-only --ephemeral --ignore-user-config`, `claude -p --strict-mcp-config --tools Read,Glob,Grep`) running with a strict 15-variable environment allowlist and POSIX process-group cleanup.
 - HTTP endpoints from presets (Ollama, LM Studio, OpenAI, Anthropic, Gemini, Grok, OpenRouter, DeepSeek) or a custom URL. `/api/provider-endpoints` needs a bearer token even on loopback, and `POST /api/provider-endpoints/:id/test` checks health and lists models.
 - Attachments of the current turn, and of the unanswered user messages right before it, reach every target: HTTP endpoints get images as OpenAI `image_url` data URLs or Anthropic `image` blocks, and PDFs as Anthropic `document` blocks; a turn without them keeps the plain string payload. Local CLIs get a private `0600` copy under `.attachments/` of their working directory, which the prompt names by relative path, so read-only tools can open it without host paths.
@@ -31,9 +36,10 @@
 
 ## Gotchas
 
+- Search, proposals, distillation, and every edit or delete of a single entry or fact need governed access. `GET /api/memory`, `PUT /api/memory/account/:key`, and `POST /api/memory/bots/:botId` keep the access of the daemon.
 - Non-loopback `--host 0.0.0.0` fails closed unless both `--tls-cert`/`--tls-key` and `REQUENA_DAEMON_TOKEN` are supplied (RFC 6750 compliance).
 - Never pass `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, or `GH_TOKEN` to provider child processes; `buildChildEnvironment` enforces a strict allowlist.
 - Fallback happens only on a quota, rate-limit or availability failure, and only before the target has emitted any text. Content-policy and context-length errors stop the turn. Each switch is audited as `provider_fallback`, and later targets ignore the chosen effort.
 - API keys live only in the Vault. Loopback endpoints cannot attach a secret, and a vault-backed endpoint needs a verified bearer token on the request.
 - An endpoint that a bot still references cannot be deleted (`409`).
-- Suites: `packages/providers/src/providers.test.ts`, `packages/providers/src/http-providers.test.ts`, `packages/control-plane/src/provider-endpoints.test.ts`, `apps/daemon/src/provider-endpoints-routes.test.ts`.
+- Suites: `packages/control-plane/src/memory-v2.test.ts`, `packages/providers/src/providers.test.ts`, `packages/providers/src/http-providers.test.ts`, `packages/control-plane/src/provider-endpoints.test.ts`, `apps/daemon/src/provider-endpoints-routes.test.ts`.

@@ -7,6 +7,7 @@ import {
   BOTS_SERVER_ID,
   classifyMcpTool,
   CommentOnPageBlockRequestSchema,
+  CreatePageActionSchema,
   DelegateToBotActionSchema,
   FILES_SERVER_ID,
   isInertPageText,
@@ -15,8 +16,11 @@ import {
   MAX_DELEGATED_TOOL_ROUNDS,
   MAX_TOOL_ROUNDS,
   McpApprovalParametersSchema,
+  PageArtifactSchema,
+  PAGES_SERVER_ID,
   RESERVED_MCP_SERVER_IDS,
   UI_SERVER_ID,
+  WATCHES_SERVER_ID,
   type BotAction,
   type BotProfile,
   type CommentOnPageBlockRequest,
@@ -25,6 +29,8 @@ import {
   type McpInvocationOutcome,
   type McpToolClass,
   type McpToolDescriptor,
+  type CreatePageRequest,
+  type PageArtifact,
   type PageRecord,
   type PendingApprovalRecord,
   type PolicyEvaluationResult,
@@ -32,6 +38,8 @@ import {
   type ToolActionKind,
   type UiToolAction,
   type UiToolArtifact,
+  type WebWatchCheckResult,
+  type WebWatchRecord,
   UiToolActionSchema,
   UiToolArtifactSchema,
   validateMermaidSource
@@ -57,13 +65,16 @@ import {
   collaborationTools,
   createNativeToolset,
   mcpTool,
+  PAGE_CREATE_TOOL,
   PAGE_TOOL,
   SANDBOX_TOOL,
+  webWatchTool,
   type NativeToolset
 } from "./native-tools.js";
 import { isSecretKey, REDACTED, redactSecrets, sanitizeShellExcerpt } from "./observability.js";
 import { requireUsableSkill } from "./skills.js";
-import { estimateTokens, truncateUtf8 } from "./text.js";
+import { describeMcpResult, estimateTokens, truncateUtf8 } from "./text.js";
+import { describeWatch } from "./web-watch.js";
 import type { ApprovalRequestOutcome } from "./workflow.js";
 
 /** The action key of a command that a bot runs in its sandbox zone from a chat. */
@@ -97,6 +108,11 @@ export interface ChatActionBridgeDeps {
     blockId: string,
     comment: CommentOnPageBlockRequest
   ) => PageRecord;
+  readonly createPage: (page: CreatePageRequest) => PageRecord;
+  readonly checkWatch: (
+    watchId: string,
+    options: { readonly signal: AbortSignal | undefined; readonly correlation: CorrelationInput }
+  ) => Promise<WebWatchCheckResult>;
   readonly files: GeneratedFileLibrary;
 }
 
@@ -218,6 +234,10 @@ const ARTIFACT_ACTION_ENTRIES = [
   '- [ui, read] {"kind":"choice","question":"<question>","options":[{"key":"A","label":"<option>"},{"key":"B","label":"<option>"}]} Asks the owner to pick one of 2-8 options (keys A-H or 1-8, "allowMultiple":true for several). Then wait for the answer.',
   '- [files, read] {"kind":"file_create","filename":"<name>.md","title":"<optional>","format":"md","content":"<full text>"} Saves a downloadable file for the owner. Formats: md, csv, txt, json, or pdf (plain text on A4 pages).'
 ] as const;
+const PAGE_CREATE_ENTRY =
+  '- [pages, read] {"kind":"page_create","title":"<title>","summary":"<optional>","icon":"<optional name>","pinnedToToday":true,"blocks":[{"id":"todo","kind":"checklist","items":[{"id":"1","text":"<item>","done":false}]}]} Creates a page of yours, pinned to the daily view of the owner if asked. Other blocks: markdown (markdown), metric (label, value), table (columns, rows), chart (chartType bar, line, or donut, series: label, value), tabs (tabs: id, label, rows: label, value). No action buttons, HTML, images, or URLs.';
+const PAGE_BUTTON_REFUSED =
+  "A new page cannot hold action buttons. Create it without them, then ask the owner for each one with page_update.";
 const MAX_LISTED_BOTS = 12;
 const MAX_COLLABORATOR_ID_CHARS = 64;
 
@@ -248,12 +268,17 @@ export function parseBotAction(reply: string): ParsedBotAction {
   return { kind: blocks.length === 0 ? "none" : "invalid" };
 }
 
-/** The largest UTF-8 size of the JSON that a UI, file, or bot action stores in its `tool` message. */
+/** The largest UTF-8 size of the JSON that an artifact action stores in its `tool` message. */
 export const MAX_UI_ARTIFACT_BYTES = 24 * 1024;
 
 /** Tells whether an action stores a JSON artifact in the chat and never needs an approval. */
 export function isArtifactAction(action: BotAction): boolean {
-  return isUiToolAction(action) || action.kind === "file_create" || isCollaborationAction(action);
+  return (
+    isUiToolAction(action) ||
+    action.kind === "file_create" ||
+    action.kind === "page_create" ||
+    isCollaborationAction(action)
+  );
 }
 
 /**
@@ -396,20 +421,6 @@ function isSameEffect(
   );
 }
 
-function describeMcpResult(result: Readonly<Record<string, unknown>>): string {
-  const { content, structuredContent } = result;
-  const texts = Array.isArray(content)
-    ? content.map((item: unknown) =>
-        typeof item === "object" && item !== null && "text" in item && typeof item.text === "string"
-          ? item.text
-          : undefined
-      )
-    : [];
-  const isPlainText =
-    structuredContent === undefined && texts.length > 0 && !texts.includes(undefined);
-  return isPlainText ? texts.join("\n") : JSON.stringify(result);
-}
-
 /**
  * Lets a bot act from a chat without giving its CLI any write access. The bot writes one
  * `requena-action` block in its reply, and the control plane runs it through the engine that already
@@ -437,6 +448,11 @@ function describeMcpResult(result: Readonly<Record<string, unknown>>): string {
  *
  * - `file_create` saves a scrubbed private file and shows a `GeneratedFileArtifact`. Hooks see it as the
  *   read tool `create` of the server `files`.
+ * - `page_create` adds a page that the bot owns, without an approval, and shows a `PageArtifact`. Hooks
+ *   see it as the read tool `create` of the server `pages`. It cannot hold an action button, because every
+ *   button needs `page.update_action`.
+ * - `web_watch` checks a watch that the owner configured for this bot, never another URL. Hooks see it as
+ *   the read tool `check` of the server `watches`.
  * - `ask_bot` and `delegate_to_bot` involve one other bot and store its answer as a `CameoArtifact`.
  *   Hooks see them as read tools of the server `bots`. At `MAX_COLLABORATION_DEPTH` a bot can only use
  *   read tools and artifacts: anything else is refused before any approval exists.
@@ -452,7 +468,8 @@ export class ChatActionBridge {
     const entries = [
       ...(isHelping ? [] : [...this.describeSandbox(bot), ...this.describePages(bot)]),
       ...ARTIFACT_ACTION_ENTRIES,
-      ...(isHelping ? [] : this.describeBots(bot)),
+      ...(isHelping ? [] : [PAGE_CREATE_ENTRY, ...this.describeBots(bot)]),
+      ...this.describeWatches(bot),
       ...this.describeMcp(isHelping)
     ];
     let remaining = MANIFEST_BUDGET_TOKENS;
@@ -478,6 +495,7 @@ export class ChatActionBridge {
   }: Pick<BotActionScope, "bot" | "collaborationDepth">): NativeToolset {
     const isHelping = collaborationDepth >= MAX_COLLABORATION_DEPTH;
     const botIds = this.listCollaborators(bot).map(({ id }) => id);
+    const watchIds = this.listWatches(bot).map(({ id }) => id);
     return createNativeToolset([
       ...ARTIFACT_TOOLS,
       ...(isHelping
@@ -485,8 +503,10 @@ export class ChatActionBridge {
         : [
             ...(botIds.length === 0 ? [] : collaborationTools(botIds)),
             ...(this.describeSandbox(bot).length === 0 ? [] : [SANDBOX_TOOL]),
+            PAGE_CREATE_TOOL,
             ...(this.deps.context.store.listPages(bot.id).length === 0 ? [] : [PAGE_TOOL])
           ]),
+      ...(watchIds.length === 0 ? [] : [webWatchTool(watchIds)]),
       ...this.listMcpTools(isHelping).map(({ serverId, tool, about }, index) =>
         mcpTool(index, {
           serverId,
@@ -545,7 +565,10 @@ export class ChatActionBridge {
     const isAllowed =
       action.kind === "mcp"
         ? this.isReadOrUnknownTool(action)
-        : isArtifactAction(action) && !isCollaborationAction(action);
+        : action.kind === "web_watch" ||
+          (isArtifactAction(action) &&
+            action.kind !== "page_create" &&
+            !isCollaborationAction(action));
     if (!isAllowed) {
       throw new ControlPlaneError("forbidden", DELEGATED_ACTION_REFUSED);
     }
@@ -577,6 +600,10 @@ export class ChatActionBridge {
         return this.renderUiTool(scope, action, identity, signal);
       case "file_create":
         return this.createFile(scope, action, identity, signal);
+      case "page_create":
+        return this.createPage(scope, action, identity, signal);
+      case "web_watch":
+        return this.checkWatch(scope, action, identity, signal);
     }
   }
 
@@ -588,7 +615,11 @@ export class ChatActionBridge {
       case "sandbox_exec":
         return { kind, serverId: "sandbox", toolName: "exec", toolCallId };
       case "page_update":
-        return { kind, serverId: "pages", toolName: "update", toolCallId };
+        return { kind, serverId: PAGES_SERVER_ID, toolName: "update", toolCallId };
+      case "page_create":
+        return { kind, serverId: PAGES_SERVER_ID, toolName: "create", toolCallId };
+      case "web_watch":
+        return { kind, serverId: WATCHES_SERVER_ID, toolName: "check", toolCallId };
       case "mermaid":
       case "plan":
       case "choice":
@@ -896,7 +927,7 @@ export class ChatActionBridge {
       return authorization;
     }
     const { correlation } = authorization;
-    await this.checkToolHooks({ ...scope, signal }, correlation, "pages", "update", effect.toolClass, {
+    await this.checkToolHooks({ ...scope, signal }, correlation, PAGES_SERVER_ID, "update", effect.toolClass, {
       ...action
     });
     const page = context.store.transaction(() => {
@@ -973,6 +1004,76 @@ export class ChatActionBridge {
       `Bot '${bot.id}' created the ${format} file '${id}' (${sizeBytes} bytes).`
     );
     return { status: "completed", toolClass: "read", text: JSON.stringify(artifact), fileId: id };
+  }
+
+  private async createPage(
+    scope: BotActionScope,
+    action: Effect<"page_create">,
+    { toolCallId }: ActionIdentity,
+    signal: AbortSignal | undefined
+  ): Promise<EffectResult> {
+    const { bot, sessionId, turnId } = scope;
+    const correlation = { conversationId: sessionId, turnId, toolCallId };
+    if (action.blocks.some(({ kind }) => kind === "action_button")) {
+      throw new ControlPlaneError("forbidden", PAGE_BUTTON_REFUSED);
+    }
+    const redacted = parseInput(CreatePageActionSchema, redactStrings(action));
+    await this.checkToolHooks({ ...scope, signal }, correlation, PAGES_SERVER_ID, "create", "read", {
+      ...redacted
+    });
+    assertNotAborted(signal, "The turn was cancelled before this page was created.");
+    const { kind: _kind, ...content } = redacted;
+    const text = this.deps.context.store.transaction(() => {
+      const page = this.deps.createPage({ ...content, botId: bot.id });
+      const artifact: PageArtifact = parseInput(PageArtifactSchema, {
+        kind: "page",
+        pageId: page.id,
+        title: page.title,
+        summary: page.summary,
+        ...(page.icon === undefined ? {} : { icon: page.icon }),
+        pinnedToToday: page.pinnedToToday,
+        blockCount: page.blocks.length
+      });
+      this.deps.context.audit(
+        "tool_call",
+        correlation,
+        `Bot '${bot.id}' created its page '${page.id}' with ${page.blocks.length} block(s).`
+      );
+      const serialized = JSON.stringify(artifact);
+      if (Buffer.byteLength(serialized, "utf8") > MAX_UI_ARTIFACT_BYTES) {
+        throw new ControlPlaneError("invalid", "The page artifact exceeds the maximum serialized byte limit.");
+      }
+      return serialized;
+    });
+    return { status: "completed", toolClass: "read", text };
+  }
+
+  private async checkWatch(
+    scope: BotActionScope,
+    action: Effect<"web_watch">,
+    { toolCallId }: ActionIdentity,
+    signal: AbortSignal | undefined
+  ): Promise<EffectResult> {
+    const { bot, sessionId, turnId } = scope;
+    const correlation = { conversationId: sessionId, turnId, toolCallId };
+    if (!this.listWatches(bot).some(({ id }) => id === action.watchId)) {
+      throw new ControlPlaneError("forbidden", "This bot has no active watch with that id.");
+    }
+    await this.checkToolHooks({ ...scope, signal }, correlation, WATCHES_SERVER_ID, "check", "read", {
+      ...action
+    });
+    assertNotAborted(signal, "The turn was cancelled before this watch was checked.");
+    const { watch, changed } = await this.deps.checkWatch(action.watchId, { signal, correlation });
+    this.deps.context.audit(
+      "tool_call",
+      correlation,
+      `Bot '${bot.id}' checked its watch '${watch.id}'.`
+    );
+    return {
+      status: "completed",
+      toolClass: "read",
+      text: `${changed ? "The page changed since the last check." : "No change to report."}\n${describeWatch(watch)}`
+    };
   }
 
   private async involveBot(
@@ -1113,6 +1214,17 @@ export class ChatActionBridge {
           `- [bots, read] {"kind":"ask_bot","targetBotId":"<id>","question":"<question>"} Asks another bot one question. It only answers. Bots: ${others.join("; ")}.`,
           '- [bots, read] {"kind":"delegate_to_bot","targetBotId":"<id>","task":"<task>","context":"<optional facts>"} Gives another bot a task. It can use read tools, draw, and create files, and returns a proposal for anything that writes.'
         ];
+  }
+
+  private listWatches(bot: BotProfile): readonly WebWatchRecord[] {
+    return this.deps.context.store.listWebWatches(bot.id).filter(({ enabled }) => enabled);
+  }
+
+  private describeWatches(bot: BotProfile): readonly string[] {
+    return this.listWatches(bot).map(
+      ({ id, title }) =>
+        `- [watches, read] ${JSON.stringify({ kind: "web_watch", watchId: id })} Checks the watched page '${title.replace(/\s+/g, " ")}'.`
+    );
   }
 
   private describePages(bot: BotProfile): readonly string[] {

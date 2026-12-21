@@ -329,7 +329,7 @@ describe("schema v11", () => {
     expect(controlPlane.listGeneratedFiles()).toEqual([]);
     await controlPlane.close();
     const upgraded = new DatabaseSync(databasePath());
-    expect(upgraded.prepare("PRAGMA user_version").get()).toEqual({ user_version: 11 });
+    expect(upgraded.prepare("PRAGMA user_version").get()).toEqual({ user_version: 12 });
     expect(
       upgraded
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'generated_files_%' ORDER BY name")
@@ -536,6 +536,11 @@ describe("withoutPrivateFiles", () => {
     expect(withoutPrivateFiles(message({ role: "tool", actionKind: "file_create" })).content).toBe(hidden);
     expect(withoutPrivateFiles(message({ content: ask(file()) })).content).toBe(hidden);
     expect(withoutPrivateFiles(message({ content: escaped })).content).toBe(hidden);
+    const page = "[A bot created a private page here.]";
+    expect(withoutPrivateFiles(message({ role: "tool", actionKind: "page_create" })).content).toBe(page);
+    expect(
+      withoutPrivateFiles(message({ content: ask({ kind: "page_create", title: "x", blocks: [] }) })).content
+    ).toBe(page);
     for (const kept of [
       message({}),
       message({ role: "user", content: ask(file()) }),

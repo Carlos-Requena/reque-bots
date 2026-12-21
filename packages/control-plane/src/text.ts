@@ -22,6 +22,28 @@ export function truncateUtf8(text: string, maxBytes: number, marker = "…"): st
   return bytes.subarray(0, end).toString("utf8") + marker;
 }
 
+/** Cuts to at most `maxChars` characters, marker included, without splitting a surrogate pair. */
+export function cutChars(text: string, maxChars: number, marker = "…"): string {
+  return text.length <= maxChars
+    ? text
+    : text.slice(0, maxChars - marker.length).replace(/[\uD800-\uDBFF]$/, "") + marker;
+}
+
+/** The text of an MCP result, or its JSON if it holds anything but text. */
+export function describeMcpResult(result: Readonly<Record<string, unknown>>): string {
+  const { content, structuredContent } = result;
+  const texts = Array.isArray(content)
+    ? content.map((item: unknown) =>
+        typeof item === "object" && item !== null && "text" in item && typeof item.text === "string"
+          ? item.text
+          : undefined
+      )
+    : [];
+  const isPlainText =
+    structuredContent === undefined && texts.length > 0 && !texts.includes(undefined);
+  return isPlainText ? texts.join("\n") : JSON.stringify(result);
+}
+
 export interface BoundedText {
   readonly text: string;
   readonly omittedBytes: number;

@@ -61,16 +61,23 @@ export function isInertPageText(text: string): boolean {
   );
 }
 
-const pageText = (maxChars: number) =>
+/** Text of a page that stays inert, whatever wrote it. */
+export const pageText = (maxChars: number) =>
   z.string().max(maxChars).refine(isInertPageText, {
     message: "Pages are local-only: HTML tags, images, remote URLs, and scripts are not allowed."
   });
-const requiredPageText = (maxChars: number) =>
+/** `pageText` that also cannot be blank. */
+export const requiredPageText = (maxChars: number) =>
   pageText(maxChars).refine((value) => value.trim().length > 0, { message: "Cannot be blank." });
 
-const PageBlockIdSchema = z
+export const PageBlockIdSchema = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, "Block ids use letters, digits, '-' and '_'.");
+
+/** The name of a glyph that the client draws, never a file or a URL. */
+export const PageIconSchema = z
+  .string()
+  .regex(/^[a-z0-9_-]{1,32}$/, "Icon names use lowercase letters, digits, '-' and '_'.");
 
 export const PageActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("run_routine"), routineId: IdSchema }).strict(),
@@ -86,7 +93,43 @@ export const PageActionSchema = z.discriminatedUnion("kind", [
 ]);
 export type PageAction = z.infer<typeof PageActionSchema>;
 
-/** A declarative block. It holds data, never markup or code, so a client renders it natively. */
+export const ChecklistItemSchema = z
+  .object({
+    id: PageBlockIdSchema,
+    text: requiredPageText(400),
+    done: z.boolean(),
+    note: requiredPageText(400).optional()
+  })
+  .strict();
+export type ChecklistItem = z.infer<typeof ChecklistItemSchema>;
+
+const ChartPointSchema = z
+  .object({
+    label: requiredPageText(80),
+    value: z.number().finite(),
+    tone: z.enum(["neutral", "positive", "warning", "accent"]).optional()
+  })
+  .strict();
+
+const PageTabSchema = z
+  .object({
+    id: PageBlockIdSchema,
+    label: requiredPageText(60),
+    summary: pageText(1000).optional(),
+    rows: z
+      .array(z.object({ label: requiredPageText(200), value: requiredPageText(400) }).strict())
+      .max(60)
+      .optional()
+  })
+  .strict();
+
+const hasUniqueIds = (entries: readonly { readonly id: string }[]): boolean =>
+  new Set(entries.map(({ id }) => id)).size === entries.length;
+
+/**
+ * A declarative block. It holds data, never markup or code, so a client renders it natively. The ids
+ * of the items of a `checklist`, and of the tabs of a `tabs` block, are unique within that block.
+ */
 export const PageBlockSchema = z
   .discriminatedUnion("kind", [
     z
@@ -123,6 +166,32 @@ export const PageBlockSchema = z
         label: requiredPageText(120),
         action: PageActionSchema
       })
+      .strict(),
+    z
+      .object({
+        id: PageBlockIdSchema,
+        kind: z.literal("checklist"),
+        title: requiredPageText(200).optional(),
+        items: z.array(ChecklistItemSchema).max(200)
+      })
+      .strict(),
+    z
+      .object({
+        id: PageBlockIdSchema,
+        kind: z.literal("chart"),
+        title: requiredPageText(200).optional(),
+        chartType: z.enum(["bar", "line", "donut"]),
+        unit: requiredPageText(32).optional(),
+        series: z.array(ChartPointSchema).min(1).max(60)
+      })
+      .strict(),
+    z
+      .object({
+        id: PageBlockIdSchema,
+        kind: z.literal("tabs"),
+        title: requiredPageText(200).optional(),
+        tabs: z.array(PageTabSchema).min(1).max(12)
+      })
       .strict()
   ])
   .superRefine((block, context) => {
@@ -133,15 +202,52 @@ export const PageBlockSchema = z
         message: "Every row needs one cell per column."
       });
     }
+    if (block.kind === "checklist" && !hasUniqueIds(block.items)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["items"],
+        message: "Item ids must be unique within a checklist."
+      });
+    }
+    if (block.kind === "tabs" && !hasUniqueIds(block.tabs)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["tabs"],
+        message: "Tab ids must be unique within a block."
+      });
+    }
   });
 export type PageBlock = z.infer<typeof PageBlockSchema>;
 
-const PageBlocksSchema = z
-  .array(PageBlockSchema)
-  .max(100)
-  .refine((blocks) => new Set(blocks.map((block) => block.id)).size === blocks.length, {
-    message: "Block ids must be unique within a page."
-  });
+export const PageBlocksSchema = z.array(PageBlockSchema).max(100).refine(hasUniqueIds, {
+  message: "Block ids must be unique within a page."
+});
+
+/**
+ * Where a refresh reads the content of the `markdown` block `targetBlockId` from. Every source is
+ * read-only: `mcp_read` accepts only a tool registered with `readOnlyHint: true`.
+ */
+export const PageDataBindingSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("mcp_read"),
+      serverId: McpServerIdSchema,
+      toolName: McpToolNameSchema,
+      arguments: z.record(z.unknown()).optional(),
+      targetBlockId: PageBlockIdSchema,
+      skillId: IdSchema.optional()
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("web_watch"),
+      watchId: IdSchema,
+      targetBlockId: PageBlockIdSchema
+    })
+    .strict(),
+  z.object({ kind: z.literal("today_summary"), targetBlockId: PageBlockIdSchema }).strict()
+]);
+export type PageDataBinding = z.infer<typeof PageDataBindingSchema>;
 
 const PageFields = {
   title: requiredPageText(200),
@@ -162,9 +268,13 @@ export const PageCommentRecordSchema = z
   .strict();
 export type PageCommentRecord = z.infer<typeof PageCommentRecordSchema>;
 
+/** `pinnedToToday` shows the page in the daily view. */
 export const PageRecordSchema = z
   .object({
     ...PageFields,
+    pinnedToToday: z.boolean().default(false),
+    icon: PageIconSchema.optional(),
+    dataBinding: PageDataBindingSchema.optional(),
     id: IdSchema,
     botId: IdSchema,
     version: z.number().int().positive(),
@@ -181,19 +291,33 @@ export const CreatePageRequestSchema = z
     botId: IdSchema,
     title: PageFields.title,
     summary: PageFields.summary.default(""),
-    blocks: PageFields.blocks.default([])
+    blocks: PageFields.blocks.default([]),
+    pinnedToToday: z.boolean().default(false),
+    icon: PageIconSchema.optional(),
+    dataBinding: PageDataBindingSchema.optional()
   })
   .strict();
 export type CreatePageRequest = z.input<typeof CreatePageRequestSchema>;
 
+/** `icon: null` and `dataBinding: null` clear the field. */
 export const PatchPageRequestSchema = z
-  .object(PageFields)
+  .object({
+    ...PageFields,
+    pinnedToToday: z.boolean(),
+    icon: PageIconSchema.nullable(),
+    dataBinding: PageDataBindingSchema.nullable()
+  })
   .partial()
   .strict()
   .refine((patch) => Object.values(patch).some((value) => value !== undefined), {
     message: "A page patch must change at least one field."
   });
 export type PatchPageRequest = z.infer<typeof PatchPageRequestSchema>;
+
+export const ToggleChecklistItemRequestSchema = z
+  .object({ blockId: PageBlockIdSchema, itemId: PageBlockIdSchema, done: z.boolean() })
+  .strict();
+export type ToggleChecklistItemRequest = z.infer<typeof ToggleChecklistItemRequestSchema>;
 
 /** `updatedBlock` replaces only the commented block, and must keep its id. */
 export const CommentOnPageBlockRequestSchema = z

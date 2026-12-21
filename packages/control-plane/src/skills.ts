@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import {
   CreateSkillRequestSchema,
+  DAILY_SKILL_TEMPLATES,
   PatchSkillRequestSchema,
   SkillContentSchema,
   SkillFilterSchema,
   SyncSkillRequestSchema,
   type CreateSkillRequest,
+  type DailySkillTemplateView,
   type PatchSkillRequest,
   type SkillContent,
   type SkillFilter,
@@ -20,6 +22,12 @@ export interface SkillLibraryDeps {
   readonly context: GovernanceContext;
   readonly assertBot: (botId: string) => void;
   readonly revokeSkillGrants: (skillHash: string) => void;
+}
+
+const TEMPLATE_VERSION = 1;
+
+function templateSource(templateId: string): string {
+  return `template:${templateId}`;
 }
 
 function contentOf(skill: SkillContent): SkillContent {
@@ -63,6 +71,9 @@ export function requireUsableSkill(
  * Standing allow rules and pending approvals are bound to a content digest. Whenever the content
  * of a skill changes or the skill is deleted, everything bound to the old digest is revoked in the
  * same transaction (CVE-2026-136998), even if another skill happens to have identical content.
+ *
+ * Installing a daily template copies it into a skill of its bot. Installing it again returns that skill
+ * as it is, with the edits of the owner. Once that skill is deleted, the template installs afresh.
  */
 export class SkillLibrary {
   constructor(private readonly deps: SkillLibraryDeps) {}
@@ -173,6 +184,40 @@ export class SkillLibrary {
         `Synced skill '${source.id}' version ${source.version} to '${copy.id}' of bot '${targetBotId}'.`
       );
       return copy;
+    });
+  }
+
+  listTemplates(): readonly DailySkillTemplateView[] {
+    const { store } = this.deps.context;
+    return DAILY_SKILL_TEMPLATES.map((template) => {
+      const installed = store.findSyncedSkill(templateSource(template.id), template.botId);
+      return { ...template, ...(installed === undefined ? {} : { installedSkillId: installed.id }) };
+    });
+  }
+
+  installTemplate(templateId: string): { readonly skill: SkillRecord; readonly isNew: boolean } {
+    const template = DAILY_SKILL_TEMPLATES.find(({ id }) => id === templateId);
+    if (template === undefined) {
+      throw new ControlPlaneError("not_found", `Unknown skill template: ${templateId}`);
+    }
+    const { botId } = template;
+    const syncedFromSkillId = templateSource(templateId);
+    const { store } = this.deps.context;
+    return store.transaction(() => {
+      this.deps.assertBot(botId);
+      const existing = store.findSyncedSkill(syncedFromSkillId, botId);
+      if (existing !== undefined) {
+        return { skill: existing, isNew: false };
+      }
+      const skill = this.build(template, {
+        scope: "bot",
+        botId,
+        syncedFromSkillId,
+        syncedVersion: TEMPLATE_VERSION
+      });
+      store.insertSkill(skill);
+      this.audit(`Installed daily template '${templateId}' as skill '${skill.id}' of bot '${botId}'.`);
+      return { skill, isNew: true };
     });
   }
 

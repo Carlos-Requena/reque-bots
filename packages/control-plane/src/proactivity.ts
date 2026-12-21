@@ -13,6 +13,8 @@ import {
 } from "@requena-bots/shared";
 import { controlPlaneCorrelation, newId, type GovernanceContext } from "./context.js";
 import { ControlPlaneError, parseInput } from "./errors.js";
+import type { NewNotification } from "./notifications.js";
+import { describeMcpResult } from "./text.js";
 
 type ParsedAction = ReturnType<
   typeof ProactivityTickRequestSchema.parse
@@ -26,6 +28,15 @@ export interface ProactivityRunnerDeps {
     serverId: string,
     request: InvokeMcpToolRequest
   ) => Promise<McpInvocationOutcome>;
+  readonly notifyOnce: (notification: NewNotification) => void;
+}
+
+function describeFinding({ status, serverId, toolName, result = {} }: ProactiveCall): readonly string[] {
+  const { content, structuredContent, isError } = result;
+  const isEmpty =
+    structuredContent === undefined && (!Array.isArray(content) || content.length === 0);
+  const text = status !== "completed" || isEmpty || isError === true ? "" : describeMcpResult(result).trim();
+  return text.length === 0 ? [] : [`${serverId}.${toolName}: ${text}`];
 }
 
 /**
@@ -36,6 +47,8 @@ export interface ProactivityRunnerDeps {
  * Every candidate of an opted-in bot goes through the MCP gateway as `isProactiveBackground`, which
  * refuses anything but a `readOnlyHint` tool, even under a standing allow rule, and records every
  * outcome in both logs.
+ *
+ * What the calls of one bot found becomes one notification, unless the same one is still unread.
  *
  * A rejection is stored with its time, survives restarts, and is cleared only by `set` with
  * `enabled: true`.
@@ -98,6 +111,16 @@ export class ProactivityRunner {
         calls.push(await this.runAction(botId, turnId, action));
       }
       bots.push({ botId, status: "evaluated", calls });
+      const findings = calls.flatMap(describeFinding);
+      if (findings.length > 0) {
+        this.deps.notifyOnce({
+          kind: "proactive",
+          title: "Proactive check",
+          body: findings.join("\n"),
+          botId,
+          sessionId: this.deps.openSession(botId)
+        });
+      }
     }
     return { tickedAtIso: request.now ?? this.deps.context.now().toISOString(), bots };
   }

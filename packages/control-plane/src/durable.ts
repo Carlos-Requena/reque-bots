@@ -7,7 +7,6 @@ import {
   type ResolvedProviderTarget
 } from "@requena-bots/providers";
 import {
-  AccountMemoryKeySchema,
   ActionRecordingEventSchema,
   ApprovalRuleSchema,
   asConversationId,
@@ -19,7 +18,6 @@ import {
   CompileRoutineCodeRequestSchema,
   CreateApprovalRequestSchema,
   CreateApprovalRuleRequestSchema,
-  CreateBotMemoryRequestSchema,
   CreateKnowledgeProposalRequestSchema,
   CreateSessionRequestSchema,
   DEFAULT_OWNER_USER,
@@ -37,7 +35,6 @@ import {
   MAX_TOOL_ROUNDS,
   MAX_TOTAL_ATTACHMENT_BYTES,
   McpApprovalParametersSchema,
-  PutAccountMemoryRequestSchema,
   ResumeApprovalRequestSchema,
   ReviewKnowledgeRequestSchema,
   SendMessageRequestSchema,
@@ -59,6 +56,22 @@ import {
   type CreateApprovalRequest,
   type CreateApprovalRuleRequest,
   type CreateBotMemoryRequest,
+  type CreateMemoryProposalRequest,
+  type CreateWebWatchRequest,
+  type DailySkillTemplateView,
+  type DistillMemoryRequest,
+  type DistillMemoryResult,
+  type MemoryProposalRecord,
+  type MemoryProposalStatus,
+  type MemorySearchRequest,
+  type MemorySearchResult,
+  type NotificationRecord,
+  type PatchBotMemoryRequest,
+  type PatchWebWatchRequest,
+  type TodaySnapshot,
+  type ToggleChecklistItemRequest,
+  type WebWatchCheckResult,
+  type WebWatchRecord,
   type CreateInferenceHookRequest,
   type CreateKnowledgeProposalRequest,
   type CreateMcpServerRequest,
@@ -197,7 +210,9 @@ import {
   sanitizeMetadata,
   sanitizeShellExcerpt
 } from "./observability.js";
+import { LivingMemory } from "./memory.js";
 import type { NativeToolset } from "./native-tools.js";
+import { NotificationCenter } from "./notifications.js";
 import { PageLibrary } from "./pages.js";
 import { ProactivityRunner } from "./proactivity.js";
 import { buildTurnPrompt, formatAttachments, type TurnPrompt } from "./prompt.js";
@@ -208,6 +223,7 @@ import { RuntimeLease } from "./runtime-lease.js";
 import { requireUsableSkill, SkillLibrary } from "./skills.js";
 import { SqliteStore, type AutomationSessionOwner } from "./sqlite-store.js";
 import { estimateTokens } from "./text.js";
+import { buildTodaySnapshot } from "./today.js";
 import { VaultCipher } from "./vault-cipher.js";
 import {
   SecretVault,
@@ -215,6 +231,7 @@ import {
   type VaultEgressRequest,
   type VaultEgressResponse
 } from "./vault.js";
+import { WebWatchEngine } from "./web-watch.js";
 import {
   WorkflowEngine,
   type ApprovalRequestOutcome,
@@ -385,6 +402,7 @@ type ProviderPrompt = Omit<ProviderTurnRequest, "workingDirectory" | "attachment
 type ProviderProgress = Extract<ProviderStreamChunk, { type: "text_delta" | "status" }>;
 
 const CHAT_TURN_STEP_INDEX = 0;
+const TODAY_NOTIFICATIONS = 20;
 const MAX_COMPACTION_ATTEMPTS = 3;
 const GATEWAY_ACTION_RE = /^\s*mcp\./i;
 const CHAT_ACTION_RE = /^\s*(?:sandbox|page)\./i;
@@ -535,6 +553,8 @@ function summaryTokens(summary: string | null): number {
  *   steps are not stored: the chat keeps one `CameoArtifact`. It can never open an approval.
  * - An HTTP endpoint also gets the actions as native tools. The first valid native call becomes the
  *   action block of the reply and is governed like any other one.
+ * - `tickRoutines` starts the due routines and then the due web watches, all in the background. Results
+ *   that hold something reach `listNotifications`, and `getToday` puts the daily view together.
  * - `captureInbox` stores a quick capture in the newest 1:1 chat of its bot, or in its session, and
  *   opens a chat if there is none. With `runTurn`, the bot answers in the background, without actions.
  * - `isGovernedApproval` tells whether an approval lets a tool, a sandbox command, or a page update run.
@@ -563,6 +583,9 @@ export class DurableControlPlane {
   private readonly routines: RoutineEngine;
   private readonly proactivity: ProactivityRunner;
   private readonly pages: PageLibrary;
+  private readonly notifications: NotificationCenter;
+  private readonly memory: LivingMemory;
+  private readonly watches: WebWatchEngine;
   private readonly actions: ChatActionBridge;
   private readonly attachments: AttachmentStorage;
   private readonly generatedFiles: GeneratedFileLibrary;
@@ -641,6 +664,14 @@ export class DurableControlPlane {
       mcp: this.mcp
     });
     const assertBot = (botId: string): void => void this.getBot(botId);
+    this.notifications = new NotificationCenter(context);
+    this.memory = new LivingMemory({ context, notifications: this.notifications, assertBot });
+    this.watches = new WebWatchEngine({
+      context,
+      notifications: this.notifications,
+      assertBot,
+      track: (work) => this.track(work)
+    });
     this.skills = new SkillLibrary({
       context,
       assertBot,
@@ -663,14 +694,16 @@ export class DurableControlPlane {
         this.openAutomationSession("routine", id, botId, `Routine: ${name}`),
       runTurn: (sessionId, content) => this.runRoutineTurn(sessionId, content),
       runScript: (routine, sessionId, script) => scripts.run(routine, sessionId, script),
-      track: (work) => this.track(work)
+      track: (work) => this.track(work),
+      notify: (notification) => void this.notifications.publish(notification)
     });
     this.proactivity = new ProactivityRunner({
       context,
       listBotIds: () => this.listBots().map((bot) => bot.id),
       openSession: (botId) =>
         this.openAutomationSession("proactivity", botId, botId, "Proactive checks"),
-      invoke: (serverId, request) => this.invokeMcpTool(serverId, request)
+      invoke: (serverId, request) => this.invokeMcpTool(serverId, request),
+      notifyOnce: (notification) => void this.notifications.publishOnce(notification)
     });
     this.pages = new PageLibrary({
       context,
@@ -679,7 +712,9 @@ export class DurableControlPlane {
         this.openAutomationSession("page", id, botId, `Page: ${title}`),
       startRoutine: (routineId, expectedBotId) =>
         this.routines.startFromPage(routineId, expectedBotId),
-      invoke: (serverId, request) => this.invokeMcpTool(serverId, request)
+      invoke: (serverId, request) => this.invokeMcpTool(serverId, request),
+      getWatch: (id) => this.watches.get(id),
+      readToday: () => this.getToday()
     });
     this.generatedFiles = new GeneratedFileLibrary(context, options.databasePath);
     this.actions = new ChatActionBridge({
@@ -694,7 +729,9 @@ export class DurableControlPlane {
       requestApproval: (request) => this.openApproval(request),
       recordStandingGrant: (request, reason) => this.recordStandingGrant(request, reason),
       commentOnBlock: (pageId, blockId, comment) =>
-        this.pages.commentOnBlock(pageId, blockId, comment)
+        this.pages.commentOnBlock(pageId, blockId, comment),
+      createPage: (page) => this.pages.create(page),
+      checkWatch: (watchId, watchOptions) => this.watches.check(watchId, watchOptions)
     });
     this.seedDefaultFleet();
     this.failInterruptedTurns();
@@ -1220,39 +1257,47 @@ export class DurableControlPlane {
   }
 
   putAccountFact(key: string, input: PutAccountMemoryRequest): AccountMemoryFact {
-    const { value } = parseInput(PutAccountMemoryRequestSchema, input);
-    const fact: AccountMemoryFact = {
-      key: parseInput(AccountMemoryKeySchema, key),
-      value,
-      updatedAtIso: this.nowIso()
-    };
-    return this.store.transaction(() => {
-      this.store.upsertAccountFact(fact);
-      this.auditControlPlane("memory_change", `Saved account fact '${fact.key}'.`);
-      return fact;
-    });
+    return this.memory.putAccountFact(key, input);
+  }
+
+  deleteAccountFact(key: string): void {
+    this.memory.deleteAccountFact(key);
   }
 
   addBotMemory(botId: string, input: CreateBotMemoryRequest): BotMemoryEntry {
-    const request = parseInput(CreateBotMemoryRequestSchema, input);
-    const createdAtIso = this.nowIso();
-    const entry: BotMemoryEntry = {
-      id: newId("memory"),
-      botId: this.getBot(botId).id,
-      category: request.category,
-      content: request.content,
-      validFromIso: request.validFromIso ?? createdAtIso,
-      validUntilIso: request.validUntilIso,
-      createdAtIso
-    };
-    if (entry.validUntilIso !== undefined && entry.validUntilIso <= entry.validFromIso) {
-      throw new ControlPlaneError("invalid", "validUntilIso must be later than validFromIso.");
-    }
-    return this.store.transaction(() => {
-      this.store.insertBotMemory(entry);
-      this.auditControlPlane("memory_change", `Added ${entry.category} memory to bot '${botId}'.`);
-      return entry;
-    });
+    return this.memory.addBotMemory(botId, input);
+  }
+
+  updateBotMemory(botId: string, id: string, input: PatchBotMemoryRequest): BotMemoryEntry {
+    return this.memory.updateBotMemory(botId, id, input);
+  }
+
+  deleteBotMemory(botId: string, id: string): void {
+    this.memory.deleteBotMemory(botId, id);
+  }
+
+  searchMemory(input: MemorySearchRequest): readonly MemorySearchResult[] {
+    return this.memory.search(input);
+  }
+
+  listMemoryProposals(status?: MemoryProposalStatus): readonly MemoryProposalRecord[] {
+    return this.memory.listProposals(status);
+  }
+
+  proposeMemory(input: CreateMemoryProposalRequest): MemoryProposalRecord {
+    return this.memory.propose(input);
+  }
+
+  acceptMemoryProposal(id: string): MemoryProposalRecord {
+    return this.memory.accept(id);
+  }
+
+  dismissMemoryProposal(id: string): MemoryProposalRecord {
+    return this.memory.dismiss(id);
+  }
+
+  distillDailyMemory(input: DistillMemoryRequest = {}): DistillMemoryResult {
+    return this.memory.distill(input);
   }
 
   listBotMemory(botId: string, at: Date = this.now()): readonly BotMemoryEntry[] {
@@ -1569,13 +1614,17 @@ export class DurableControlPlane {
   private async runRoutineTurn(sessionId: string, content: string): Promise<RoutineTurnOutcome> {
     let turnId: string | undefined;
     try {
+      let output: string | undefined;
       for await (const event of this.sendMessage(sessionId, { content }, { allowActions: false })) {
         turnId = event.turnId;
+        if (event.type === "turn_completed") {
+          output = event.message.content;
+        }
         if (event.type === "error") {
           return { turnId, error: `The bot turn failed (${event.code}).` };
         }
       }
-      return { turnId };
+      return { turnId, output };
     } catch {
       return { turnId, error: "The bot turn could not start. Its session may be busy." };
     }
@@ -2290,7 +2339,67 @@ export class DurableControlPlane {
   }
 
   tickRoutines(now?: Date): RoutineTickResult {
-    return this.routines.tick(now);
+    const result = this.routines.tick(now);
+    this.watches.tick(now);
+    return result;
+  }
+
+  listWebWatches(botId?: string): readonly WebWatchRecord[] {
+    return this.watches.list(botId);
+  }
+
+  createWebWatch(input: CreateWebWatchRequest): WebWatchRecord {
+    return this.watches.create(input);
+  }
+
+  updateWebWatch(id: string, input: PatchWebWatchRequest): WebWatchRecord {
+    return this.watches.update(id, input);
+  }
+
+  deleteWebWatch(id: string): void {
+    this.watches.delete(id);
+  }
+
+  checkWebWatch(id: string, signal?: AbortSignal): Promise<WebWatchCheckResult> {
+    return this.watches.check(id, { signal });
+  }
+
+  listNotifications(filter?: {
+    readonly unreadOnly?: boolean;
+    readonly limit?: number;
+  }): readonly NotificationRecord[] {
+    return this.notifications.list(filter);
+  }
+
+  countUnreadNotifications(): number {
+    return this.notifications.countUnread();
+  }
+
+  markNotificationRead(id: string): NotificationRecord {
+    return this.notifications.markRead(id);
+  }
+
+  markAllNotificationsRead(): number {
+    return this.notifications.markAllRead();
+  }
+
+  getToday(): TodaySnapshot {
+    return buildTodaySnapshot({
+      generatedAtIso: this.nowIso(),
+      unreadNotifications: this.notifications.countUnread(),
+      pendingApprovals: this.listApprovals("pending"),
+      pages: this.listPages(),
+      recentNotifications: this.notifications.list({ limit: TODAY_NOTIFICATIONS }),
+      watches: this.watches.list()
+    });
+  }
+
+  listDailySkillTemplates(): readonly DailySkillTemplateView[] {
+    return this.skills.listTemplates();
+  }
+
+  installDailySkillTemplate(id: string): { readonly skill: SkillRecord; readonly isNew: boolean } {
+    return this.skills.installTemplate(id);
   }
 
   triggerRoutineWebhook(routineId: string, presentedSecret: string | undefined): WebhookAccepted {
@@ -2333,8 +2442,12 @@ export class DurableControlPlane {
     this.pages.delete(id);
   }
 
-  refreshPage(id: string): PageRecord {
-    return this.pages.refresh(id);
+  refreshPage(id: string): Promise<PageRecord> {
+    return this.track(this.pages.refresh(id));
+  }
+
+  togglePageChecklistItem(id: string, input: ToggleChecklistItemRequest): PageRecord {
+    return this.pages.toggleChecklistItem(id, input);
   }
 
   commentOnPageBlock(id: string, blockId: string, input: CommentOnPageBlockRequest): PageRecord {
