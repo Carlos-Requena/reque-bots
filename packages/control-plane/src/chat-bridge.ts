@@ -1,14 +1,22 @@
 import { createHash, randomUUID } from "node:crypto";
 import { SandboxZoneError } from "@requena-bots/sandbox";
 import {
+  AskBotActionSchema,
   BOT_ACTION_FENCE,
   BotActionSchema,
+  BOTS_SERVER_ID,
   classifyMcpTool,
   CommentOnPageBlockRequestSchema,
+  DelegateToBotActionSchema,
+  FILES_SERVER_ID,
   isInertPageText,
   isUiToolAction,
+  MAX_COLLABORATION_DEPTH,
+  MAX_DELEGATED_TOOL_ROUNDS,
   MAX_TOOL_ROUNDS,
   McpApprovalParametersSchema,
+  RESERVED_MCP_SERVER_IDS,
+  UI_SERVER_ID,
   type BotAction,
   type BotProfile,
   type CommentOnPageBlockRequest,
@@ -16,6 +24,7 @@ import {
   type InvokeMcpToolRequest,
   type McpInvocationOutcome,
   type McpToolClass,
+  type McpToolDescriptor,
   type PageRecord,
   type PendingApprovalRecord,
   type PolicyEvaluationResult,
@@ -29,12 +38,29 @@ import {
 } from "@requena-bots/shared";
 import { canonicalJson } from "./canonical.js";
 import { SANDBOX_UNAVAILABLE, type SandboxExecutor } from "./code-mode.js";
+import {
+  DELEGATED_ACTION_REFUSED,
+  describeRequest,
+  isCollaborationAction,
+  serializeCameo,
+  type CollaborationAction,
+  type CollaborationResult
+} from "./collaboration.js";
 import { newId, type CorrelationInput, type GovernanceContext } from "./context.js";
 import { raceAbort } from "./egress.js";
 import { assertNotAborted, ControlPlaneError, parseInput } from "./errors.js";
 import { splitFencedBlocks } from "./fences.js";
+import { prepareGeneratedFile, type GeneratedFileLibrary } from "./generated-files.js";
 import type { InferenceHookEngine } from "./hooks.js";
-import { UI_SERVER_ID } from "./mcp-gateway.js";
+import {
+  ARTIFACT_TOOLS,
+  collaborationTools,
+  createNativeToolset,
+  mcpTool,
+  PAGE_TOOL,
+  SANDBOX_TOOL,
+  type NativeToolset
+} from "./native-tools.js";
 import { isSecretKey, REDACTED, redactSecrets, sanitizeShellExcerpt } from "./observability.js";
 import { requireUsableSkill } from "./skills.js";
 import { estimateTokens, truncateUtf8 } from "./text.js";
@@ -71,23 +97,34 @@ export interface ChatActionBridgeDeps {
     blockId: string,
     comment: CommentOnPageBlockRequest
   ) => PageRecord;
+  readonly files: GeneratedFileLibrary;
 }
 
+/**
+ * `collaborationDepth` is 0, the default, for a bot that talks to the owner and 1 for a bot that works
+ * for another bot. `replyMessageId` is the message whose action runs.
+ */
 export interface BotActionScope {
   readonly bot: BotProfile;
   readonly sessionId: string;
   readonly turnId: string;
   readonly user: string;
+  readonly collaborationDepth?: number;
+  readonly replyMessageId?: string;
 }
 
 /**
  * `claimedApproval` is the approval that a resumed turn claimed: the action runs under exactly that
  * record or not at all. `signal` cancels a hook, a command, or an MCP call that is still running, and
- * once it aborts, no approval is spent and no page changes.
+ * once it aborts, no approval is spent, no file is saved, and no page changes. `collaborate` lets the
+ * target bot of an `ask_bot` or `delegate_to_bot` action work; without it, both are refused.
  */
 export interface BotActionRunOptions {
   readonly claimedApproval?: PendingApprovalRecord | undefined;
   readonly signal?: AbortSignal | undefined;
+  readonly collaborate?:
+    | ((target: BotProfile, action: CollaborationAction) => Promise<CollaborationResult>)
+    | undefined;
 }
 
 type ActionIdentity = Pick<PendingApprovalRecord, "turnId" | "toolCallId">;
@@ -104,13 +141,17 @@ export interface BotActionTarget {
   readonly toolCallId: string;
 }
 
-/** `text` and every refusal in it are scrubbed, bounded, and free of paths and upstream details. */
+/**
+ * `text` and every refusal in it are scrubbed, bounded, and free of paths and upstream details.
+ * `fileId` names the file that a `file_create` action saved.
+ */
 export type BotActionOutcome = BotActionTarget &
   (
     | {
         readonly status: "completed" | "blocked";
         readonly toolClass?: McpToolClass | undefined;
         readonly text: string;
+        readonly fileId?: string;
       }
     | {
         readonly status: "approval_required";
@@ -127,7 +168,12 @@ export type ParsedBotAction =
 type Effect<T extends BotAction["kind"]> = Extract<BotAction, { kind: T }>;
 
 type EffectResult =
-  | { readonly status: "completed"; readonly toolClass: McpToolClass; readonly text: string }
+  | {
+      readonly status: "completed";
+      readonly toolClass: McpToolClass;
+      readonly text: string;
+      readonly fileId?: string;
+    }
   | {
       readonly status: "approval_required";
       readonly toolClass: McpToolClass;
@@ -139,6 +185,12 @@ interface GovernedEffect {
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly toolClass: McpToolClass;
   readonly target: { readonly host: string; readonly path: string; readonly method: string };
+}
+
+interface OfferedMcpTool {
+  readonly serverId: string;
+  readonly tool: McpToolDescriptor;
+  readonly about: string;
 }
 
 interface PageEffect extends GovernedEffect {
@@ -160,11 +212,14 @@ const ACTION_FAILED = "This action failed inside the daemon.";
 const COMMAND_REFUSED = "The sandbox refused this command. Commands cannot carry credentials.";
 const UI_TOOL_NOTE =
   "Shown to the owner in the chat. Do not send this action again: finish your reply, or wait for the owner's answer.";
-const UI_ACTION_ENTRIES = [
+const ARTIFACT_ACTION_ENTRIES = [
   '- [ui, read] {"kind":"mermaid","title":"<optional>","code":"flowchart TD\\n  A --> B"} Shows a Mermaid diagram. No HTML, links, click directives, or %%{ directives.',
   '- [ui, read] {"kind":"plan","planId":"default","title":"<title>","steps":[{"id":"1","label":"<step>","status":"pending"}]} Shows or updates a step plan. Status: pending, in_progress, completed, or blocked.',
-  '- [ui, read] {"kind":"choice","question":"<question>","options":[{"key":"A","label":"<option>"},{"key":"B","label":"<option>"}]} Asks the owner to pick one of 2-8 options (keys A-H or 1-8, "allowMultiple":true for several). Then wait for the answer.'
+  '- [ui, read] {"kind":"choice","question":"<question>","options":[{"key":"A","label":"<option>"},{"key":"B","label":"<option>"}]} Asks the owner to pick one of 2-8 options (keys A-H or 1-8, "allowMultiple":true for several). Then wait for the answer.',
+  '- [files, read] {"kind":"file_create","filename":"<name>.md","title":"<optional>","format":"md","content":"<full text>"} Saves a downloadable file for the owner. Formats: md, csv, txt, json, or pdf (plain text on A4 pages).'
 ] as const;
+const MAX_LISTED_BOTS = 12;
+const MAX_COLLABORATOR_ID_CHARS = 64;
 
 function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -193,8 +248,25 @@ export function parseBotAction(reply: string): ParsedBotAction {
   return { kind: blocks.length === 0 ? "none" : "invalid" };
 }
 
-/** The largest UTF-8 size of the JSON that one UI action stores in its `tool` message. */
+/** The largest UTF-8 size of the JSON that a UI, file, or bot action stores in its `tool` message. */
 export const MAX_UI_ARTIFACT_BYTES = 24 * 1024;
+
+/**
+ * Tells whether an action stores a JSON artifact in the chat and never needs an approval. The reply
+ * that asks for one is stored redacted, since nobody has to send it again.
+ */
+export function isArtifactAction(action: BotAction): boolean {
+  return isUiToolAction(action) || action.kind === "file_create" || isCollaborationAction(action);
+}
+
+/**
+ * Writes an action that a model asked for through a native tool call as the first block of its reply.
+ * From there on it is read, reviewed, stored, and resumed like any other `requena-action` block.
+ */
+export function formatActionReply(action: BotAction, text: string): string {
+  const block = `\`\`\`${BOT_ACTION_FENCE}\n${JSON.stringify(action)}\n\`\`\``;
+  return text.trim().length === 0 ? block : `${block}\n\n${text}`;
+}
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*?)[ \t]*$/;
 
@@ -223,7 +295,7 @@ function redactStrings(value: unknown): unknown {
 }
 
 /**
- * Redacts secrets in an assistant reply carrying a UI action. Non-action text is redacted as whole
+ * Redacts secrets in an assistant reply carrying an artifact action. Non-action text is redacted as whole
  * blocks so multiline secrets still match, and each top-level `requena-action` JSON block is
  * decoded before redacting its string fields so JSON escapes cannot hide multiline credentials.
  */
@@ -347,17 +419,25 @@ function describeMcpResult(result: Readonly<Record<string, unknown>>): string {
  *   redacted before hooks see it. Their result is the JSON of a `UiToolArtifact`, at most
  *   `MAX_UI_ARTIFACT_BYTES` long in UTF-8; a larger one is refused, never cut.
  *
- * `describeActions` lists what a bot may ask for right now.
+ * - `file_create` saves a scrubbed private file and shows a `GeneratedFileArtifact`. Hooks see it as the
+ *   read tool `create` of the server `files`.
+ * - `ask_bot` and `delegate_to_bot` involve one other bot and store its answer as a `CameoArtifact`.
+ *   Hooks see them as read tools of the server `bots`. At `MAX_COLLABORATION_DEPTH` a bot can only use
+ *   read tools and artifacts: anything else is refused before any approval exists.
+ *
+ * `describeActions` lists what a bot may ask for right now, and `buildNativeTools` gives the same
+ * actions as tool definitions for an HTTP endpoint.
  */
 export class ChatActionBridge {
   constructor(private readonly deps: ChatActionBridgeDeps) {}
 
-  describeActions(bot: BotProfile): string {
+  describeActions(bot: BotProfile, collaborationDepth = 0): string {
+    const isHelping = collaborationDepth >= MAX_COLLABORATION_DEPTH;
     const entries = [
-      ...this.describeSandbox(bot),
-      ...this.describePages(bot),
-      ...UI_ACTION_ENTRIES,
-      ...this.describeMcp()
+      ...(isHelping ? [] : [...this.describeSandbox(bot), ...this.describePages(bot)]),
+      ...ARTIFACT_ACTION_ENTRIES,
+      ...(isHelping ? [] : this.describeBots(bot)),
+      ...this.describeMcp(isHelping)
     ];
     let remaining = MANIFEST_BUDGET_TOKENS;
     const included = entries.filter((entry) => {
@@ -366,31 +446,64 @@ export class ChatActionBridge {
     });
     const omitted = entries.length - included.length;
     return [
-      `To act, end your reply with one block like this, holding one JSON object from the list below. One action per reply, and at most ${MAX_TOOL_ROUNDS} per turn. You then get its result and answer again.`,
+      `To act, end your reply with one block like this, holding one JSON object from the list below. One action per reply, and at most ${isHelping ? MAX_DELEGATED_TOOL_ROUNDS : MAX_TOOL_ROUNDS} per turn. You then get its result and answer again.`,
       `\`\`\`${BOT_ACTION_FENCE}\n{"kind":"..."}\n\`\`\``,
-      "Read tools run at once. Anything else waits for the owner. After the owner allows it, send exactly the same block again to run it. Never claim that an action ran before you see its result.",
+      isHelping
+        ? "Every listed action runs at once. Never claim that an action ran before you see its result."
+        : "Read tools run at once. Anything else waits for the owner. After the owner allows it, send exactly the same block again to run it. Never claim that an action ran before you see its result.",
       ...included,
       ...(omitted === 0 ? [] : [`(${omitted} more actions omitted)`])
     ].join("\n");
   }
 
+  buildNativeTools({
+    bot,
+    collaborationDepth = 0
+  }: Pick<BotActionScope, "bot" | "collaborationDepth">): NativeToolset {
+    const isHelping = collaborationDepth >= MAX_COLLABORATION_DEPTH;
+    const botIds = this.listCollaborators(bot).map(({ id }) => id);
+    return createNativeToolset([
+      ...ARTIFACT_TOOLS,
+      ...(isHelping
+        ? []
+        : [
+            ...(botIds.length === 0 ? [] : collaborationTools(botIds)),
+            ...(this.describeSandbox(bot).length === 0 ? [] : [SANDBOX_TOOL]),
+            ...(this.deps.context.store.listPages(bot.id).length === 0 ? [] : [PAGE_TOOL])
+          ]),
+      ...this.listMcpTools(isHelping).map(({ serverId, tool, about }, index) =>
+        mcpTool(index, {
+          serverId,
+          toolName: tool.name,
+          description: `[${serverId}, ${classifyMcpTool(tool)}] ${about}`.trim()
+        })
+      )
+    ]);
+  }
+
   async run(
     scope: BotActionScope,
     action: BotAction,
-    { claimedApproval, signal }: BotActionRunOptions = {}
+    { claimedApproval, signal, collaborate }: BotActionRunOptions = {}
   ): Promise<BotActionOutcome> {
     let identity: ActionIdentity = { turnId: scope.turnId, toolCallId: newId("call") };
     try {
-      identity =
-        claimedApproval === undefined
-          ? (this.findOpenApproval(scope, action) ?? identity)
-          : this.requireClaimedApproval(scope, action, claimedApproval);
-      const result = await this.dispatch(scope, action, identity, signal);
+      if (this.isHelping(scope)) {
+        this.assertHelperMayRun(action);
+      } else {
+        identity =
+          claimedApproval === undefined
+            ? (this.findOpenApproval(scope, action) ?? identity)
+            : this.requireClaimedApproval(scope, action, claimedApproval);
+      }
+      const result = isCollaborationAction(action)
+        ? await this.involveBot(scope, action, identity, { signal, collaborate })
+        : await this.dispatch(scope, action, identity, signal);
       const target = this.describeTarget(action, identity);
       if (result.status !== "completed") {
         return { ...target, ...result };
       }
-      const text = isUiToolAction(action) ? result.text : sanitizeShellExcerpt(result.text);
+      const text = isArtifactAction(action) ? result.text : sanitizeShellExcerpt(result.text);
       return { ...target, ...result, text };
     } catch (error) {
       const target = this.describeTarget(action, identity);
@@ -408,9 +521,30 @@ export class ChatActionBridge {
     }
   }
 
+  private isHelping({ collaborationDepth = 0 }: BotActionScope): boolean {
+    return collaborationDepth >= MAX_COLLABORATION_DEPTH;
+  }
+
+  private assertHelperMayRun(action: BotAction): void {
+    const isAllowed =
+      action.kind === "mcp"
+        ? this.isReadOrUnknownTool(action)
+        : isArtifactAction(action) && !isCollaborationAction(action);
+    if (!isAllowed) {
+      throw new ControlPlaneError("forbidden", DELEGATED_ACTION_REFUSED);
+    }
+  }
+
+  private isReadOrUnknownTool({ serverId, toolName }: Effect<"mcp">): boolean {
+    const tool = this.deps.context.store
+      .getMcpServer(serverId)
+      ?.tools.find(({ name }) => name === toolName);
+    return tool === undefined || classifyMcpTool(tool) === "read";
+  }
+
   private dispatch(
     scope: BotActionScope,
-    action: BotAction,
+    action: Exclude<BotAction, CollaborationAction>,
     identity: ActionIdentity,
     signal: AbortSignal | undefined
   ): Promise<EffectResult> {
@@ -425,6 +559,8 @@ export class ChatActionBridge {
       case "plan":
       case "choice":
         return this.renderUiTool(scope, action, identity, signal);
+      case "file_create":
+        return this.createFile(scope, action, identity, signal);
     }
   }
 
@@ -441,18 +577,23 @@ export class ChatActionBridge {
       case "plan":
       case "choice":
         return { kind, serverId: UI_SERVER_ID, toolName: kind, toolCallId };
+      case "file_create":
+        return { kind, serverId: FILES_SERVER_ID, toolName: "create", toolCallId };
+      case "ask_bot":
+      case "delegate_to_bot":
+        return { kind, serverId: BOTS_SERVER_ID, toolName: kind, toolCallId };
     }
   }
 
   private matchApprovals(bot: BotProfile, action: BotAction): ApprovalMatcher | undefined {
-    if (isUiToolAction(action)) {
-      return undefined;
-    }
     if (action.kind === "mcp") {
       return {
         actionKey: `mcp.${action.serverId}.${action.toolName}`,
         covers: (approval) => this.coversMcpCall(approval, bot, action)
       };
+    }
+    if (action.kind !== "sandbox_exec" && action.kind !== "page_update") {
+      return undefined;
     }
     const effect =
       action.kind === "sandbox_exec" ? describeCommand(bot, action) : this.describePageUpdate(bot, action);
@@ -785,6 +926,93 @@ export class ChatActionBridge {
     return { status: "completed", toolClass: "read", text: serialized };
   }
 
+  private async createFile(
+    scope: BotActionScope,
+    action: Effect<"file_create">,
+    { toolCallId }: ActionIdentity,
+    signal: AbortSignal | undefined
+  ): Promise<EffectResult> {
+    const { sessionId, turnId, replyMessageId, bot } = scope;
+    const correlation = { conversationId: sessionId, turnId, toolCallId };
+    const prepared = prepareGeneratedFile(action);
+    const { bytes: _bytes, ...described } = prepared;
+    await this.checkToolHooks({ ...scope, signal }, correlation, FILES_SERVER_ID, "create", "read", {
+      kind: action.kind,
+      ...described
+    });
+    assertNotAborted(signal, "The turn was cancelled before this file was saved.");
+    const artifact = this.deps.files.save(
+      {
+        sessionId,
+        turnId,
+        botId: bot.id,
+        ...(replyMessageId === undefined ? {} : { messageId: replyMessageId })
+      },
+      prepared
+    );
+    const { id, format, sizeBytes } = artifact.file;
+    this.deps.context.audit(
+      "tool_call",
+      correlation,
+      `Bot '${bot.id}' created the ${format} file '${id}' (${sizeBytes} bytes).`
+    );
+    return { status: "completed", toolClass: "read", text: JSON.stringify(artifact), fileId: id };
+  }
+
+  private async involveBot(
+    scope: BotActionScope,
+    action: CollaborationAction,
+    { toolCallId }: ActionIdentity,
+    { signal, collaborate }: Pick<BotActionRunOptions, "signal" | "collaborate">
+  ): Promise<EffectResult> {
+    const { bot, sessionId, turnId } = scope;
+    const correlation = { conversationId: sessionId, turnId, toolCallId };
+    if (action.targetBotId === bot.id) {
+      throw new ControlPlaneError("invalid", "A bot cannot ask or delegate to itself.");
+    }
+    const target = this.deps.context.store.getBot(action.targetBotId);
+    if (target === undefined) {
+      const known = this.listCollaborators(bot).map(({ id }) => id);
+      throw new ControlPlaneError(
+        "not_found",
+        `There is no bot '${action.targetBotId}'. Available bots: ${known.join(", ") || "none"}.`
+      );
+    }
+    if (collaborate === undefined) {
+      throw new ControlPlaneError("forbidden", "Other bots are not available here.");
+    }
+    const redacted: CollaborationAction =
+      action.kind === "ask_bot"
+        ? parseInput(AskBotActionSchema, redactStrings(action))
+        : parseInput(DelegateToBotActionSchema, redactStrings(action));
+    await this.checkToolHooks({ ...scope, signal }, correlation, BOTS_SERVER_ID, action.kind, "read", {
+      ...redacted
+    });
+    assertNotAborted(signal, "The turn was cancelled before the other bot was asked.");
+    const startedAt = performance.now();
+    const { reply, fileIds } = await collaborate(target, redacted);
+    const text = serializeCameo(
+      {
+        kind: "cameo",
+        mode: action.kind === "ask_bot" ? "ask" : "delegate",
+        fromBotId: bot.id,
+        targetBotId: target.id,
+        targetBotName: target.name,
+        prompt: redactSecrets(describeRequest(redacted)),
+        reply: redactActionReply(reply),
+        durationMs: Math.round(performance.now() - startedAt),
+        fileIds: [...fileIds]
+      },
+      MAX_UI_ARTIFACT_BYTES
+    );
+    this.deps.context.audit(
+      "tool_call",
+      correlation,
+      `Bot '${bot.id}' ${action.kind === "ask_bot" ? "asked" : "delegated a task to"} bot '${target.id}', which created ${fileIds.length} file(s).`
+    );
+    return { status: "completed", toolClass: "read", text };
+  }
+
   private async checkToolHooks(
     { bot, signal }: BotActionScope & Pick<BotActionRunOptions, "signal">,
     correlation: CorrelationInput,
@@ -817,26 +1045,51 @@ export class ChatActionBridge {
     return kind === "sandbox_exec" ? SANDBOX_UNAVAILABLE : ACTION_FAILED;
   }
 
-  private describeMcp(): readonly string[] {
+  private listMcpTools(onlyReads: boolean): readonly OfferedMcpTool[] {
     return this.deps.context.store
       .listMcpServers()
-      .filter(({ id, enabled }) => enabled && this.deps.currentDestination(id) !== undefined)
-      .flatMap((server) =>
-        server.tools.map((tool) => {
-          const about = truncateUtf8(
-            tool.description.replace(/\s+/g, " ").trim(),
-            MAX_DESCRIPTION_BYTES
-          );
-          const example = JSON.stringify({
-            kind: "mcp",
-            serverId: server.id,
-            toolName: tool.name,
-            arguments: {}
-          });
-          const tags = `${classifyMcpTool(tool)}, readOnlyHint: ${tool.readOnlyHint}`;
-          return `- [${tags}] ${example}${about.length === 0 ? "" : ` ${about}`}`;
-        })
+      .filter(
+        ({ id, enabled }) =>
+          enabled &&
+          !RESERVED_MCP_SERVER_IDS.has(id) &&
+          this.deps.currentDestination(id) !== undefined
+      )
+      .flatMap(({ id, tools }) =>
+        tools
+          .filter((tool) => !onlyReads || classifyMcpTool(tool) === "read")
+          .map((tool) => ({
+            serverId: id,
+            tool,
+            about: truncateUtf8(tool.description.replace(/\s+/g, " ").trim(), MAX_DESCRIPTION_BYTES)
+          }))
       );
+  }
+
+  private describeMcp(onlyReads: boolean): readonly string[] {
+    return this.listMcpTools(onlyReads).map(({ serverId, tool, about }) => {
+      const example = JSON.stringify({ kind: "mcp", serverId, toolName: tool.name, arguments: {} });
+      const tags = `${classifyMcpTool(tool)}, readOnlyHint: ${tool.readOnlyHint}`;
+      return `- [${tags}] ${example}${about.length === 0 ? "" : ` ${about}`}`;
+    });
+  }
+
+  private listCollaborators(bot: BotProfile): readonly BotProfile[] {
+    return this.deps.context.store
+      .listBots()
+      .filter(({ id }) => id !== bot.id && id.length <= MAX_COLLABORATOR_ID_CHARS)
+      .slice(0, MAX_LISTED_BOTS);
+  }
+
+  private describeBots(bot: BotProfile): readonly string[] {
+    const others = this.listCollaborators(bot).map(
+      ({ id, name, roleTitle }) => `${id} = ${name} (${roleTitle.replace(/\s+/g, " ")})`
+    );
+    return others.length === 0
+      ? []
+      : [
+          `- [bots, read] {"kind":"ask_bot","targetBotId":"<id>","question":"<question>"} Asks another bot one question. It only answers. Bots: ${others.join("; ")}.`,
+          '- [bots, read] {"kind":"delegate_to_bot","targetBotId":"<id>","task":"<task>","context":"<optional facts>"} Gives another bot a task. It can use read tools, draw, and create files, and returns a proposal for anything that writes.'
+        ];
   }
 
   private describePages(bot: BotProfile): readonly string[] {

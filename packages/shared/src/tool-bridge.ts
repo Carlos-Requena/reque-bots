@@ -1,5 +1,11 @@
 import { z } from "zod";
 import { IdSchema, MAX_GROUP_CHAT_BOTS, MAX_HANDOFF_DEPTH } from "./api.js";
+import {
+  GeneratedFileFormatSchema,
+  MAX_GENERATED_FILE_CONTENT_CHARS,
+  MAX_GENERATED_FILE_NAME_LENGTH,
+  MAX_GENERATED_FILE_TITLE_LENGTH
+} from "./generated-files.js";
 import { McpServerIdSchema, McpToolNameSchema } from "./mcp.js";
 import { isInertPageText } from "./pages.js";
 import { SandboxExecCommandSchema } from "./sandbox.js";
@@ -9,6 +15,20 @@ import { EffortSchema } from "./subscription.js";
 export const MAX_TOOL_ROUNDS = 3;
 export const BOT_ACTION_FENCE = "requena-action";
 export const MAX_MERMAID_SOURCE_CHARS = 20_000;
+/** How many levels of bots may work for another bot. A helping bot can never involve a third one. */
+export const MAX_COLLABORATION_DEPTH = 1;
+/** How many actions a bot may run for one delegated task. */
+export const MAX_DELEGATED_TOOL_ROUNDS = 2;
+
+export const UI_SERVER_ID = "ui";
+export const FILES_SERVER_ID = "files";
+export const BOTS_SERVER_ID = "bots";
+/** The server ids that events of built-in actions use. No MCP server may ever take one. */
+export const RESERVED_MCP_SERVER_IDS: ReadonlySet<string> = new Set([
+  UI_SERVER_ID,
+  FILES_SERVER_ID,
+  BOTS_SERVER_ID
+]);
 
 /** Mermaid diagram headers that a `mermaid` action may start with. */
 export const MERMAID_DIAGRAM_TYPES = [
@@ -240,10 +260,44 @@ export const PlanActionSchema = z.object(PlanFields).strict();
 /** Asks the owner to pick from 2 to 8 options, answered in their next message. Read-only. */
 export const ChoiceActionSchema = z.object(ChoiceFields).strict();
 
+/** Saves a downloadable file for the owner. It writes only to the private file store of the daemon. */
+export const CreateFileActionSchema = z
+  .object({
+    kind: z.literal("file_create"),
+    filename: nonBlank(MAX_GENERATED_FILE_NAME_LENGTH),
+    title: nonBlank(MAX_GENERATED_FILE_TITLE_LENGTH).optional(),
+    format: GeneratedFileFormatSchema,
+    content: z.string().min(1).max(MAX_GENERATED_FILE_CONTENT_CHARS)
+  })
+  .strict();
+export type CreateFileAction = z.output<typeof CreateFileActionSchema>;
+
+/** Asks another bot one question. That bot only answers: it can run no action. */
+export const AskBotActionSchema = z
+  .object({
+    kind: z.literal("ask_bot"),
+    targetBotId: nonBlank(64),
+    question: nonBlank(4000)
+  })
+  .strict();
+export type AskBotAction = z.output<typeof AskBotActionSchema>;
+
+/** Gives another bot a task. That bot may only read, draw, and create files, never write or delegate. */
+export const DelegateToBotActionSchema = z
+  .object({
+    kind: z.literal("delegate_to_bot"),
+    targetBotId: nonBlank(64),
+    task: nonBlank(6000),
+    context: z.string().trim().max(4000).optional()
+  })
+  .strict();
+export type DelegateToBotAction = z.output<typeof DelegateToBotActionSchema>;
+
 /**
  * An action that a bot asks for in a fenced `requena-action` block of its reply. It carries no
  * authority: the gateway, the sandbox, or the page library checks it again before it runs. The UI
- * kinds `mermaid`, `plan`, and `choice` only present inert content in the chat.
+ * kinds `mermaid`, `plan`, and `choice` only present inert content in the chat, `file_create` saves a
+ * private download, and `ask_bot` and `delegate_to_bot` involve one other bot.
  */
 export const BotActionSchema = z.discriminatedUnion("kind", [
   z
@@ -267,7 +321,10 @@ export const BotActionSchema = z.discriminatedUnion("kind", [
     .strict(),
   MermaidActionSchema,
   PlanActionSchema,
-  ChoiceActionSchema
+  ChoiceActionSchema,
+  CreateFileActionSchema,
+  AskBotActionSchema,
+  DelegateToBotActionSchema
 ]);
 export type BotAction = z.output<typeof BotActionSchema>;
 
@@ -308,6 +365,25 @@ export const UiToolActionSchema = z.discriminatedUnion("kind", [
 export function isUiToolAction(action: BotAction): action is UiToolAction {
   return (UI_TOOL_KINDS as readonly string[]).includes(action.kind);
 }
+
+/**
+ * The JSON body of the `tool` message that `ask_bot` and `delegate_to_bot` store. `prompt` and `reply`
+ * are scrubbed and may be cut. `fileIds` lists the files that the other bot created for the task.
+ */
+export const CameoArtifactSchema = z
+  .object({
+    kind: z.literal("cameo"),
+    mode: z.enum(["ask", "delegate"]),
+    fromBotId: z.string(),
+    targetBotId: z.string(),
+    targetBotName: z.string(),
+    prompt: z.string(),
+    reply: z.string(),
+    durationMs: z.number().int().min(0),
+    fileIds: z.array(z.string())
+  })
+  .strict();
+export type CameoArtifact = z.output<typeof CameoArtifactSchema>;
 
 const NoteSchema = inertText(400).optional();
 

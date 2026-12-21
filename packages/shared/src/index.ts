@@ -14,6 +14,7 @@ export * from "./skills.js";
 export * from "./routines.js";
 export * from "./proactivity.js";
 export * from "./pages.js";
+export * from "./generated-files.js";
 export * from "./tool-bridge.js";
 export * from "./fences.js";
 export * from "./provider-endpoints.js";

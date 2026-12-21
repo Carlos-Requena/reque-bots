@@ -9,6 +9,7 @@ import { ProviderRegistry } from "@requena-bots/providers";
 import {
   ChatStreamEventSchema,
   DEFAULT_SPECIALIST_FLEET,
+  GeneratedFileRecordSchema,
   InboxCaptureResponseSchema,
   PairingClaimResponseSchema,
   PairingPollResponseSchema,
@@ -17,6 +18,7 @@ import {
   SessionDetailSchema,
   SessionRecordSchema,
   type ChatStreamEvent,
+  type GeneratedFileRecord,
   type ProviderStreamChunk,
   type ProviderTurnRequest,
   type SubscriptionProvider
@@ -1365,5 +1367,125 @@ describe("inbox capture and attachments over HTTP", () => {
       body: { botId: "azusa", source: "ios_shortcut" },
       steps: expect.arrayContaining([expect.stringContaining("Share Sheet")])
     });
+  });
+});
+
+describe("generated files over HTTP", () => {
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  const act = (action: object): string => `Here.\n\n\`\`\`requena-action\n${JSON.stringify(action)}\n\`\`\``;
+  const replyWith = (...texts: readonly string[]): void => {
+    const queue = [...texts];
+    script = async function* () {
+      yield { type: "text_delta", text: queue.shift() ?? "Done." };
+      yield { type: "completed", estimatedInputTokens: 1, estimatedOutputTokens: 1 };
+    };
+  };
+  const createFile = async (url: string, fields: object = {}): Promise<{ sessionId: string; file: GeneratedFileRecord }> => {
+    const session = SessionRecordSchema.parse(
+      await readJson(await send(`${url}/api/sessions`, "POST", { botIds: ["mio"] }, auth))
+    );
+    replyWith(
+      act({ kind: "file_create", filename: "severance ñ.pdf", title: "Severance", format: "pdf", content: "owed 4242", ...fields }),
+      "Saved."
+    );
+    const stream = await send(
+      `${url}/api/sessions/${session.id}/messages`,
+      "POST",
+      { content: "Go", acceptToolEvents: true },
+      auth
+    );
+    await stream.text();
+    const { files } = (await readJson(
+      await fetch(`${url}/api/files?sessionId=${session.id}`, { headers: auth })
+    )) as { files: GeneratedFileRecord[] };
+    const [file] = files;
+    if (file === undefined) {
+      throw new Error("No file was created.");
+    }
+    return { sessionId: session.id, file: GeneratedFileRecordSchema.parse(file) };
+  };
+
+  it("lists, downloads as an inert attachment, and deletes with the token only", async () => {
+    const url = await start({ bearerToken: TOKEN });
+    const { sessionId, file } = await createFile(url);
+    const fileUrl = `${url}/api/files/${file.id}`;
+    for (const [path, method] of [
+      [`${url}/api/files`, "GET"],
+      [fileUrl, "GET"],
+      [fileUrl, "DELETE"],
+      [`${url}/api/files/nope`, "GET"]
+    ] as const) {
+      expect((await fetch(path, { method })).status).toBe(401);
+    }
+    const download = await fetch(fileUrl, { headers: auth });
+    expect(download.status).toBe(200);
+    expect(Object.fromEntries(download.headers)).toMatchObject({
+      "content-type": "application/pdf",
+      "content-length": String(file.sizeBytes),
+      "content-disposition": 'attachment; filename="severance _.pdf"',
+      "content-security-policy": "default-src 'none'; sandbox",
+      "x-content-type-options": "nosniff",
+      "cache-control": "private, no-store"
+    });
+    const bytes = Buffer.from(await download.arrayBuffer());
+    expect(bytes.subarray(0, 8).toString()).toBe("%PDF-1.4");
+    expect(bytes).toEqual(readFileSync(join(directory, "artifacts", sessionId, `${file.id}.pdf`)));
+
+    expect((await fetch(`${url}/api/files/file_nope`, { headers: auth })).status).toBe(404);
+    expect((await fetch(fileUrl, { method: "POST", headers: auth })).status).toBe(405);
+    const deleted = await fetch(fileUrl, { method: "DELETE", headers: auth });
+    expect([deleted.status, await deleted.json()]).toEqual([200, { deleted: true, id: file.id }]);
+    expect(readdirSync(join(directory, "artifacts", sessionId))).toEqual([]);
+    expect((await fetch(fileUrl, { headers: auth })).status).toBe(404);
+    expect((await fetch(fileUrl, { method: "DELETE", headers: auth })).status).toBe(404);
+    const audit = await (await fetch(`${url}/api/audit`, { headers: auth })).text();
+    expect(audit).toContain(`Deleted generated file '${file.id}'`);
+    expect(audit).not.toMatch(/severance/i);
+  });
+
+  it("quotes a hostile file name safely", async () => {
+    const url = await start({ bearerToken: TOKEN });
+    const { file } = await createFile(url, {
+      filename: 'a"; filename="evil.html\r\nX-Bad: 1',
+      format: "txt",
+      content: "<script>alert(1)</script>"
+    });
+    const download = await fetch(`${url}/api/files/${file.id}`, { headers: auth });
+    expect(download.headers.get("x-bad")).toBeNull();
+    expect(download.headers.get("content-type")).toBe("text/plain");
+    expect(download.headers.get("content-disposition")).toMatch(/^attachment; filename="[A-Za-z0-9._ -]+\.txt"$/);
+  });
+
+  it("closes the routes of a daemon without a token and hides files in its open ones", async () => {
+    const first = await start({ bearerToken: TOKEN });
+    const { sessionId } = await createFile(first);
+    const governed = await (await fetch(`${first}/api/sessions/${sessionId}`, { headers: auth })).text();
+    expect(governed).toMatch(/severance[\s\S]*4242/);
+    await daemons.pop()?.close();
+
+    const url = await start();
+    for (const method of ["GET", "DELETE"]) {
+      expect((await fetch(`${url}/api/files/any`, { method })).status).toBe(401);
+    }
+    expect((await fetch(`${url}/api/files`)).status).toBe(401);
+    turns = [];
+    replyWith("Hi.");
+    await sendMessage(url, sessionId, "What was in the file?");
+    expect(turns[0]?.prompt).toContain("What was in the file?");
+    expect(turns[0]?.prompt).not.toMatch(/severance|4242/i);
+    await send(`${url}/api/sessions/${sessionId}/compact`, "POST");
+    for (const path of [`sessions/${sessionId}`, "sessions", "audit", "telemetry"]) {
+      const body = await (await fetch(`${url}/api/${path}`)).text();
+      expect(body, path).not.toMatch(/severance|4242/i);
+    }
+    const detail = SessionDetailSchema.parse(
+      await readJson(await fetch(`${url}/api/sessions/${sessionId}`))
+    );
+    expect(detail.messages.map(({ role, content }) => [role, content]).slice(0, 4)).toEqual([
+      ["user", "Go"],
+      ["assistant", "[A bot created a private file here.]"],
+      ["tool", "[A bot created a private file here.]"],
+      ["assistant", "Saved."]
+    ]);
   });
 });

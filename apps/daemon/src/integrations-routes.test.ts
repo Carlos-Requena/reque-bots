@@ -138,6 +138,21 @@ describe("Integration catalog and MCP discovery daemon routes", () => {
     expect(catalog.integrations.map((entry) => entry.id)).toContain("google_gmail");
     expect(catalog.integrations.map((entry) => entry.id)).toContain("github");
     expect(catalog.integrations.map((entry) => entry.id)).toContain("composio");
+    expect(catalog.integrations).toHaveLength(9);
+
+    const sheetsRes = await fetch(`${url}/api/integrations/install`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        integrationId: "google_sheets",
+        endpointUrl: "https://backend.composio.dev/tool_router/sheets/mcp",
+        apiKey: API_KEY
+      })
+    });
+    expect(sheetsRes.status).toBe(201);
+    const sheetsText = await sheetsRes.text();
+    expect(sheetsText).not.toContain(API_KEY);
+    expect(InstallIntegrationResultSchema.parse(JSON.parse(sheetsText)).server.id).toBe("google-sheets");
 
     const installRes = await fetch(`${url}/api/integrations/install`, {
       method: "POST",

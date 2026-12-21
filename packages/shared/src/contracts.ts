@@ -25,6 +25,14 @@ export interface ProviderAttachment {
   readonly textExcerpt?: string;
 }
 
+/** A tool that a model may call through the API of its provider. `inputSchema` is a JSON Schema. */
+export interface ProviderToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+}
+
+/** Only HTTP endpoints receive `tools`. Local CLIs ask for actions in the text of their reply. */
 export interface ProviderTurnRequest {
   readonly bot: BotProfile;
   readonly conversationId: ConversationId;
@@ -34,11 +42,18 @@ export interface ProviderTurnRequest {
   readonly workingDirectory?: string;
   readonly signal?: TurnAbortSignal;
   readonly attachments?: readonly ProviderAttachment[];
+  readonly tools?: readonly ProviderToolDefinition[];
 }
 
 export type ProviderStreamChunk =
   | { readonly type: "text_delta"; readonly text: string }
   | { readonly type: "status"; readonly message: string }
+  | {
+      readonly type: "tool_call";
+      readonly callId: string;
+      readonly name: string;
+      readonly arguments: Readonly<Record<string, unknown>>;
+    }
   | {
       readonly type: "completed";
       readonly estimatedInputTokens: number;

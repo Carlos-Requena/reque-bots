@@ -19,6 +19,7 @@ export const IntegrationIdSchema = z.enum([
   "google_gmail",
   "google_calendar",
   "google_drive",
+  "google_sheets",
   "linear",
   "notion",
   "filesystem_stdio"
@@ -189,6 +190,29 @@ export const INTEGRATION_CATALOG: readonly IntegrationCatalogEntry[] = Object.fr
       tool("GOOGLEDRIVE_CREATE_FILE", "Create a new file in Google Drive.", false, false),
       tool("GOOGLEDRIVE_UPDATE_FILE_PUT", "Update file content or metadata in Google Drive.", false, false),
       tool("GOOGLEDRIVE_DELETE_FILE", "Delete a file in Google Drive.", false, true)
+    ])
+  }),
+  Object.freeze({
+    id: "google_sheets",
+    name: "Google Sheets (Direct MCP)",
+    category: "google_workspace",
+    description:
+      "Direct Google Sheets MCP template for reading spreadsheet values and creating or updating sheets under ask_first governance.",
+    transport: "streamable_http",
+    defaultServerId: "google-sheets",
+    defaultAllowedHosts: Object.freeze([]),
+    requiresApiKey: true,
+    vaultHeader: "x-api-key",
+    vaultPrefix: "",
+    requiresStdioOptIn: false,
+    setupHint:
+      "Provide your Composio Tool Router URL (https://backend.composio.dev/tool_router/<id>/mcp) with your Project API key and direct-tools preset / preloaded Sheets tools, or a custom HTTPS Sheets MCP endpoint.",
+    starterTools: Object.freeze([
+      tool("GOOGLESHEETS_GET_SPREADSHEET_INFO", "Read the sheets and properties of a spreadsheet.", true),
+      tool("GOOGLESHEETS_BATCH_GET", "Read cell ranges from a spreadsheet.", true),
+      tool("GOOGLESHEETS_BATCH_UPDATE", "Write values into cell ranges of a spreadsheet.", false, true),
+      tool("GOOGLESHEETS_APPEND_DIMENSION", "Append rows or columns to a sheet.", false, false),
+      tool("GOOGLESHEETS_CREATE_GOOGLE_SHEET1", "Create a new spreadsheet in Google Drive.", false, false)
     ])
   }),
   Object.freeze({

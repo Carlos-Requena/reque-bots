@@ -549,6 +549,86 @@ describe("Official MCP SDK discovery and 1-Click Integration Catalog", () => {
     }
   });
 
+  it("installs Google Sheets with a sealed key, reads at once, and gates every write", async () => {
+    const calls: { readonly method: string | undefined; readonly key: string | undefined }[] = [];
+    const { controlPlane } = createPlane({
+      egressTransport: async (request) => {
+        if (request.method === "DELETE") {
+          return new Response(null, { status: 204 });
+        }
+        const msg = JSON.parse(request.body ?? "{}") as { id?: number; method?: string };
+        calls.push({ method: msg.method, key: request.headers["x-api-key"] });
+        if (msg.method === "initialize") {
+          return jsonRpcOk(msg.id, { protocolVersion: "2025-11-25" }, "sheets-1");
+        }
+        return msg.method === "notifications/initialized"
+          ? new Response(null, { status: 202 })
+          : jsonRpcOk(msg.id, { content: [{ type: "text", text: "A1: 42" }] });
+      }
+    });
+    try {
+      await expect(
+        controlPlane.installIntegration({ integrationId: "google_sheets", apiKey: COMPOSIO_PROJECT_KEY })
+      ).rejects.toThrow("requires an endpointUrl");
+      const installed = await controlPlane.installIntegration({
+        integrationId: "google_sheets",
+        endpointUrl: "https://backend.composio.dev/tool_router/sess-sheets/mcp",
+        apiKey: COMPOSIO_PROJECT_KEY
+      });
+      expect(installed.server).toMatchObject({
+        id: "google-sheets",
+        networkPolicy: "allowlist",
+        allowedHosts: ["backend.composio.dev"],
+        vaultSecretId: installed.vaultSecret?.id
+      });
+      expect(installed.vaultSecret).toMatchObject({ injectionHeader: "x-api-key" });
+      expect(installed.server.tools.map(({ name, readOnlyHint }) => [name, readOnlyHint])).toEqual([
+        ["GOOGLESHEETS_GET_SPREADSHEET_INFO", true],
+        ["GOOGLESHEETS_BATCH_GET", true],
+        ["GOOGLESHEETS_BATCH_UPDATE", false],
+        ["GOOGLESHEETS_APPEND_DIMENSION", false],
+        ["GOOGLESHEETS_CREATE_GOOGLE_SHEET1", false]
+      ]);
+      const { id: sessionId } = controlPlane.createSession({ botIds: ["mihari"] });
+      const invoke = (toolName: string) =>
+        controlPlane.invokeMcpTool("google-sheets", {
+          sessionId,
+          turnId: "t",
+          toolCallId: toolName,
+          botId: "mihari",
+          toolName,
+          arguments: { spreadsheet_id: "s" }
+        });
+      expect(await invoke("GOOGLESHEETS_BATCH_GET")).toMatchObject({ status: "completed", toolClass: "read" });
+      expect(calls.at(-1)).toEqual({ method: "tools/call", key: COMPOSIO_PROJECT_KEY });
+      const sent = calls.length;
+      for (const { name } of installed.server.tools.filter(({ readOnlyHint }) => !readOnlyHint)) {
+        const asked = await invoke(name);
+        expect(asked).toMatchObject({
+          status: "approval_required",
+          approval: { status: "pending", actionKey: `mcp.google-sheets.${name}` }
+        });
+      }
+      expect(calls).toHaveLength(sent);
+      const [approval] = controlPlane.listApprovals("pending").filter(({ actionKey }) => actionKey.endsWith("BATCH_UPDATE"));
+      controlPlane.decideApproval(approval?.id ?? "", "allow_once", "owner");
+      expect(await invoke("GOOGLESHEETS_BATCH_UPDATE")).toMatchObject({ status: "completed" });
+      await expect(invoke("GOOGLESHEETS_BATCH_UPDATE")).rejects.toThrow("already issued");
+      const visible = JSON.stringify([
+        installed,
+        controlPlane.listIntegrations(),
+        controlPlane.listAudit(),
+        controlPlane.listApprovals()
+      ]);
+      expect(visible).not.toContain(COMPOSIO_PROJECT_KEY);
+      expect(
+        controlPlane.listIntegrations().integrations.find(({ id }) => id === "google_sheets")?.installedServerIds
+      ).toEqual(["google-sheets"]);
+    } finally {
+      await controlPlane.close();
+    }
+  });
+
   it("fails fast on stdio invalid JSON while child stays alive", async () => {
     const { controlPlane, dir } = createPlane({ allowStdioMcpServers: true });
     try {

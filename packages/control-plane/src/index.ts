@@ -32,6 +32,7 @@ export {
 export type { CorrelationInput, RecordActionInput } from "./context.js";
 export { resolveHostAddresses } from "./egress.js";
 export { isPublicIpAddress } from "./public-address.js";
+export { withoutPrivateFiles } from "./generated-files.js";
 export type {
   EgressRequest,
   EgressResolver,

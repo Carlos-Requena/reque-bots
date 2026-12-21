@@ -4,6 +4,7 @@ import {
   classifyMcpTool,
   CreateMcpServerRequestSchema,
   DiscoverMcpToolsRequestSchema,
+  FILES_SERVER_ID,
   InvokeMcpToolRequestSchema,
   MAX_DISCOVERED_MCP_TOOLS,
   McpDiscoveryResultSchema,
@@ -11,6 +12,8 @@ import {
   McpToolDescriptorSchema,
   McpToolNameSchema,
   PatchMcpServerRequestSchema,
+  RESERVED_MCP_SERVER_IDS,
+  UI_SERVER_ID,
   type CreateApprovalRequest,
   type CreateMcpServerRequest,
   type DiscoverMcpToolsRequest,
@@ -48,9 +51,6 @@ export const CAPABILITY_TOKEN_TTL_MS = 60_000;
 const CALL_TIMEOUT_MS = 60_000;
 const CALL_CANCELLED = "The turn was cancelled before this MCP call was sent.";
 const MAX_AUDIT_ERROR_CHARS = 500;
-/** The server id that tool events of the built-in UI actions use. No MCP server may take it. */
-export const UI_SERVER_ID = "ui";
-const UI_SERVER_RESERVED = `Server id '${UI_SERVER_ID}' is reserved for built-in UI tools.`;
 
 const MCP_RESERVED_INJECTION_HEADERS: ReadonlySet<string> = new Set([
   "accept",
@@ -114,6 +114,13 @@ interface PreparedCall {
 
 function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function assertServerIdAvailable(serverId: string, code: "invalid" | "forbidden"): void {
+  if (RESERVED_MCP_SERVER_IDS.has(serverId)) {
+    const owner = serverId === UI_SERVER_ID ? "UI" : serverId === FILES_SERVER_ID ? "file" : "bot";
+    throw new ControlPlaneError(code, `Server id '${serverId}' is reserved for built-in ${owner} tools.`);
+  }
 }
 
 function actionPrefix(serverId: string): string {
@@ -194,8 +201,8 @@ function childTraceparent(parent: string | undefined): string {
  *   on the same endpoint. The DELETE is recorded in both logs.
  * - Only the Google connector registers or deletes the built-in Google servers, through
  *   `registerBuiltInServer` and `deleteBuiltInServer`. The owner can only enable or disable them.
- * - No server may take the id `ui` of the built-in UI tools, and a `ui` server left in an older
- *   database is never called.
+ * - No server may take an id in `RESERVED_MCP_SERVER_IDS`, which the built-in UI, file, and bot tools
+ *   use, and a server with such an id left in an older database is never called or discovered.
  * - `issueCapability` issues the token of an approved call ahead of time. It expires after
  *   `CAPABILITY_TOKEN_TTL_MS`, and only `invoke` with the same request can spend it.
  * - `invoke` throws `forbidden` for blocked calls, and records every outcome in both logs.
@@ -217,8 +224,8 @@ export class McpGateway {
   registerBuiltInServer(input: CreateMcpServerRequest): McpServerRecord {
     const { store } = this.deps.context;
     const request = parseInput(CreateMcpServerRequestSchema, input);
-    if (request.id === UI_SERVER_ID) {
-      throw new ControlPlaneError("invalid", UI_SERVER_RESERVED);
+    if (request.id !== undefined) {
+      assertServerIdAvailable(request.id, "invalid");
     }
     const createdAtIso = this.nowIso();
     const server = this.validate({
@@ -297,9 +304,7 @@ export class McpGateway {
     serverId: string,
     input: DiscoverMcpToolsRequest = {}
   ): Promise<McpDiscoveryResult> {
-    if (serverId === UI_SERVER_ID) {
-      throw new ControlPlaneError("forbidden", UI_SERVER_RESERVED);
-    }
+    assertServerIdAvailable(serverId, "forbidden");
     const { apply } = parseInput(DiscoverMcpToolsRequestSchema, input);
     const listTools = this.deps.transport.listTools;
     if (listTools === undefined) {
@@ -735,9 +740,7 @@ export class McpGateway {
   }
 
   private prepare(serverId: string, invocation: ParsedInvocation): PreparedCall {
-    if (serverId === UI_SERVER_ID) {
-      throw new ControlPlaneError("forbidden", UI_SERVER_RESERVED);
-    }
+    assertServerIdAvailable(serverId, "forbidden");
     const server = this.requireServer(serverId);
     const tool = server.tools.find((candidate) => candidate.name === invocation.toolName);
     if (!server.enabled) {

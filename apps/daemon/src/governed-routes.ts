@@ -41,13 +41,14 @@ const GOVERNED_GROUPS: ReadonlySet<string> = new Set([
   "proactivity",
   "provider-endpoints",
   "integrations",
-  "google"
+  "google",
+  "files"
 ]);
 
 /**
  * Tells whether a decoded path belongs to a privileged route group: sandboxes, MCP, vault, hooks,
- * approval rules, skills, routines, pages, Google, or proactivity, which includes the proactivity routes of
- * a bot. These need a bearer token even on loopback, because any local process can reach them.
+ * approval rules, skills, routines, pages, generated files, Google, or proactivity, which includes the
+ * proactivity routes of a bot. These need a bearer token even on loopback, because any local process can reach them.
  */
 export function isGovernedPath(segments: readonly string[]): boolean {
   const [, api, group = "", , subgroup] = segments;

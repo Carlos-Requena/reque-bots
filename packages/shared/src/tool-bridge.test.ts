@@ -3,6 +3,8 @@ import {
   BotActionSchema,
   MAX_MERMAID_SOURCE_CHARS,
   parseUiToolArtifact,
+  MAX_GENERATED_FILE_CONTENT_CHARS,
+  RESERVED_MCP_SERVER_IDS,
   ToolActionKindSchema,
   validateMermaidSource
 } from "./index.js";
@@ -82,14 +84,17 @@ describe("validateMermaidSource", () => {
 });
 
 describe("UI actions", () => {
-  it("adds the three UI kinds to the tool event contract", () => {
+  it("lists the UI, file, and bot kinds in the tool event contract", () => {
     expect(ToolActionKindSchema.options).toEqual([
       "mcp",
       "sandbox_exec",
       "page_update",
       "mermaid",
       "plan",
-      "choice"
+      "choice",
+      "file_create",
+      "ask_bot",
+      "delegate_to_bot"
     ]);
   });
 
@@ -211,6 +216,33 @@ describe("UI actions", () => {
     ]
   ])("rejects %s", (_name, action) => {
     expect(BotActionSchema.safeParse(action).success).toBe(false);
+  });
+});
+
+describe("file and bot actions", () => {
+  it("bounds their text and refuses unknown fields", () => {
+    const file = { kind: "file_create", filename: " a.md ", format: "md", content: "x" };
+    expect(BotActionSchema.parse(file)).toEqual({ ...file, filename: "a.md" });
+    const ask = { kind: "ask_bot", targetBotId: "mio", question: "Why?" };
+    const task = { kind: "delegate_to_bot", targetBotId: "mio", task: "Write it." };
+    expect(BotActionSchema.parse(ask)).toEqual(ask);
+    expect(BotActionSchema.parse({ ...task, context: "Facts" })).toEqual({ ...task, context: "Facts" });
+    for (const refused of [
+      { ...file, format: "html" },
+      { ...file, content: "" },
+      { ...file, content: "x".repeat(MAX_GENERATED_FILE_CONTENT_CHARS + 1) },
+      { ...file, filename: "n".repeat(121) },
+      { ...file, path: "/etc" },
+      { ...ask, question: " " },
+      { ...ask, question: "q".repeat(4001) },
+      { ...ask, targetBotId: "b".repeat(65) },
+      { ...task, task: "t".repeat(6001) },
+      { ...task, context: "c".repeat(4001) },
+      { ...task, allowWrites: true }
+    ]) {
+      expect(BotActionSchema.safeParse(refused).success).toBe(false);
+    }
+    expect([...RESERVED_MCP_SERVER_IDS]).toEqual(["ui", "files", "bots"]);
   });
 });
 

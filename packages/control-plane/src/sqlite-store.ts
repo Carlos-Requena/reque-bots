@@ -10,6 +10,7 @@ import {
   BotMemoryEntrySchema,
   BotProfileSchema,
   CheckpointRecordSchema,
+  GeneratedFileRecordSchema,
   InferenceHookRecordSchema,
   MessageAttachmentSchema,
   McpServerRecordSchema,
@@ -38,6 +39,7 @@ import {
   type InferenceHookRecord,
   type InferenceHookStage,
   type McpServerRecord,
+  type GeneratedFileRecord,
   type MessageAttachment,
   type MessageRecord,
   type PageCommentRecord,
@@ -57,6 +59,7 @@ import {
   type VaultSecretMetadata
 } from "@requena-bots/shared";
 import type { StoredAttachment } from "./attachments.js";
+import type { StoredGeneratedFile } from "./generated-files.js";
 import { canonicalJson } from "./canonical.js";
 import { DEFAULT_FLEET_SEED_AUDIT } from "./legacy-fleet.js";
 
@@ -80,7 +83,8 @@ const OWNER_DATA_TABLES = [
   "paired_devices",
   "google_oauth",
   "action_recordings",
-  "attachments"
+  "attachments",
+  "generated_files"
 ] as const;
 
 const INITIAL_SCHEMA_SQL = `
@@ -574,6 +578,25 @@ function applyAttachments(database: DatabaseSync): void {
   addTextColumn(database, "messages", "attachments_json");
 }
 
+const GENERATED_FILES_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS generated_files (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  message_id TEXT,
+  turn_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  title TEXT NOT NULL,
+  format TEXT NOT NULL CHECK (format IN ('md', 'csv', 'txt', 'json', 'pdf')),
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL CHECK (size_bytes BETWEEN 1 AND 2097152),
+  storage_path TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS generated_files_by_session ON generated_files (session_id, created_at);
+CREATE INDEX IF NOT EXISTS generated_files_by_turn ON generated_files (turn_id);
+`;
+
 /** One step per schema version. Released steps never change; add a new one instead. */
 export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(INITIAL_SCHEMA_SQL),
@@ -585,7 +608,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applyCodeMode,
   applyProviderEndpoints,
   (database) => addTextColumn(database, "messages", "action_kind"),
-  applyAttachments
+  applyAttachments,
+  applySql(GENERATED_FILES_SCHEMA_SQL)
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -684,6 +708,26 @@ function toStoredAttachment(row: Row): StoredAttachment {
     record,
     sessionId: String(row["session_id"]),
     messageId: String(row["message_id"]),
+    storagePath: String(row["storage_path"])
+  };
+}
+
+function toGeneratedFile(row: Row): StoredGeneratedFile {
+  const messageId = optional(row["message_id"]);
+  return {
+    record: GeneratedFileRecordSchema.parse({
+      id: row["id"],
+      sessionId: row["session_id"],
+      ...(messageId === undefined ? {} : { messageId }),
+      turnId: row["turn_id"],
+      botId: row["bot_id"],
+      filename: row["filename"],
+      title: row["title"],
+      format: row["format"],
+      mimeType: row["mime_type"],
+      sizeBytes: row["size_bytes"],
+      createdAtIso: row["created_at"]
+    }),
     storagePath: String(row["storage_path"])
   };
 }
@@ -1274,6 +1318,47 @@ export class SqliteStore {
        ORDER BY messages.seq, attachments.rowid`,
       sessionId
     ).map(toStoredAttachment);
+  }
+
+  insertGeneratedFile({ record, storagePath }: StoredGeneratedFile): void {
+    this.run(
+      `INSERT INTO generated_files (id, session_id, message_id, turn_id, bot_id, filename, title,
+         format, mime_type, size_bytes, storage_path, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      record.id,
+      record.sessionId,
+      record.messageId ?? null,
+      record.turnId,
+      record.botId,
+      record.filename,
+      record.title,
+      record.format,
+      record.mimeType,
+      record.sizeBytes,
+      storagePath,
+      record.createdAtIso
+    );
+  }
+
+  getGeneratedFile(id: string): StoredGeneratedFile | undefined {
+    const row = this.row("SELECT * FROM generated_files WHERE id = ?", id);
+    return row === undefined ? undefined : toGeneratedFile(row);
+  }
+
+  listGeneratedFiles(sessionId?: string): readonly GeneratedFileRecord[] {
+    const rows =
+      sessionId === undefined
+        ? this.rows("SELECT * FROM generated_files ORDER BY created_at DESC, rowid DESC")
+        : this.rows(
+            `SELECT * FROM generated_files WHERE session_id = ?
+             ORDER BY created_at DESC, rowid DESC`,
+            sessionId
+          );
+    return rows.map((row) => toGeneratedFile(row).record);
+  }
+
+  deleteGeneratedFile(id: string): boolean {
+    return this.run("DELETE FROM generated_files WHERE id = ?", id) > 0;
   }
 
   getMessage(id: string): MessageRecord | undefined {

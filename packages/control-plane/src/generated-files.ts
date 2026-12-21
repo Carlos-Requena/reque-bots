@@ -1,0 +1,269 @@
+import {
+  BOT_ACTION_FENCE,
+  GENERATED_FILE_MIME_TYPES,
+  GeneratedFileArtifactSchema,
+  GeneratedFileFormatSchema,
+  MAX_GENERATED_FILE_BYTES,
+  MAX_GENERATED_FILE_NAME_LENGTH,
+  MAX_GENERATED_FILE_PREVIEW_CHARS,
+  MAX_GENERATED_FILE_TITLE_LENGTH,
+  type CreateFileAction,
+  type GeneratedFileArtifact,
+  type GeneratedFileFormat,
+  type GeneratedFileRecord,
+  type MessageRecord
+} from "@requena-bots/shared";
+import { newId, type GovernanceContext } from "./context.js";
+import { ControlPlaneError, parseInput } from "./errors.js";
+import { splitFencedBlocks } from "./fences.js";
+import { REDACTED, redactSecrets } from "./observability.js";
+import { renderPdf, toPdfText } from "./pdf-writer.js";
+import { PrivateFileStore } from "./private-files.js";
+
+const FALLBACK_NAME = "file";
+const PRIVATE_FILE_PLACEHOLDER = "[A bot created a private file here.]";
+const EXTENSION_RE = new RegExp(`\\.(?:${GeneratedFileFormatSchema.options.join("|")})$`, "i");
+
+/** `storagePath` is relative to the private `artifacts` directory beside the database. */
+export interface StoredGeneratedFile {
+  readonly record: GeneratedFileRecord;
+  readonly storagePath: string;
+}
+
+/** A scrubbed file that is ready to be saved. `content` is its text, also for a PDF. */
+export interface PreparedFile {
+  readonly filename: string;
+  readonly title: string;
+  readonly format: GeneratedFileFormat;
+  readonly content: string;
+  readonly bytes: Uint8Array;
+}
+
+export type GeneratedFileOrigin = Pick<
+  GeneratedFileRecord,
+  "sessionId" | "messageId" | "turnId" | "botId"
+>;
+
+/** Private files under `<database dir>/artifacts/<session>/<file id>.<format>`. */
+export class GeneratedFileStorage {
+  private readonly files: PrivateFileStore;
+
+  constructor(databasePath: string) {
+    this.files = new PrivateFileStore(databasePath, {
+      directory: "artifacts",
+      noun: "A generated file",
+      plural: "Generated files",
+      maxBytes: MAX_GENERATED_FILE_BYTES
+    });
+  }
+
+  write({ id, sessionId, format }: GeneratedFileRecord, bytes: Uint8Array): string {
+    return this.files.write(sessionId, `${id}.${format}`, bytes);
+  }
+
+  read({ record, storagePath }: StoredGeneratedFile): Uint8Array {
+    const bytes = this.files.read(storagePath, record.sizeBytes);
+    if (bytes === undefined) {
+      throw new ControlPlaneError("not_found", `Generated file ${record.id} is missing.`);
+    }
+    return bytes;
+  }
+
+  remove(storagePath: string): void {
+    this.files.remove(storagePath);
+  }
+}
+
+function cut(text: string, maxChars: number): string {
+  return text.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, "");
+}
+
+function toPlainLine(text: string): string {
+  return redactSecrets(
+    redactSecrets(text)
+      .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ")
+      .replace(/ {2,}/g, " ")
+      .trim()
+  );
+}
+
+/**
+ * Turns a name that a bot chose into a plain file name with the extension of `format`: credentials are
+ * redacted, and separators, control and bidirectional characters, and leading dots are removed.
+ */
+export function sanitizeGeneratedFilename(name: string, format: GeneratedFileFormat): string {
+  const extension = `.${format}`;
+  const base = toPlainLine(name)
+    .replace(/[/\\:*?"<>|]+/g, "_")
+    .replace(/\.{2,}/g, ".")
+    .replace(EXTENSION_RE, "")
+    .slice(0, MAX_GENERATED_FILE_NAME_LENGTH - extension.length)
+    .replace(/^[\s._]+|[\s.\uD800-\uDBFF]+$/g, "");
+  return `${base.length === 0 ? FALLBACK_NAME : base}${extension}`;
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function namesCredential(key: string): boolean {
+  const sample = `"${key}": "value"`;
+  return redactSecrets(sample) !== sample;
+}
+
+function redactJsonValue(value: unknown, isCredential = false): unknown {
+  if (typeof value === "string" || typeof value === "number") {
+    return isCredential ? REDACTED : typeof value === "string" ? redactSecrets(value) : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => redactJsonValue(entry, isCredential));
+  }
+  return typeof value === "object" && value !== null
+    ? Object.fromEntries(
+        Object.entries(value).map(([key, entry]) => [
+          redactSecrets(key),
+          redactJsonValue(entry, namesCredential(key))
+        ])
+      )
+    : value;
+}
+
+function redactJsonDocument(content: string): string {
+  const parsed = parseJson(content);
+  if (parsed === undefined) {
+    throw new ControlPlaneError("invalid", "The content of a .json file must be valid JSON.");
+  }
+  const redacted = redactJsonValue(parsed);
+  return JSON.stringify(redacted) === JSON.stringify(parsed) && redactSecrets(content) === content
+    ? content
+    : `${JSON.stringify(redacted, null, 2)}\n`;
+}
+
+function redactContent({ content, format }: CreateFileAction): string {
+  switch (format) {
+    case "json":
+      return redactJsonDocument(content);
+    case "pdf":
+      return redactSecrets(toPdfText(redactSecrets(content)));
+    default:
+      return redactSecrets(content);
+  }
+}
+
+/**
+ * Checks and scrubs a file before anything is stored or shown to a hook. Credentials are redacted in
+ * its name, title, and content, so a bot cannot pass a leaked secret on inside a download. JSON is
+ * redacted value by value and stays valid, and keeps its exact text when it holds no credential.
+ */
+export function prepareGeneratedFile(action: CreateFileAction): PreparedFile {
+  const { format } = action;
+  const filename = sanitizeGeneratedFilename(action.filename, format);
+  const title =
+    cut(toPlainLine(action.title ?? ""), MAX_GENERATED_FILE_TITLE_LENGTH).trim() ||
+    filename.slice(0, -format.length - 1);
+  const content = redactContent(action);
+  const bytes = format === "pdf" ? renderPdf(title, content) : Buffer.from(content, "utf8");
+  if (bytes.byteLength > MAX_GENERATED_FILE_BYTES) {
+    throw new ControlPlaneError(
+      "invalid",
+      `A generated file can hold at most ${MAX_GENERATED_FILE_BYTES} bytes.`
+    );
+  }
+  return { filename, title, format, content, bytes };
+}
+
+function parseActionKind(content: string): unknown {
+  const parsed = parseJson(content);
+  return typeof parsed === "object" && parsed !== null && "kind" in parsed ? parsed.kind : undefined;
+}
+
+/**
+ * A message as a caller without governed access may see it: no attachments, and a placeholder instead
+ * of the result of a `file_create` action or of the reply that asked for one, because both hold the
+ * name and text of a private file.
+ */
+export function withoutPrivateFiles(message: MessageRecord): MessageRecord {
+  const { attachments: _attachments, ...visible } = message;
+  const holdsFile =
+    message.actionKind === "file_create" ||
+    (message.role === "assistant" &&
+      splitFencedBlocks(message.content).blocks.some(
+        ({ info, content }) => info === BOT_ACTION_FENCE && parseActionKind(content) === "file_create"
+      ));
+  return holdsFile ? { ...visible, content: PRIVATE_FILE_PLACEHOLDER } : visible;
+}
+
+/**
+ * The files that bots created for the owner. A file is on disk before its row is stored, and a failed
+ * insert removes it again. Audit entries name a file by its id only, because its name is private.
+ */
+export class GeneratedFileLibrary {
+  private readonly storage: GeneratedFileStorage;
+
+  constructor(
+    private readonly context: GovernanceContext,
+    databasePath: string
+  ) {
+    this.storage = new GeneratedFileStorage(databasePath);
+  }
+
+  save(origin: GeneratedFileOrigin, file: PreparedFile): GeneratedFileArtifact {
+    const record: GeneratedFileRecord = {
+      ...origin,
+      id: newId("file"),
+      filename: file.filename,
+      title: file.title,
+      format: file.format,
+      mimeType: GENERATED_FILE_MIME_TYPES[file.format],
+      sizeBytes: file.bytes.byteLength,
+      createdAtIso: this.context.now().toISOString()
+    };
+    const artifact = parseInput(GeneratedFileArtifactSchema, {
+      kind: "file",
+      file: record,
+      preview: cut(file.content, MAX_GENERATED_FILE_PREVIEW_CHARS)
+    });
+    const storagePath = this.storage.write(record, file.bytes);
+    try {
+      this.context.store.insertGeneratedFile({ record, storagePath });
+    } catch (error) {
+      this.storage.remove(storagePath);
+      throw error;
+    }
+    return artifact;
+  }
+
+  list(sessionId?: string): readonly GeneratedFileRecord[] {
+    return this.context.store.listGeneratedFiles(sessionId);
+  }
+
+  read(id: string): { readonly record: GeneratedFileRecord; readonly bytes: Uint8Array } {
+    const stored = this.require(id);
+    return { record: stored.record, bytes: this.storage.read(stored) };
+  }
+
+  delete(id: string): void {
+    this.context.store.transaction(() => {
+      const { record, storagePath } = this.require(id);
+      this.context.store.deleteGeneratedFile(id);
+      this.context.audit(
+        "session_lifecycle",
+        { conversationId: record.sessionId, turnId: newId("op") },
+        `Deleted generated file '${id}' of bot '${record.botId}'.`
+      );
+      this.storage.remove(storagePath);
+    });
+  }
+
+  private require(id: string): StoredGeneratedFile {
+    const stored = this.context.store.getGeneratedFile(id);
+    if (stored === undefined) {
+      throw new ControlPlaneError("not_found", `Unknown generated file: ${id}`);
+    }
+    return stored;
+  }
+}

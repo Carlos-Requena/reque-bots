@@ -28,6 +28,8 @@ export {
   DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
   MAX_DISCOVERED_MODELS,
   MAX_PROVIDER_ERROR_BODY_BYTES,
+  MAX_TOOL_ARGUMENT_BYTES,
+  MAX_TOOL_CALLS_PER_REPLY,
   type HttpProviderAdapter,
   type HttpProviderAdapterOptions,
   type HttpProviderHealthResult,

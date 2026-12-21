@@ -12,6 +12,8 @@ import {
   parseHttpErrorPayload,
   readBoundedBodyText,
   readSseFrames,
+  ToolCallCollector,
+  toolFields,
   trimTrailingSlashes,
   type HttpProviderAdapter,
   type HttpProviderAdapterOptions,
@@ -81,6 +83,24 @@ function extractTextFromChoice(choice: unknown, isStreaming: boolean): string {
       .join("");
   }
   return "";
+}
+
+function collectToolCalls(collector: ToolCallCollector, choice: unknown, isStreaming: boolean): void {
+  const container = isRecord(choice) ? choice[isStreaming ? "delta" : "message"] : undefined;
+  const calls = isRecord(container) ? container["tool_calls"] : undefined;
+  for (const [position, call] of (Array.isArray(calls) ? calls : []).entries()) {
+    const target = isRecord(call) ? call["function"] : undefined;
+    if (!isRecord(call) || !isRecord(target)) {
+      continue;
+    }
+    const argumentValue = target["arguments"];
+    collector.add({
+      index: isStreaming ? call["index"] : position,
+      callId: call["id"],
+      name: target["name"],
+      argumentText: isRecord(argumentValue) ? JSON.stringify(argumentValue) : argumentValue
+    });
+  }
 }
 
 function hasFinishReason(choice: unknown): boolean {
@@ -185,7 +205,18 @@ export class OpenAiCompatibleAdapter implements HttpProviderAdapter {
           model,
           messages: [{ role: "user", content: buildUserContent(request) }],
           stream: true,
-          stream_options: { include_usage: true }
+          stream_options: { include_usage: true },
+          ...toolFields(request.tools, (tools) => ({
+            tools: tools.map((tool) => ({
+              type: "function",
+              function: {
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.inputSchema
+              }
+            })),
+            tool_choice: "auto"
+          }))
         }),
         signal
       });
@@ -227,6 +258,9 @@ export class OpenAiCompatibleAdapter implements HttpProviderAdapter {
         if (text.length > 0) {
           yield { type: "text_delta", text };
         }
+        const calls = new ToolCallCollector();
+        collectToolCalls(calls, choices[0], false);
+        yield* calls.take();
         const usage = readUsage(parsed);
         yield {
           type: "completed",
@@ -236,6 +270,7 @@ export class OpenAiCompatibleAdapter implements HttpProviderAdapter {
         return;
       }
 
+      const calls = new ToolCallCollector();
       let fullText = "";
       let inputTokens: number | undefined;
       let outputTokens: number | undefined;
@@ -285,6 +320,7 @@ export class OpenAiCompatibleAdapter implements HttpProviderAdapter {
           fullText += delta;
           yield { type: "text_delta", text: delta };
         }
+        collectToolCalls(calls, choices[0], true);
       }
 
       if (!sawDone && !sawFinishReason) {
@@ -295,6 +331,7 @@ export class OpenAiCompatibleAdapter implements HttpProviderAdapter {
         return;
       }
 
+      yield* calls.take();
       yield {
         type: "completed",
         estimatedInputTokens: inputTokens ?? estimateRoughTokens(request.prompt),

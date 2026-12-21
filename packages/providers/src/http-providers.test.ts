@@ -11,6 +11,7 @@ import {
   buildProviderExecutionPlan,
   classifyProviderFailure,
   isRetryableProviderFailure,
+  MAX_TOOL_ARGUMENT_BYTES,
   OpenAiCompatibleAdapter,
   type HttpProviderRequest
 } from "./index.js";
@@ -282,6 +283,218 @@ describe("OpenAiCompatibleAdapter", () => {
     const ollamaHealth = await ollama.checkHealth();
     expect(ollamaHealth.ok).toBe(true);
     expect(ollamaHealth.discoveredModels).toEqual(["llama3.2:latest", "deepseek-r1:8b"]);
+  });
+});
+
+describe("native tool calls", () => {
+  const tools = [
+    {
+      name: "file_create",
+      description: "Save a file.",
+      inputSchema: { type: "object", properties: { filename: { type: "string" } } }
+    }
+  ];
+  const json = (body: unknown): Response =>
+    new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  const frames = (events: readonly object[], done = ""): Response =>
+    sseResponse([...events.map((event) => `data: ${JSON.stringify(event)}\n\n`), done]);
+
+  async function run(
+    kind: "openai" | "anthropic",
+    response: Response,
+    request: Partial<ProviderTurnRequest> = { tools }
+  ): Promise<{ readonly body: Record<string, unknown>; readonly events: ProviderStreamChunk[] }> {
+    let body = "{}";
+    const options = {
+      baseUrl: "https://api.example.com/v1",
+      defaultModel: "test-model",
+      transport: async (sent: HttpProviderRequest) => {
+        body = sent.body ?? "{}";
+        return response;
+      }
+    };
+    const adapter =
+      kind === "openai" ? new OpenAiCompatibleAdapter(options) : new AnthropicApiAdapter(options);
+    const events = await collect(adapter.runTurn(makeRequest(request)));
+    return { body: JSON.parse(body) as Record<string, unknown>, events };
+  }
+  const openAi = (calls: readonly object[], finish: string | null = null): object => ({
+    choices: [{ delta: { tool_calls: calls }, finish_reason: finish }]
+  });
+  const calls = (events: readonly ProviderStreamChunk[]) =>
+    events.filter((event) => event.type === "tool_call");
+
+  it("sends tools in the shape of each API, and none when there are none", async () => {
+    const [{ name, description, inputSchema } = { name: "", description: "", inputSchema: {} }] = tools;
+    const openai = await run("openai", json({ choices: [{ message: { content: "Hi" } }] }));
+    expect(openai.body).toMatchObject({
+      tools: [{ type: "function", function: { name, description, parameters: inputSchema } }],
+      tool_choice: "auto"
+    });
+    const anthropic = await run("anthropic", json({ content: [{ type: "text", text: "Hi" }] }));
+    expect(anthropic.body).toMatchObject({ tools: [{ name, description, input_schema: inputSchema }] });
+    for (const kind of ["openai", "anthropic"] as const) {
+      for (const request of [{}, { tools: [] }]) {
+        const { body } = await run(kind, json({}), request);
+        expect(body).not.toHaveProperty("tools");
+        expect(body).not.toHaveProperty("tool_choice");
+      }
+    }
+  });
+
+  it("joins streamed OpenAI fragments of interleaved calls and emits them at the end", async () => {
+    const { events } = await run(
+      "openai",
+      frames(
+        [
+          { choices: [{ delta: { content: "On it." } }] },
+          openAi([{ index: 0, id: "c1", function: { name: "file_create", arguments: "" } }]),
+          openAi([{ index: 1, id: "c2", function: { name: "ui_plan", arguments: '{"a"' } }]),
+          openAi([{ index: 0, function: { arguments: '{"filename":' } }]),
+          openAi([{ index: 1, function: { arguments: ":1}" } }]),
+          openAi([{ index: 0, function: { arguments: '"ñ.md"}' } }], "tool_calls")
+        ],
+        "data: [DONE]\n\n"
+      )
+    );
+    expect(events).toEqual([
+      { type: "text_delta", text: "On it." },
+      { type: "tool_call", callId: "c1", name: "file_create", arguments: { filename: "ñ.md" } },
+      { type: "tool_call", callId: "c2", name: "ui_plan", arguments: { a: 1 } },
+      expect.objectContaining({ type: "completed" })
+    ]);
+  });
+
+  it("separates calls that a server streams under one index or without any", async () => {
+    const { events } = await run(
+      "openai",
+      frames([
+        openAi([{ index: 0, id: "c1", function: { name: "a", arguments: "{}" } }]),
+        openAi([{ index: 0, id: "c2", function: { name: "b", arguments: { x: 1 } } }]),
+        openAi([{ id: "c3", function: { name: "c", arguments: '{"y"' } }]),
+        openAi([{ function: { arguments: ":2}" } }], "tool_calls")
+      ])
+    );
+    expect(calls(events)).toMatchObject([
+      { callId: "c1", name: "a", arguments: {} },
+      { callId: "c2", name: "b", arguments: { x: 1 } },
+      { callId: "c3", name: "c", arguments: { y: 2 } }
+    ]);
+  });
+
+  it("reads OpenAI and Anthropic calls that are not streamed", async () => {
+    const openai = await run(
+      "openai",
+      json({
+        choices: [
+          {
+            message: {
+              content: null,
+              tool_calls: [
+                { id: "c1", type: "function", function: { name: "a", arguments: '{"x":1}' } },
+                { type: "function", function: { name: "b", arguments: "" } }
+              ]
+            }
+          }
+        ]
+      })
+    );
+    expect(openai.events).toEqual([
+      { type: "tool_call", callId: "c1", name: "a", arguments: { x: 1 } },
+      { type: "tool_call", callId: "call_2", name: "b", arguments: {} },
+      expect.objectContaining({ type: "completed" })
+    ]);
+    const anthropic = await run(
+      "anthropic",
+      json({
+        content: [
+          { type: "text", text: "On it." },
+          { type: "tool_use", id: "t1", name: "a", input: { x: 1 } },
+          { type: "tool_use", id: "t2", name: "b", input: {} }
+        ]
+      })
+    );
+    expect(anthropic.events).toEqual([
+      { type: "text_delta", text: "On it." },
+      { type: "tool_call", callId: "t1", name: "a", arguments: { x: 1 } },
+      { type: "tool_call", callId: "t2", name: "b", arguments: {} },
+      expect.objectContaining({ type: "completed" })
+    ]);
+  });
+
+  it("joins streamed Anthropic input and emits each call once its block stops", async () => {
+    const start = (index: number, id: string, name: string): object => ({
+      type: "content_block_start",
+      index,
+      content_block: { type: "tool_use", id, name, input: {} }
+    });
+    const delta = (index: number, partial: string): object => ({
+      type: "content_block_delta",
+      index,
+      delta: { type: "input_json_delta", partial_json: partial }
+    });
+    const stop = (index: number): object => ({ type: "content_block_stop", index });
+    const { events } = await run(
+      "anthropic",
+      frames([
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "On it." } },
+        stop(0),
+        start(1, "t1", "file_create"),
+        delta(1, ""),
+        delta(1, '{"filename":'),
+        delta(1, '"a.md"}'),
+        stop(1),
+        stop(1),
+        start(2, "t2", "ui_plan"),
+        stop(2),
+        { type: "message_stop" }
+      ])
+    );
+    expect(events).toEqual([
+      { type: "text_delta", text: "On it." },
+      { type: "tool_call", callId: "t1", name: "file_create", arguments: { filename: "a.md" } },
+      { type: "tool_call", callId: "t2", name: "ui_plan", arguments: {} },
+      expect.objectContaining({ type: "completed" })
+    ]);
+  });
+
+  it("drops oversized, malformed, and nameless calls, and more than eight, with a status", async () => {
+    const big = JSON.stringify({ content: "x".repeat(MAX_TOOL_ARGUMENT_BYTES) });
+    const refused = await run(
+      "openai",
+      frames([
+        openAi([
+          { index: 0, id: "c1", function: { name: "a", arguments: big.slice(0, 40_000) } },
+          { index: 1, id: "c2", function: { name: "b", arguments: "[1]" } },
+          { index: 2, id: "c3", function: { name: "c", arguments: '{"x":' } },
+          { index: 3, id: "c4", function: { arguments: "{}" } }
+        ]),
+        openAi([{ index: 0, function: { arguments: big.slice(40_000) } }], "tool_calls")
+      ])
+    );
+    expect(calls(refused.events)).toEqual([]);
+    expect(refused.events.map((event) => (event.type === "status" ? event.message : event.type))).toEqual([
+      expect.stringContaining("larger than 65536 bytes"),
+      expect.stringContaining("not a JSON object"),
+      expect.stringContaining("not a JSON object"),
+      expect.stringContaining("no name"),
+      "completed"
+    ]);
+    const many = Array.from({ length: 12 }, (_, index) => ({
+      index,
+      id: `c${index}`,
+      function: { name: "a", arguments: "{}" }
+    }));
+    expect(calls((await run("openai", frames([openAi(many, "tool_calls")]))).events)).toHaveLength(8);
+  });
+
+  it("emits no OpenAI call of a stream that never finished", async () => {
+    const { events } = await run(
+      "openai",
+      frames([openAi([{ index: 0, id: "c1", function: { name: "a", arguments: "{}" } }])])
+    );
+    expect(events.map(({ type }) => type)).toEqual(["error"]);
   });
 });
 

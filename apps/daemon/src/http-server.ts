@@ -13,6 +13,7 @@ import {
   ControlPlaneError,
   DurableControlPlane,
   parseInput,
+  withoutPrivateFiles,
   type ControlPlaneErrorCode,
   type EgressResolver,
   type EgressTransport,
@@ -50,8 +51,7 @@ import {
   type BotProfile,
   type ChatStreamEvent,
   type ProviderHealthStatus,
-  type SchedulerStatus,
-  type SessionDetail
+  type SchedulerStatus
 } from "@requena-bots/shared";
 import {
   createPageRoutes,
@@ -69,6 +69,7 @@ import {
   type TlsCredentials
 } from "./config.js";
 import { DockerCliTransport } from "./docker-transport.js";
+import { createFileRoutes } from "./file-routes.js";
 import { createGoogleRoutes } from "./google-routes.js";
 import {
   createHookRoutes,
@@ -113,7 +114,7 @@ import { SseWriter } from "./sse.js";
  * waive one requirement each, for tests and local development only. `maxSseQueueBytes` bounds the
  * events held for a slow SSE client before it is disconnected.
  *
- * The sandbox, MCP, vault, hook, rule, skill, routine, page, and proactivity routes always require a
+ * The sandbox, MCP, vault, hook, rule, skill, routine, page, file, and proactivity routes always require a
  * configured `bearerToken`, even on loopback. A webhook delivery carries the secret of its trigger
  * instead. `dangerouslyAllowUnauthenticatedGovernedRoutesForTests` opens them on a daemon without
  * a token, for unit tests only. `allowStdioMcpServers` is an administrative switch, off by default:
@@ -285,13 +286,6 @@ function resolveHttpUser(
   return DEFAULT_OWNER_USER;
 }
 
-function withoutAttachments(detail: SessionDetail): SessionDetail {
-  return {
-    ...detail,
-    messages: detail.messages.map(({ attachments: _attachments, ...message }) => message)
-  };
-}
-
 function createRoutes(
   controlPlane: DurableControlPlane,
   checkProviders: () => Promise<readonly ProviderHealthStatus[]>,
@@ -348,7 +342,11 @@ function createRoutes(
     ),
     route("GET", "/api/sessions/:id", (context) => {
       const detail = controlPlane.getSession(param(context, "id"));
-      return json(context.hasGovernedAccess ? detail : withoutAttachments(detail));
+      return json(
+        context.hasGovernedAccess
+          ? detail
+          : { ...detail, messages: detail.messages.map(withoutPrivateFiles) }
+      );
     }),
     route("POST", "/api/sessions/:id/messages", async (context) => {
       const request = parseInput(SendMessageRequestSchema, await context.readBody());
@@ -625,7 +623,8 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     ...createProactivityRoutes(controlPlane),
     ...createPageRoutes(controlPlane),
     ...createPairingRoutes(controlPlane, disconnectRevokedDevices),
-    ...createInboxRoutes(controlPlane)
+    ...createInboxRoutes(controlPlane),
+    ...createFileRoutes(controlPlane)
   ];
   const streams = new Set<Promise<void>>();
 

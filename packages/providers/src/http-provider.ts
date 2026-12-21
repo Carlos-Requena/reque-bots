@@ -1,6 +1,7 @@
 import type {
   ProviderEndpointKind,
   ProviderStreamChunk,
+  ProviderToolDefinition,
   ProviderTurnRequest,
   TurnAbortSignal
 } from "@requena-bots/shared";
@@ -10,6 +11,8 @@ export const DEFAULT_HTTP_HEALTH_TIMEOUT_MS = 10_000;
 export const DEFAULT_MAX_PROVIDER_RESPONSE_BYTES = 10 * 1024 * 1024;
 export const MAX_PROVIDER_ERROR_BODY_BYTES = 16 * 1024;
 export const MAX_DISCOVERED_MODELS = 100;
+export const MAX_TOOL_CALLS_PER_REPLY = 8;
+export const MAX_TOOL_ARGUMENT_BYTES = 64 * 1024;
 
 export interface HttpProviderRequest {
   readonly url: string;
@@ -385,4 +388,122 @@ export function extractModelIds(payload: unknown): readonly string[] {
     }
   }
   return models;
+}
+
+/** Maps the tools of a request with `toWire`, or gives nothing when the request has none. */
+export function toolFields<T extends object>(
+  tools: readonly ProviderToolDefinition[] | undefined,
+  toWire: (tools: readonly ProviderToolDefinition[]) => T
+): T | Record<string, never> {
+  return tools === undefined || tools.length === 0 ? {} : toWire(tools);
+}
+
+interface PendingToolCall {
+  readonly ordinal: number;
+  readonly index: number | undefined;
+  callId: string;
+  name: string;
+  argumentText: string;
+  argumentBytes: number;
+}
+
+type ToolCallChunk = Extract<ProviderStreamChunk, { type: "tool_call" | "status" }>;
+
+/**
+ * Collects the tool calls of one reply from fragments. It keeps at most `MAX_TOOL_CALLS_PER_REPLY`
+ * calls and stops storing arguments past `MAX_TOOL_ARGUMENT_BYTES`. A call without a name, or whose
+ * arguments are too large or not a JSON object, never becomes a `tool_call`: a `status` reports it.
+ * `take` returns each finished call once, all of them or only those of one stream index.
+ */
+export class ToolCallCollector {
+  private calls: PendingToolCall[] = [];
+  private opened = 0;
+
+  add(fragment: {
+    readonly index?: unknown;
+    readonly callId?: unknown;
+    readonly name?: unknown;
+    readonly argumentText?: unknown;
+  }): void {
+    const callId = typeof fragment.callId === "string" ? fragment.callId : "";
+    const index = typeof fragment.index === "number" ? fragment.index : undefined;
+    const call = this.locate(index, callId) ?? this.open(index);
+    if (call === undefined) {
+      return;
+    }
+    call.callId ||= callId;
+    call.name ||= typeof fragment.name === "string" ? fragment.name : "";
+    if (typeof fragment.argumentText === "string") {
+      call.argumentBytes += Buffer.byteLength(fragment.argumentText, "utf8");
+      if (call.argumentBytes <= MAX_TOOL_ARGUMENT_BYTES) {
+        call.argumentText += fragment.argumentText;
+      }
+    }
+  }
+
+  take(index?: number): readonly ToolCallChunk[] {
+    const isTaken = (call: PendingToolCall): boolean => index === undefined || call.index === index;
+    const taken = this.calls.filter(isTaken);
+    this.calls = this.calls.filter((call) => !isTaken(call));
+    return taken.map((call) => this.finish(call));
+  }
+
+  private locate(index: number | undefined, callId: string): PendingToolCall | undefined {
+    const candidate =
+      index !== undefined
+        ? this.calls.findLast((call) => call.index === index)
+        : callId.length > 0
+          ? this.calls.findLast((call) => call.callId === callId)
+          : this.calls.at(-1);
+    const isAnotherCall =
+      candidate !== undefined &&
+      callId.length > 0 &&
+      candidate.callId.length > 0 &&
+      candidate.callId !== callId;
+    return isAnotherCall ? undefined : candidate;
+  }
+
+  private open(index: number | undefined): PendingToolCall | undefined {
+    if (this.opened >= MAX_TOOL_CALLS_PER_REPLY) {
+      return undefined;
+    }
+    this.opened += 1;
+    const call = { ordinal: this.opened, index, callId: "", name: "", argumentText: "", argumentBytes: 0 };
+    this.calls.push(call);
+    return call;
+  }
+
+  private finish(call: PendingToolCall): ToolCallChunk {
+    const refuse = (reason: string): ToolCallChunk => ({
+      type: "status",
+      message: `A tool call was ignored: ${reason}.`
+    });
+    if (call.name.length === 0) {
+      return refuse("it has no name");
+    }
+    if (call.argumentBytes > MAX_TOOL_ARGUMENT_BYTES) {
+      return refuse(`its arguments are larger than ${MAX_TOOL_ARGUMENT_BYTES} bytes`);
+    }
+    const parsed = parseToolArguments(call.argumentText);
+    return parsed === undefined
+      ? refuse("its arguments are not a JSON object")
+      : {
+          type: "tool_call",
+          callId: call.callId || `call_${call.ordinal}`,
+          name: call.name,
+          arguments: parsed
+        };
+  }
+}
+
+function parseToolArguments(text: string): Record<string, unknown> | undefined {
+  if (text.trim().length === 0) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }

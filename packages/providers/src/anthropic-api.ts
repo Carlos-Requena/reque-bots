@@ -12,6 +12,8 @@ import {
   parseHttpErrorPayload,
   readBoundedBodyText,
   readSseFrames,
+  ToolCallCollector,
+  toolFields,
   trimTrailingSlashes,
   type HttpProviderAdapter,
   type HttpProviderAdapterOptions,
@@ -75,6 +77,20 @@ function extractAnthropicTextBlocks(content: unknown): string {
         : ""
     )
     .join("");
+}
+
+function openToolUse(collector: ToolCallCollector, index: unknown, block: unknown): void {
+  if (!isRecord(block) || block["type"] !== "tool_use") {
+    return;
+  }
+  const input = block["input"];
+  const hasInput = isRecord(input) && Object.keys(input).length > 0;
+  collector.add({
+    index,
+    callId: block["id"],
+    name: block["name"],
+    ...(hasInput ? { argumentText: JSON.stringify(input) } : {})
+  });
 }
 
 function hasPayloadError(payload: Record<string, unknown>): boolean {
@@ -176,7 +192,14 @@ export class AnthropicApiAdapter implements HttpProviderAdapter {
           model,
           max_tokens: this.maxTokens,
           stream: true,
-          messages: [{ role: "user", content: buildUserContent(request) }]
+          messages: [{ role: "user", content: buildUserContent(request) }],
+          ...toolFields(request.tools, (tools) => ({
+            tools: tools.map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              input_schema: tool.inputSchema
+            }))
+          }))
         }),
         signal
       });
@@ -217,6 +240,10 @@ export class AnthropicApiAdapter implements HttpProviderAdapter {
         if (text.length > 0) {
           yield { type: "text_delta", text };
         }
+        const calls = new ToolCallCollector();
+        const blocks = Array.isArray(parsed["content"]) ? parsed["content"] : [];
+        blocks.forEach((block, index) => openToolUse(calls, index, block));
+        yield* calls.take();
         const usage = isRecord(parsed["usage"]) ? parsed["usage"] : undefined;
         const input =
           usage !== undefined && typeof usage["input_tokens"] === "number"
@@ -234,6 +261,7 @@ export class AnthropicApiAdapter implements HttpProviderAdapter {
         return;
       }
 
+      const calls = new ToolCallCollector();
       let fullText = "";
       let inputTokens: number | undefined;
       let outputTokens: number | undefined;
@@ -276,7 +304,13 @@ export class AnthropicApiAdapter implements HttpProviderAdapter {
           ) {
             fullText += parsed["delta"]["text"];
             yield { type: "text_delta", text: parsed["delta"]["text"] };
+          } else if (parsed["delta"]["type"] === "input_json_delta") {
+            calls.add({ index: parsed["index"], argumentText: parsed["delta"]["partial_json"] });
           }
+        } else if (eventType === "content_block_start") {
+          openToolUse(calls, parsed["index"], parsed["content_block"]);
+        } else if (eventType === "content_block_stop" && typeof parsed["index"] === "number") {
+          yield* calls.take(parsed["index"]);
         } else if (eventType === "message_delta" && isRecord(parsed["usage"])) {
           if (typeof parsed["usage"]["output_tokens"] === "number") {
             outputTokens = Math.max(0, Math.round(parsed["usage"]["output_tokens"]));
@@ -295,6 +329,7 @@ export class AnthropicApiAdapter implements HttpProviderAdapter {
         return;
       }
 
+      yield* calls.take();
       yield {
         type: "completed",
         estimatedInputTokens: inputTokens ?? estimateRoughTokens(request.prompt),
