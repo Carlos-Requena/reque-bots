@@ -4,7 +4,7 @@
 - **Approve and resume**: `packages/shared/src/api.ts` (`ResumeApprovalRequestSchema`), `packages/shared/src/tool-bridge.ts` (`SuspendedChatTurnStateSchema`), `packages/control-plane/src/durable.ts` (`resumeApproval`), `apps/daemon/src/http-server.ts`
 - **Rules and approvals**: `packages/shared/src/governance.ts`, `packages/control-plane/src/rules.ts`, `packages/control-plane/src/canonical.ts`, `packages/control-plane/src/workflow.ts`
 - **Audit log and redaction**: `packages/control-plane/src/observability.ts`
-- **UI**: approval cards in `apps/client/src/Chat.tsx`; memory, audit log and settings panels in `apps/client/src/Inspectors.tsx`
+- **UI**: approval cards in `apps/client/src/Chat.tsx` and `apps/client/src/ApprovalPreview.tsx`; memory, audit log and settings panels in `apps/client/src/Inspectors.tsx`
 
 ## Sub-features
 
@@ -15,7 +15,7 @@
 
 ## How to get to it (user POV)
 
-1. Find **Needs your OK** in Chat, Today or Settings → General → Advanced → Approvals.
+1. Find **Needs your OK** in Chat, calls or Settings → General → Advanced → Approvals, or open the queue in Today. Review the [app arguments and options](chat-and-compaction.md) before deciding.
 2. Inspect exact action parameters and choose `Allow once` or `Deny` (`Always allow` is available in 1:1 chats only).
 3. Allowing a paused chat action starts a [client stream](client-and-avatars.md) on the same turn. Stop disconnects the stream and cancels the resumed action. Deny sends a decision without starting a stream.
 4. Open Settings → General → Advanced → **Audit log** and click `Export CSV` to save the sanitized audit trail.

@@ -506,9 +506,12 @@ describe("native tool calls in a chat", () => {
     const controlPlane = open();
     connect(controlPlane);
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });
-    nativeReplies = Array.from({ length: 4 }, () => ({ text: "x", calls: [["ui_plan", PLAN]] as const }));
-    expect(results(await send(controlPlane, id))).toHaveLength(3);
-    expect(sent.map((body) => toolNames(body).length > 0)).toEqual([true, true, true, false]);
+    nativeReplies = Array.from({ length: 7 }, () => ({ text: "x", calls: [["ui_plan", PLAN]] as const }));
+    expect(results(await send(controlPlane, id))).toHaveLength(6);
+    expect(sent.map((body) => toolNames(body).length > 0)).toEqual([
+      ...Array.from({ length: 6 }, () => true),
+      false
+    ]);
 
     sent = [];
     nativeReplies = [{ text: "x", calls: [["ui_plan", PLAN]] }];

@@ -55,6 +55,7 @@ import {
 } from "./preferences.js";
 import { encodeFiles, previewAttachment } from "./attachments.js";
 import { previewControls, previewToday } from "./previewControls.js";
+import { markdownSnippet } from "./ChatMarkdown.js";
 import { fleet, primary, updateTokens } from "./preview.js";
 
 export const providers = { codex: "Codex", claude: "Claude", antigravity: "Antigravity" };
@@ -73,9 +74,9 @@ export function latest(sessions: SessionRecord[], botId: string) {
   );
 }
 
-function messageSnippet(message: MessageRecord) {
-  const text = message.role === "assistant" ? cleanLegacyVoiceText(message.content) : message.content;
-  return text.slice(0, 200);
+export function messageSnippet(message: MessageRecord) {
+  if (message.role === "assistant") return markdownSnippet(cleanLegacyVoiceText(message.content));
+  return message.content.slice(0, 200);
 }
 
 export interface SendOptions {

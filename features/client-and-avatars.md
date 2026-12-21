@@ -22,7 +22,7 @@ Open Settings → General for pairing, the iPhone Share Sheet and appearance. Us
 
 ## Today and Panels
 
-Today shows the unread count, falling back to the pending approval count when there are no unread findings. Select one decision per request and press Send to apply the queue in order. Allow once resumes the paused chat when possible. A failed request stops the queue. Review findings, mark one or all read, and optionally enable device alerts for the current session. If the platform lacks the Notification API, the in-app feed remains available.
+Today shows the unread count, falling back to the pending approval count when there are no unread findings. Review [app arguments and extra options](chat-and-compaction.md) in the queue. Select one decision per request and press Send to apply the queue in order. Allow once resumes the paused chat when possible. A failed request stops the queue. Review findings, mark one or all read, and optionally enable device alerts for the current session. If the platform lacks the Notification API, the in-app feed remains available.
 
 In a panel, place metrics or action buttons together to group them. Pair adjacent charts or an action queue and a checklist on wide screens. Focus or hover over a chart to read its values. Run a single action with the play button or select several and press Send. Requests for approval still require a separate decision.
 

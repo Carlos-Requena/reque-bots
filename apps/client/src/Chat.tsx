@@ -7,6 +7,8 @@ import {
   type MessageRecord,
   type PendingApprovalRecord
 } from "@requena-bots/shared";
+import { ApprovalPreview, composioApproval, executionTarget, isExecution, requestJson, RequestScroll, visibleText } from "./ApprovalPreview.js";
+import { MentionText } from "./ChatMarkdown.js";
 import { Selection } from "./BatchActionBar.js";
 import { AddMenu, ChatFile, FilePreview } from "./ChatFiles.js";
 import { Companion } from "./Companion.js";
@@ -16,7 +18,7 @@ import { ModelPicker, ContextMeter, subscriptions } from "./ChatControls.js";
 import { Dictation, insertTranscript } from "./VoiceControls.js";
 import { describe, providers, type Workspace } from "./useWorkspace.js";
 import {
-  AgentStrip, ArtifactCard, AssistantText, MentionText, SubagentBar, ToolBar, TurnFooter, transcriptRows
+  AgentStrip, ArtifactCard, AssistantText, splitAssistantText, SubagentBar, ToolBar, TurnFooter, transcriptRows
 } from "./ChatBlocks.js";
 export { toolInfo, ToolResult } from "./ChatBlocks.js";
 
@@ -27,7 +29,8 @@ function useArrivals(scope: string, present: () => string[]) {
 }
 
 export const approvalLabels = { allow_once: "Allow once", always_allow: "Always allow", deny: "Deny" };
-export function Approval({ record, workspace: w, queue }: {
+export function Approval({ record, workspace: w, queue, inCall }: {
+  inCall?: boolean;
   record: PendingApprovalRecord; workspace: Workspace; queue?: { action: ApprovalUserAction | undefined; toggle: (action: ApprovalUserAction) => void };
 }) {
   const resume = queue && !record.isBackgroundRoutine && !record.isProactiveBackground &&
@@ -35,31 +38,38 @@ export function Approval({ record, workspace: w, queue }: {
   const request = w.current?.requests.get(record.id);
   const name = w.bots.find((b) => b.id === record.botId)?.name ?? record.botId;
   const saving = w.decidingId === record.id;
+  const preview = useMemo(() => composioApproval(record), [record]);
+  const execution = isExecution(record);
+  const showRecord = w.api || execution;
+  const source = execution ? executionTarget(record) : visibleText(request ? request.serverId + " · " + request.toolName : name);
+  const content = <>
+    {preview ? <ApprovalPreview preview={preview} /> : <h3>{visibleText(showRecord ? record.actionKey : record.reason)}</h3>}
+    <p>{visibleText(name)} · {showRecord ? visibleText(record.reason) : "Launch brief · launch.md"}</p>
+    {showRecord && (
+      <details open={!preview && (execution || !queue || !!queue.action)}>
+        <summary>Request details</summary>
+        <small>
+          {visibleText(record.originatingUser)} · {record.isGroupChat ? "Group chat" : "Direct chat"} ·{" "}
+          {visibleText(record.sessionId)}
+        </small>
+        {preview && <small>{record.actionKey}</small>}
+        <pre>{requestJson(record.parameters)}</pre>
+        {record.expiresAtIso && <small>Expires {new Date(record.expiresAtIso).toLocaleString()}</small>}
+      </details>
+    )}
+    {resume && <small>Allowing resumes this chat.</small>}
+  </>;
   return (
     <article className={queue ? "queue-row" : "card approval"} data-state={saving ? "saving" : "pending"}>
       <div>
-        {!queue && <div className="row wrap">
-          <small>{request ? request.serverId + " · " + request.toolName : name}</small>
-          <span className="badge warn" role="status">
+        {(!queue || execution) && <div className="row wrap">
+          <small>{execution && !preview && "Unverified target · "}{source}</small>
+          {preview && preview.tools.length > 1 && <small>{preview.tools.length} tools</small>}
+          {!queue && (!inCall || saving) && <span className="badge warn" role="status">
             {saving ? "Saving decision…" : "Needs your OK"}
-          </span>
+          </span>}
         </div>}
-        <h3>{w.api ? record.actionKey : record.reason}</h3>
-        <p>
-          {name} · {w.api ? record.reason : "Launch brief · launch.md"}
-        </p>
-        {w.api && (
-          <details open={!queue || !!queue.action}>
-            <summary>Request details</summary>
-            <small>
-              {record.originatingUser} · {record.isGroupChat ? "Group chat" : "Direct chat"} ·{" "}
-              {record.sessionId}
-            </small>
-            <pre>{JSON.stringify(record.parameters, null, 2)}</pre>
-            {record.expiresAtIso && <small>Expires {new Date(record.expiresAtIso).toLocaleString()}</small>}
-          </details>
-        )}
-        {resume && <small>Allowing resumes this chat.</small>}
+        {execution ? <RequestScroll>{content}</RequestScroll> : content}
       </div>
       <div className={queue ? "queue-buttons" : "choices"}>
         {ApprovalUserActionSchema.options
@@ -248,6 +258,7 @@ export function Chat({ workspace: w, mobile, sidebarToggle, studio, open, openPa
     w.api && !bot.providerEndpointId && !bot.fallbackChain?.length && !w.provider?.available && !group;
   const [scrolledUp, setScrolledUp] = useState(false);
   const rows = useMemo(() => transcriptRows(current?.messages ?? [], w.bots, !!group), [current?.messages, w.bots, group]);
+  const liveParts = useMemo(() => splitAssistantText(current?.delta ?? ""), [current?.delta]);
   const lastUserIndex = rows.findLastIndex((row) => row.message.role === "user");
   const turnId = current?.messages.at(-1)?.turnId ?? "";
   const seen = useArrivals(visible ? key : "", () => [
@@ -425,13 +436,10 @@ export function Chat({ workspace: w, mobile, sidebarToggle, studio, open, openPa
           {w.mood === "working" && !current?.delta && <div className="entry" data-enter={enter("live:" + turnId)}>
             <Computer workspace={w} domain={domain} />
           </div>}
-          {current?.delta && (
-            <div className="bubble theirs typing" data-enter={enter("live:" + turnId)}>
-              {mark}
-              <span>
-                {group && <small>{bot.name}</small>}
-                <MentionText text={current.delta} />
-              </span>
+          {liveParts.some((part) => part.kind !== "action") && (
+            <div className="bubble theirs" data-enter={enter("live:" + turnId)}>
+              {group && <small className="speaker">{mark}{bot.name}</small>}
+              <AssistantText parts={liveParts} />
             </div>
           )}
           {w.pending.map((a) => (

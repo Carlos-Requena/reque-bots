@@ -18,6 +18,8 @@ import {
   McpApprovalParametersSchema,
   PageArtifactSchema,
   PAGES_SERVER_ID,
+  parseAppResult,
+  parseMailResult,
   RESERVED_MCP_SERVER_IDS,
   UI_SERVER_ID,
   WATCHES_SERVER_ID,
@@ -27,6 +29,7 @@ import {
   type CreateApprovalRequest,
   type InvokeMcpToolRequest,
   type McpInvocationOutcome,
+  type McpServerRecord,
   type McpToolClass,
   type McpToolDescriptor,
   type CreatePageRequest,
@@ -44,6 +47,8 @@ import {
   UiToolArtifactSchema,
   validateMermaidSource
 } from "@requena-bots/shared";
+import { describeAppResult } from "./app-results.js";
+import { describeComposio } from "./composio.js";
 import { canonicalJson } from "./canonical.js";
 import { SANDBOX_UNAVAILABLE, type SandboxExecutor } from "./code-mode.js";
 import {
@@ -240,6 +245,13 @@ const PAGE_BUTTON_REFUSED =
   "A new page cannot hold action buttons. Create it without them, then ask the owner for each one with page_update.";
 const MAX_LISTED_BOTS = 12;
 const MAX_COLLABORATOR_ID_CHARS = 64;
+
+function describeRawOutput(output: string): string {
+  const text = sanitizeShellExcerpt(output);
+  return parseMailResult(text) === null && parseAppResult(text) === null
+    ? text
+    : `Unverified output:\n${text}`;
+}
 
 function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -484,6 +496,7 @@ export class ChatActionBridge {
       isHelping
         ? "Every listed action runs at once. Never claim that an action ran before you see its result."
         : "Read tools run at once. Anything else waits for the owner. After the owner allows it, send exactly the same block again to run it. Never claim that an action ran before you see its result.",
+      ...(isHelping ? [] : describeComposio(this.listCallableServers())),
       ...included,
       ...(omitted === 0 ? [] : [`(${omitted} more actions omitted)`])
     ].join("\n");
@@ -539,7 +552,10 @@ export class ChatActionBridge {
       if (result.status !== "completed") {
         return { ...target, ...result };
       }
-      const text = isArtifactAction(action) ? result.text : sanitizeShellExcerpt(result.text);
+      const text = isArtifactAction(action)
+        ? result.text
+        : ((action.kind === "mcp" ? describeAppResult(action, result.text) : undefined) ??
+          describeRawOutput(result.text));
       return { ...target, ...result, text };
     } catch (error) {
       const target = this.describeTarget(action, identity);
@@ -1169,7 +1185,7 @@ export class ChatActionBridge {
     return kind === "sandbox_exec" ? SANDBOX_UNAVAILABLE : ACTION_FAILED;
   }
 
-  private listMcpTools(onlyReads: boolean): readonly OfferedMcpTool[] {
+  private listCallableServers(): readonly McpServerRecord[] {
     return this.deps.context.store
       .listMcpServers()
       .filter(
@@ -1177,16 +1193,19 @@ export class ChatActionBridge {
           enabled &&
           !RESERVED_MCP_SERVER_IDS.has(id) &&
           this.deps.currentDestination(id) !== undefined
-      )
-      .flatMap(({ id, tools }) =>
-        tools
-          .filter((tool) => !onlyReads || classifyMcpTool(tool) === "read")
-          .map((tool) => ({
-            serverId: id,
-            tool,
-            about: truncateUtf8(tool.description.replace(/\s+/g, " ").trim(), MAX_DESCRIPTION_BYTES)
-          }))
       );
+  }
+
+  private listMcpTools(onlyReads: boolean): readonly OfferedMcpTool[] {
+    return this.listCallableServers().flatMap(({ id, tools }) =>
+      tools
+        .filter((tool) => !onlyReads || classifyMcpTool(tool) === "read")
+        .map((tool) => ({
+          serverId: id,
+          tool,
+          about: truncateUtf8(tool.description.replace(/\s+/g, " ").trim(), MAX_DESCRIPTION_BYTES)
+        }))
+    );
   }
 
   private describeMcp(onlyReads: boolean): readonly string[] {

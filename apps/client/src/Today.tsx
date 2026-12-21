@@ -3,6 +3,7 @@ import { Bell, BookOpen, Pin, ShieldCheck, ChevronRight, Moon, Radar, RefreshCw,
 import type { ApprovalUserAction, NotificationKind, PendingApprovalRecord, TodaySnapshot } from "@requena-bots/shared";
 import { BatchActionBar, useSelection } from "./BatchActionBar.js";
 import { canDecide } from "./daemonClient.js";
+import { visibleText } from "./ApprovalPreview.js";
 import { Approval, approvalLabels } from "./Chat.js";
 import { stamp, Toggle } from "./Controls.js";
 import { ChartView, QueueHeading, ChecklistView, PageIcon, type ToggleItem } from "./PageBlocks.js";
@@ -46,7 +47,7 @@ function approvalSummary(record: PendingApprovalRecord, action: ApprovalUserActi
     typeof value === "string" || typeof value === "number" || typeof value === "boolean"
   ).sort(([a], [b]) => Number(targetKey.test(b)) - Number(targetKey.test(a)))
     .slice(0, 2).map(([key, value]) => compact(key) + "=" + compact(String(value)));
-  return [approvalLabels[action], record.botId, record.actionKey, compact(record.reason), ...hints].join(" · ");
+  return visibleText([approvalLabels[action], record.botId, record.actionKey, compact(record.reason), ...hints].join(" · "));
 }
 
 function Decisions({ w }: { w: Workspace }) {

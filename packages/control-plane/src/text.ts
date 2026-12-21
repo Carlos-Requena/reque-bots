@@ -44,6 +44,28 @@ export function describeMcpResult(result: Readonly<Record<string, unknown>>): st
   return isPlainText ? texts.join("\n") : JSON.stringify(result);
 }
 
+/** The largest count from 0 to `total` whose rendering fits `maxBytes`, and that rendering. */
+export function fitCount(
+  total: number,
+  maxBytes: number,
+  render: (count: number) => string
+): { readonly count: number; readonly text: string } {
+  let best = { count: 0, text: render(0) };
+  let low = 1;
+  let high = total;
+  while (low <= high) {
+    const count = Math.floor((low + high) / 2);
+    const text = render(count);
+    if (Buffer.byteLength(text, "utf8") <= maxBytes) {
+      best = { count, text };
+      low = count + 1;
+    } else {
+      high = count - 1;
+    }
+  }
+  return best;
+}
+
 export interface BoundedText {
   readonly text: string;
   readonly omittedBytes: number;

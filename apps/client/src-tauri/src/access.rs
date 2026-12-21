@@ -8,6 +8,25 @@ pub(crate) fn trusted_window(window: &WebviewWindow) -> Result<(), &'static str>
     Err("Unavailable outside the installed app")
 }
 
+fn chat_url(value: &str) -> Option<Url> {
+    let url = Url::parse(value).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !value
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\'))
+    .then_some(url)
+}
+
+#[tauri::command]
+pub(crate) fn open_chat_url(window: WebviewWindow, url: String) -> Result<(), &'static str> {
+    trusted_window(&window)?;
+    let target = chat_url(&url).ok_or("Invalid chat URL")?;
+    crate::updater::open_in_browser(&window, target.into())
+}
+
 #[cfg(desktop)]
 fn authorization_url(value: &str) -> bool {
     Url::parse(value).is_ok_and(|url| {
@@ -120,7 +139,23 @@ pub(crate) mod keychain {
 
 #[cfg(all(test, desktop))]
 mod tests {
-    use super::{authorization_url, valid_pairing};
+    use super::{authorization_url, chat_url, valid_pairing};
+
+    #[test]
+    fn chat_links_only_open_web_urls() {
+        assert!(chat_url("https://mail.google.com/mail/u/0/#inbox/msg").is_some());
+        assert!(chat_url("http://example.org/a?b=c").is_some());
+        for url in [
+            "javascript:alert(1)",
+            "file:///Applications",
+            "data:text/html,test",
+            "https://user@example.com",
+            "https://example.com --args",
+            "-a Terminal",
+        ] {
+            assert!(chat_url(url).is_none());
+        }
+    }
 
     #[test]
     fn restricts_keychain_pairs_to_canonical_private_origins_and_device_tokens() {

@@ -1,11 +1,14 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
-  ArrowUp, AudioLines, ChevronUp, Keyboard, LoaderCircle, Mic, MicOff, Monitor, PhoneOff,
+  ArrowUp, AudioLines, ChevronUp, CircleAlert, CircleCheck, Keyboard, LoaderCircle, Mic, MicOff, Monitor, PhoneOff,
   ShieldCheck, Square, X
 } from "lucide-react";
 import { MAX_MESSAGE_CHARS, voiceStyleForEmotion, voiceSubtitle } from "@requena-bots/shared";
 import { Approval } from "./Chat.js";
-import { activitySummary, ArtifactCard, artifactFor, CallActivityItem } from "./ChatBlocks.js";
+import { composioApproval, executionTarget, isExecution, visibleText } from "./ApprovalPreview.js";
+import { activitySummary, ArtifactCard, artifactFor, CallActivityItem, isToolSetup, toolInfo, toolPresentation } from "./ChatBlocks.js";
+import { resultPresentation } from "./ResultCard.js";
+import type { Conversation } from "./conversation.js";
 import { VideoAvatar } from "./avatar/VideoAvatar.js";
 import { VoiceMeter, voiceHint } from "./VoiceControls.js";
 import { useDialog } from "./useDialog.js";
@@ -75,52 +78,122 @@ function useSmoothResize(expanded: boolean) {
   return [card, () => { before.current = card.current?.getBoundingClientRect(); }] as const;
 }
 
-const Activity = memo(function Activity({ workspace: w, canReply, reply }: {
-  workspace: Workspace; canReply: boolean; reply: (text: string) => void;
-}) {
-  const [expanded, expand] = useState(() => typeof window !== "undefined" &&
-    window.matchMedia("(min-width: 1180px) and (min-height: 640px)").matches);
-  const [card, measure] = useSmoothResize(expanded);
-  const messages = w.current?.messages ?? [];
-  const recent = messages.filter((m) => m.role === "tool" || m.role === "handoff").slice(-5).reverse();
+type ActivityToggle = { id: string; expanded: boolean };
+
+function workingOn(status: string) {
+  if (status === "Running a read-only command") return { label: "Computer", Icon: LoaderCircle };
+  if (status === "Searching the web") return { label: "Web search", Icon: LoaderCircle };
+  if (status === "Using a tool" || /^(Consulting |Delegating to )/.test(status))
+    return { label: status, Icon: LoaderCircle };
+  if (!status.startsWith("Using ") || status === "Using Composio") return;
+  const tool = toolPresentation(status.slice(6).replace(/^mcp__([^ ]+?)__/, "$1."));
+  return { label: tool.label, Icon: "view" in tool ? tool.Icon : LoaderCircle };
+}
+
+export function callActivity(messages: Conversation["messages"], initial: ReadonlySet<string>,
+  approvalId: string | undefined, toggle?: ActivityToggle) {
   const lastUser = messages.findLastIndex((message) => message.role === "user");
-  const latest = recent[0];
+  const recent = messages.flatMap((message, index) =>
+    (message.role === "tool" && !isToolSetup(message)) || message.role === "handoff" ? [{ message, settled: index < lastUser }] : []
+  ).reverse().filter(({ message }, index) => index < 5 || !initial.has(message.id));
+  const fresh = recent.filter(({ message, settled }) => !settled && !initial.has(message.id));
+  const latest = fresh[0]?.message;
+  const id = approvalId ?? latest?.id ?? messages[lastUser]?.id ?? "";
+  const manual = toggle?.id === id ? toggle.expanded : undefined;
+  const expanded = manual ?? !!(approvalId || latest);
+  return { id, expanded, latest, recent, fresh, showHistory: !!manual };
+}
+
+type ActivityProps = { workspace: Workspace; canReply: boolean; reply: (text: string) => void };
+
+const Activity = memo(function Activity(props: ActivityProps) {
+  const { current, pending } = props.workspace;
+  const [initial] = useState(() => new Set(current?.messages.map((m) => m.id)));
+  const [toggle, setToggle] = useState<ActivityToggle>();
+  const approvalId = pending[0]?.id;
+  const view = useMemo(() => callActivity(current?.messages ?? [], initial, approvalId, toggle),
+    [current?.messages, initial, approvalId, toggle]);
+  return <ActivityPanel {...props} view={view} toggle={() => setToggle({ id: view.id, expanded: !view.expanded })} />;
+});
+
+export function ActivityPanel({ workspace: w, canReply, reply, view, toggle }: ActivityProps & {
+  view: ReturnType<typeof callActivity>; toggle: () => void;
+}) {
+  const { id, expanded, latest, recent, fresh, showHistory } = view;
+  const [reading, setReading] = useState<ReadonlySet<string>>();
+  const open = expanded || reading !== undefined;
+  const visible = showHistory ? recent : reading
+    ? [...fresh, ...recent.filter((entry) => reading.has(entry.message.id) && !fresh.includes(entry))]
+    : fresh;
+  const [card, measure] = useSmoothResize(open);
+  const events = useRef<HTMLDivElement>(null);
   const pending = w.pending[0];
-  const status = w.current?.status;
-  const active = !!status && !pending;
-  const summary = pending ? "Needs your OK · " + pending.actionKey :
-    status || (latest ? activitySummary(latest, w.bots) : "No recent activity");
+  const status = w.current?.status === "Reviewing tool output" ? "" : w.current?.status ?? "";
+  const working = workingOn(status);
+  const result = latest && toolInfo(latest);
+  const blocked = result?.status === "blocked";
+  const artifact = useMemo(() => latest && artifactFor(latest), [latest]);
+  const app = !pending && !working && (artifact?.kind === "app" || artifact?.kind === "mail")
+    ? resultPresentation(artifact) : undefined;
+  const label = app?.label ?? (latest && activitySummary(latest, w.bots, artifact));
+  const state = pending ? "Needs your OK" : working ? "Working" : blocked ? "Blocked" :
+    result?.status === "completed" ? "Done" : latest?.role === "handoff" ? "Handoff" : "";
+  const highlight = !!(pending || working || (open && latest));
+  const request = pending && w.current?.requests.get(pending.id);
+  const title = pending ? isExecution(pending) ? composioApproval(pending)?.summary ?? executionTarget(pending)
+    : request ? toolPresentation(request.serverId + "." + request.toolName).label : visibleText(pending.actionKey)
+    : working?.label ?? label;
+  const Icon = pending ? ShieldCheck : working ? working.Icon :
+    blocked ? CircleAlert : app?.Icon ?? (state === "Done" ? CircleCheck : Monitor);
+  const summary = label || status || (recent[0] ? activitySummary(recent[0].message, w.bots) : "No recent activity");
+  const attention = pending || (blocked && !working);
+  const tone = attention ? "attention" : "active";
+  useLayoutEffect(() => {
+    if (events.current) events.current.scrollTop = 0;
+  }, [id]);
+
   return (
-    <aside className="call-activity" aria-label="Chat activity" ref={card}>
-      <button aria-expanded={expanded} aria-controls={expanded ? "call-events" : undefined}
-        onClick={() => { measure(); expand(!expanded); }}>
-        {pending ? <ShieldCheck className="attention" /> : <Monitor />}
-        <b>Activity</b>
-        <small aria-live="polite" className={active ? "shimmer" : undefined}>{summary}</small>
-        <ChevronUp />
+    <aside className="call-activity" aria-label="Chat activity" ref={card}
+      data-highlight={highlight ? tone : undefined} data-app={!!app}>
+      <button type="button" aria-expanded={open} aria-controls={open ? "call-events" : undefined}
+        onClick={() => { measure(); setReading(undefined); toggle(); }}>
+        <Icon aria-hidden="true" />
+        <span aria-live="polite" aria-atomic="true" className="call-summary">
+          {highlight ? <>
+            <b>{title}</b>
+            {app && <small>{app.count}</small>}
+            {fresh.length > 1 && !pending && !working && <small>+{fresh.length - 1}</small>}
+            {state && <strong>{state}</strong>}
+          </> : <><b>Activity</b><small>{summary}</small></>}
+        </span>
+        {open ? <X aria-label="Dismiss activity" /> : <ChevronUp aria-label="Open activity" />}
       </button>
-      {expanded && (
-        <div id="call-events" className="stack">
-          {w.pending.map((record) => <Approval key={record.id} record={record} workspace={w} />)}
-          {w.current?.notice && <small>{w.current.notice}</small>}
-          {status && <small className={active ? "shimmer" : undefined}>{status}</small>}
-          {recent.map((m) => {
-            const artifact = artifactFor(m);
-            if (!artifact) return <CallActivityItem key={m.id} message={m} bots={w.bots} />;
-            return <ArtifactCard key={m.id} compact artifact={artifact} workspace={w}
-              settled={messages.indexOf(m) < lastUser} disabled={!canReply} reply={reply} />;
+      {open && (
+        <div id="call-events" className="stack" ref={events}
+          onFocus={(event) => {
+            if (!event.target.closest(".approval")) setReading(new Set(visible.map(({ message }) => message.id)));
+          }}
+          onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setReading(undefined); }}>
+          {w.pending.map((record) => <Approval inCall key={record.id} record={record} workspace={w} />)}
+          {visible.map(({ message, settled }) => {
+            const item = message === latest ? artifact : artifactFor(message);
+            if (!item) return <CallActivityItem key={message.id} message={message} bots={w.bots} />;
+            return <ArtifactCard key={message.id} compact artifact={item} workspace={w}
+              settled={settled} disabled={!canReply} reply={reply} />;
           })}
-          {!pending && !latest && !status && <small>Tool results, approvals and handoffs will appear here.</small>}
+          {w.current?.notice && <small>{w.current.notice}</small>}
+          {status && !working && <small>{status}</small>}
+          {!pending && !recent.length && !status && <small>Tool results, approvals and handoffs will appear here.</small>}
         </div>
       )}
     </aside>
   );
-});
+}
 
 function keepFocus(event: KeyboardEvent<HTMLDialogElement>) {
-  if (event.key !== "Tab") return;
+  if (event.key !== "Tab" || (event.target instanceof Element && event.target.closest("dialog") !== event.currentTarget)) return;
   const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
-    'button:enabled, input:enabled, summary, [tabindex="0"]'
+    'button:enabled, input:enabled, a[href], summary, [tabindex="0"]'
   )).filter((item) => item.getClientRects().length > 0);
   const first = items[0];
   const last = items[items.length - 1];
@@ -201,7 +274,7 @@ export function VoiceCall({ workspace: w, close, paused }: {
   const error = problem || state?.error || w.error || w.current?.error;
   return (
     <dialog ref={dialog} className="voice-call" aria-label={"Call with " + w.bot.name}
-      tabIndex={-1} onCancel={finish} onKeyDown={keepFocus}>
+      tabIndex={-1} onCancel={(event) => { if (event.target === event.currentTarget) finish(); }} onKeyDown={keepFocus}>
       <div className="call-surface" data-phase={phase} data-emotion={emotion}>
         <div className="call-heading">
           <h2>{w.bot.name}</h2>

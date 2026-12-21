@@ -21,7 +21,7 @@ import { Studio } from "./Studio.js";
 import { VoiceCall } from "./VoiceCall.js";
 import { useDialog } from "./useDialog.js";
 import { readConnection, readTheme, resolveTheme, saveConnection, type Theme } from "./preferences.js";
-import { preferenceStorage, useWorkspace, type Workspace } from "./useWorkspace.js";
+import { messageSnippet, preferenceStorage, useWorkspace, type Workspace } from "./useWorkspace.js";
 import { tokenPrompt, type Connection } from "./daemonClient.js";
 
 const management = [
@@ -175,6 +175,7 @@ function Roster(props: Navigation) {
       </div>
       {w.sessions.filter((item) => item.isGroupChat).map((room) => {
         const active = w.session?.id === room.id;
+        const last = active && w.current?.messages.at(-1);
         return (
           <button key={room.id} className="contact" aria-pressed={active && view === "Chat"}
             disabled={w.busy && !active} onClick={async () => {
@@ -182,7 +183,7 @@ function Roster(props: Navigation) {
             }}>
             <Faces workspace={w} ids={room.botIds} />
             <span><b>{room.title}</b><small>
-              {(active ? w.current?.messages.at(-1)?.content : w.snippets.get(room.id)) ??
+              {(last ? messageSnippet(last) : w.snippets.get(room.id)) ??
                 room.botIds.map((id) => w.bots.find((bot) => bot.id === id)?.name ?? id).join(", ")}
             </small></span>
           </button>

@@ -28,6 +28,7 @@ import {
   type PolicyEvaluationResult,
   type ToolActionDescriptor
 } from "@requena-bots/shared";
+import { classifyMcpCall } from "./composio.js";
 import { canonicalJson } from "./canonical.js";
 import {
   controlPlaneCorrelation,
@@ -196,6 +197,8 @@ function childTraceparent(parent: string | undefined): string {
  *   approval through a single-use capability token. The token is issued and consumed in the same
  *   `BEGIN IMMEDIATE` transaction that checks the server, policy, and approval again, right before
  *   the transport runs. An approval spends once even if the call then fails.
+ * - `classifyMcpCall` treats a Composio execution as a read only if every app tool in it reads,
+ *   and never in a background run.
  * - Approvals and tokens are bound to the exact arguments, host, path, method, and skill digest.
  *   A standing allow rule satisfies a call only if it is bound to the exact destination, and to the
  *   digest of the driving skill if there is one. The gateway derives both. The skill digest comes
@@ -764,7 +767,11 @@ export class McpGateway {
     const skillHash = deriveSkillHash(this.deps.context.store, invocation);
     const skill = skillHash === undefined ? {} : { skillHash };
     const actionKey = actionPrefix(serverId) + tool.name;
-    const toolClass = classifyMcpTool(tool);
+    const isUnattended =
+      invocation.isProactiveBackground === true || invocation.isBackgroundRoutine === true;
+    const toolClass = isUnattended
+      ? classifyMcpTool(tool)
+      : classifyMcpCall(server, tool, invocation.arguments);
     const parameters: McpApprovalParameters = {
       arguments: invocation.arguments,
       target: {

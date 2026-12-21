@@ -31,7 +31,7 @@ pub(crate) fn open_release_url(window: WebviewWindow, url: String) -> Result<(),
 }
 
 #[cfg(desktop)]
-fn open_in_browser(_window: &WebviewWindow, url: String) -> Result<(), &'static str> {
+pub(crate) fn open_in_browser(_window: &WebviewWindow, url: String) -> Result<(), &'static str> {
     let status = std::process::Command::new("/usr/bin/open")
         .arg(url)
         .status()
@@ -40,7 +40,7 @@ fn open_in_browser(_window: &WebviewWindow, url: String) -> Result<(), &'static 
 }
 
 #[cfg(target_os = "ios")]
-fn open_in_browser(window: &WebviewWindow, url: String) -> Result<(), &'static str> {
+pub(crate) fn open_in_browser(window: &WebviewWindow, url: String) -> Result<(), &'static str> {
     use objc2::MainThreadMarker;
     use objc2_foundation::{NSDictionary, NSString, NSURL};
     use objc2_ui_kit::UIApplication;

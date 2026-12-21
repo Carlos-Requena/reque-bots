@@ -14,6 +14,7 @@
     "@requena-bots/shared": "workspace:*",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.92.0",
+    "markdown-it": "^15.1.1",
     "mermaid": "^13.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

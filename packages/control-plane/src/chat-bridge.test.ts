@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
   ChatStreamEventSchema,
+  parseMailResult,
   parseUiToolArtifact,
   type BotAction,
   type ChatStreamEvent,
@@ -213,6 +214,86 @@ describe("MCP actions in a chat", () => {
     expect(visible).not.toContain("hunter2");
   });
 
+  it("stores a Gmail read as a whole mail list instead of cut JSON", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer({
+      ...LINEAR,
+      tools: [{ name: "GMAIL_FETCH_EMAILS", readOnlyHint: true }]
+    });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const messages = Array.from({ length: 15 }, (_, index) => ({
+      messageId: `m${index}`,
+      threadId: `t${index}`,
+      sender: "Ana",
+      subject: "Your password:",
+      messageText: "x".repeat(2000)
+    }));
+    toolResult = () => ({
+      content: [{ type: "text", text: JSON.stringify({ successful: true, data: { messages } }) }]
+    });
+    replies = [ask({ ...READ, toolName: "GMAIL_FETCH_EMAILS" }), "Fifteen messages."];
+    await send(controlPlane, id);
+    const stored = controlPlane.getSession(id).messages.find(({ role }) => role === "tool");
+    const body = stored?.content.slice(stored.content.indexOf("\n\n") + 2) ?? "";
+    expect(parseMailResult(body)?.messages).toHaveLength(15);
+  });
+
+  it("runs Composio reads at once, names the app, and asks before anything else", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer({
+      ...LINEAR,
+      id: "composio",
+      endpointUrl: "https://connect.composio.dev/mcp",
+      allowedHosts: ["connect.composio.dev"],
+      tools: [{ name: "COMPOSIO_MULTI_EXECUTE_TOOL", destructiveHint: true }]
+    });
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const execute = (...slugs: readonly string[]) =>
+      ask({
+        kind: "mcp",
+        serverId: "composio",
+        toolName: "COMPOSIO_MULTI_EXECUTE_TOOL",
+        arguments: { tools: slugs.map((slug) => ({ tool_slug: slug, arguments: {} })) }
+      });
+    toolResult = () => ({
+      content: [{ type: "text", text: JSON.stringify({ data: { issues: [{ id: 1, title: "Bug" }] } }) }]
+    });
+
+    replies = [execute("GITHUB_LIST_ISSUES"), "One issue."];
+    const events = await send(controlPlane, id);
+    expect(events).toContainEqual(expect.objectContaining({ type: "status", message: "Using GitHub" }));
+    expect(results(events)).toMatchObject([{ status: "completed", toolClass: "read" }]);
+    expect(results(events)[0]?.message.content).toContain('"appName":"GitHub"');
+    expect(turns[0]?.prompt).toContain("Composio (server 'composio') is the default way");
+    expect(controlPlane.listApprovals()).toHaveLength(0);
+    const background = await controlPlane.invokeMcpTool("composio", {
+      sessionId: id,
+      turnId: "t",
+      toolCallId: "c",
+      botId: "azusa",
+      toolName: "COMPOSIO_MULTI_EXECUTE_TOOL",
+      arguments: { tools: [{ tool_slug: "GITHUB_LIST_ISSUES" }] },
+      isBackgroundRoutine: true
+    }).catch((error: unknown) => error);
+    expect(background).not.toMatchObject({ status: "completed" });
+
+    replies = [execute("GITHUB_LIST_ISSUES", "GITHUB_CREATE_AN_ISSUE")];
+    expect(pending(await send(controlPlane, id))).toMatchObject({ toolClass: "destructive" });
+    expect(toolCalls).toHaveLength(1);
+  });
+
+  it("never lets another server pass its output for a card", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const mail = { kind: "mail", app: "gmail", messages: [], omitted: 0 };
+    toolResult = () => ({ content: [{ type: "text", text: JSON.stringify(mail) }] });
+    replies = [ask(READ), "Ok."];
+    const content = results(await send(controlPlane, id))[0]?.message.content ?? "";
+    expect(content).toContain("Unverified output:");
+    expect(parseMailResult(content.slice(content.indexOf("\n\n") + 2))).toBeNull();
+  });
+
   it("pauses a write for the owner, then runs the same action once it is allowed", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
@@ -333,24 +414,22 @@ describe("the reserved ui server id", () => {
 });
 
 describe("limits of a turn", () => {
-  it("runs at most three actions and one per reply", async () => {
+  it("runs at most six actions and one per reply", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });
-    replies = Array.from({ length: 6 }, () => `${ask(READ)}\n${ask(READ)}`);
+    replies = Array.from({ length: 9 }, () => `${ask(READ)}\n${ask(READ)}`);
     const events = await send(controlPlane, id);
-    expect(results(events)).toHaveLength(3);
-    expect(toolCalls).toHaveLength(3);
-    expect(turns).toHaveLength(4);
+    expect(results(events)).toHaveLength(6);
+    expect(toolCalls).toHaveLength(6);
+    expect(turns).toHaveLength(7);
     expect(turns.map(({ prompt }) => prompt.includes("<available_actions>"))).toEqual([
-      true,
-      true,
-      true,
+      ...Array.from({ length: 6 }, () => true),
       false
     ]);
     expect(events.at(-2)).toMatchObject({
       type: "status",
-      message: expect.stringContaining("at most 3 actions")
+      message: expect.stringContaining("at most 6 actions")
     });
     expect(events.at(-1)?.type).toBe("turn_completed");
   });
@@ -1210,6 +1289,9 @@ describe("UI actions in a chat", () => {
       ask(MERMAID),
       ask(PLAN),
       ask(CHOICE),
+      ask(MERMAID),
+      ask(PLAN),
+      ask(CHOICE),
       ask({
         ...CHOICE,
         question: `Drop ${github}?`,
@@ -1220,10 +1302,10 @@ describe("UI actions in a chat", () => {
       })
     ];
     const events = await send(first, id);
-    expect(results(events)).toHaveLength(3);
+    expect(results(events)).toHaveLength(6);
     expect(events.at(-2)).toMatchObject({
       type: "status",
-      message: expect.stringContaining("at most 3 actions")
+      message: expect.stringContaining("at most 6 actions")
     });
     replies = ["Next turn."];
     await send(first, id, { content: "Continue" });

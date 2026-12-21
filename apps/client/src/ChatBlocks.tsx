@@ -1,13 +1,19 @@
 import { useState } from "react";
 import {
   CalendarDays, Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed,
-  Files, Mail, Monitor, PanelsTopLeft, Wrench
+  Files, Monitor, PanelsTopLeft, Wrench
 } from "lucide-react";
 import {
   BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
-  PageArtifactSchema, type PageArtifact, CameoArtifactSchema, GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
+  APP_CATALOG, findToolApp, parseAppResult, type AppResult, parseMailResult, type MailResult,
+  PageArtifactSchema, type PageArtifact, CameoArtifactSchema,
+  GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
   type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
+import { ChatMarkdown, MentionText } from "./ChatMarkdown.js";
+import { AppCard } from "./AppCard.js";
+import { appPresentation, resultPresentation } from "./ResultCard.js";
+import { MailCard } from "./MailCard.js";
 import { PageIcon } from "./PageBlocks.js";
 import { FileCard, GeneratedChip } from "./ChatFiles.js";
 import { BotMark } from "./Avatar.js";
@@ -17,19 +23,6 @@ import { cleanLegacyVoiceText, type Conversation } from "./conversation.js";
 import type { Workspace } from "./useWorkspace.js";
 
 type Message = Conversation["messages"][number];
-
-export function MentionText({ text }: { text: string }) {
-  if (!text.includes("@")) return text;
-  return text.split(/(?<![\p{L}\d._-])(@[\p{L}\d_-]+(?: Bot)?)/giu).map((part, i) =>
-    i % 2 === 1 ? (
-      <span className="mention" key={i}>
-        {part}
-      </span>
-    ) : (
-      part
-    )
-  );
-}
 
 export function toolInfo(message: Pick<MessageRecord, "content"> & { result?: ToolResultEvent }) {
   const { result, content } = message;
@@ -50,7 +43,7 @@ export function ToolResult({ message }: { message: Message }) {
   return (
     <article className="card tool-result">
       <div className="row wrap">
-        <b>{title}</b>
+        <b>{composioTitle(title) ?? title}</b>
         {status && <span className={"badge " + (status === "completed" ? "good" : "warn")}>{status}</span>}
       </div>
       <pre>{expanded ? output : output.slice(0, PREVIEW_LIMIT)}</pre>
@@ -102,7 +95,7 @@ export function splitAssistantText(text: string): Segment[] {
     else parts.push({ kind: "action", content: lines.slice(open.line, index + 1).join("\n") });
     start = index + 1;
   }
-  const tail = lines.slice(start).join("\n");
+  const tail = lines.slice(start, fence?.info === BOT_ACTION_FENCE ? fence.line : undefined).join("\n");
   if (tail.trim()) parts.push({ kind: "text", content: tail });
   return parts;
 }
@@ -110,7 +103,7 @@ export function splitAssistantText(text: string): Segment[] {
 export function AssistantText({ parts }: { parts: Segment[] }) {
   return parts.map(({ kind, content }, index) =>
     kind === "mermaid" ? <MermaidViewer key={index} code={content} /> :
-      kind === "text" ? <MentionText key={index} text={content} /> : null
+      kind === "text" ? <ChatMarkdown key={index} text={content} /> : null
   );
 }
 
@@ -241,7 +234,7 @@ function PageCard({ page, open }: { page: PageArtifact; open: ((id: string) => v
   </button>;
 }
 
-type Artifact = PageArtifact | UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
+type Artifact = ((MailResult | AppResult) & { output: string }) | PageArtifact | UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
 
 export function ArtifactCard({ artifact, workspace, settled, disabled, reply, openPage, compact = false }: {
   openPage?: ((id: string) => void) | undefined;
@@ -249,6 +242,8 @@ export function ArtifactCard({ artifact, workspace, settled, disabled, reply, op
   artifact: Artifact; workspace: Workspace; settled: boolean; disabled: boolean; reply: (text: string) => void;
 }) {
   switch (artifact.kind) {
+    case "app": return <AppCard result={artifact} output={artifact.output} />;
+    case "mail": return <MailCard mail={artifact} output={artifact.output} />;
     case "page": return <PageCard page={artifact} open={openPage} />;
     case "file": return <FileCard file={artifact.file} preview={artifact.preview} w={workspace} />;
     case "cameo": return <CameoCard cameo={artifact} w={workspace} compact={compact} />;
@@ -295,6 +290,12 @@ export function SubagentBar({ handoffs, workspace: w }: { handoffs: Handoff[]; w
 }
 
 export function ToolBar({ tools }: { tools: Message[] }) {
+  if (tools.every(isToolSetup)) return (
+    <details className="turn-footer">
+      <summary>Tool setup<ChevronRight /></summary>
+      {tools.map((tool) => <ToolResult key={tool.id} message={tool} />)}
+    </details>
+  );
   const completed = tools.filter((message) => toolInfo(message).status === "completed").length;
   return (
     <details className="activity-bar">
@@ -359,16 +360,22 @@ function isGeneratedAction(kind: Message["actionKind"]) {
 
 function generatedArtifact(message: Message) {
   const { result, actionKind, content } = message;
-  if (!isGeneratedAction(actionKind)) return null;
-  const server = actionKind === "page_create" ? "pages" : actionKind === "file_create" ? "files" : "bots";
-  const tool = server === "bots" ? actionKind : "create";
+  if (!isGeneratedAction(actionKind) && actionKind !== "mcp") return null;
   const { title, status, output } = toolInfo({ content });
-  if (status !== "completed" || title !== server + "." + tool) return null;
+  if (status !== "completed") return null;
   if (result && (result.status !== "completed" || result.kind !== actionKind ||
-    result.serverId !== server || result.toolName !== tool || result.message.actionKind !== actionKind ||
+    title !== result.serverId + "." + result.toolName || result.message.actionKind !== actionKind ||
     result.message.role !== "tool" || result.sessionId !== message.sessionId || result.turnId !== message.turnId ||
     result.message.turnId !== message.turnId || result.message.sessionId !== message.sessionId ||
     result.message.id !== message.id || result.message.content !== content)) return null;
+  if (actionKind === "mcp") {
+    if (isToolSetup(message)) return null;
+    const app = parseMailResult(output) ?? parseAppResult(output);
+    return app && { ...app, output };
+  }
+  const server = actionKind === "page_create" ? "pages" : actionKind === "file_create" ? "files" : "bots";
+  const tool = server === "bots" ? actionKind : "create";
+  if (title !== server + "." + tool) return null;
   let body: unknown;
   try {
     body = JSON.parse(output);
@@ -386,7 +393,7 @@ function generatedArtifact(message: Message) {
 
 export function artifactFor(message: Message) {
   if (message.role !== "tool") return null;
-  if (isGeneratedAction(message.actionKind) || isGeneratedAction(message.result?.kind))
+  if (message.actionKind === "mcp" || isGeneratedAction(message.actionKind) || isGeneratedAction(message.result?.kind))
     return generatedArtifact(message);
   const kind = message.result?.kind ?? message.actionKind;
   if (!UI_TOOL_KINDS.some((uiKind) => uiKind === kind)) return null;
@@ -404,10 +411,32 @@ function humanize(name: string) {
   return name.replace(/[._-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
 }
 
-function toolPresentation(title: string) {
+function composioTitle(title: string) {
+  const name = /^[^.]+\.COMPOSIO_(.+)$/i.exec(title.replace(" · ", "."))?.[1];
+  if (!name) return;
+  const label = name === "MULTI_EXECUTE_TOOL" ? "Run tools" : humanize(name.toLowerCase());
+  return shorten("Composio · " + label, 80);
+}
+
+export function isToolSetup(message: Message) {
+  if (message.role !== "tool" || message.actionKind !== "mcp") return false;
+  const { title, status } = toolInfo({ content: message.content });
+  const result = message.result;
+  return status === "completed" && /^[^.]+\.COMPOSIO_(SEARCH_TOOLS|GET_TOOL_SCHEMAS)$/.test(title) &&
+    (!result || (result.status === status && result.serverId + "." + result.toolName === title));
+}
+
+export function toolPresentation(title: string, artifact?: Artifact | null) {
+  if (artifact?.kind === "mail" || artifact?.kind === "app") return resultPresentation(artifact);
   const key = title.replace(" · ", ".");
-  if (/^google(?:-direct-|\.)gmail[._]/.test(key)) return { label: "Gmail", Icon: Mail };
+  const app = findToolApp(key.replace(/^[^.]+\./, ""));
+  if (app) return appPresentation(app, APP_CATALOG[app].name);
+  const named = Object.entries(APP_CATALOG).find(([, entry]) => entry.name === key);
+  if (named) return appPresentation(named[0], key);
+  if (/^(?:google-direct-|[^.]+\.)?gmail[._]/i.test(key)) return appPresentation("gmail", "Gmail");
   if (/^google(?:-direct-|\.)calendar[._]/.test(key)) return { label: "Calendar", Icon: CalendarDays };
+  const composio = composioTitle(key);
+  if (composio) return { label: composio, Icon: Wrench };
   if (key.startsWith("sandbox.")) return { label: "Computer", Icon: Monitor };
   if (key.startsWith("files.")) return { label: "Files", Icon: Files };
   if (key.startsWith("pages.")) return { label: "Panel", Icon: PanelsTopLeft };
@@ -417,13 +446,12 @@ function toolPresentation(title: string) {
   return { label: shorten(label, 80), Icon: Wrench };
 }
 
-export function activitySummary(message: Message, bots: Workspace["bots"]) {
+export function activitySummary(message: Message, bots: Workspace["bots"], artifact = artifactFor(message)) {
   if (message.role === "handoff") {
     const name = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
     const { handoff } = message;
     return handoff ? name(handoff.fromBotId) + " → " + name(handoff.toBotId) : shorten(message.content, 80);
   }
-  const artifact = artifactFor(message);
   switch (artifact?.kind) {
     case "cameo": return cameoLabel(artifact);
     case "choice": return "Choice prompt";
@@ -431,7 +459,7 @@ export function activitySummary(message: Message, bots: Workspace["bots"]) {
     case "page": return shorten(artifact.title || "Panel", 80);
     case "file": return shorten(artifact.file.filename, 80);
     case "mermaid": return shorten(artifact.title || "Diagram", 80);
-    default: return toolPresentation(toolInfo(message).title).label;
+    default: return toolPresentation(toolInfo(message).title, artifact).label;
   }
 }
 
@@ -483,7 +511,7 @@ function readableOutput(output: string) {
 export function CallActivityItem({ message, bots }: { message: Message; bots: Workspace["bots"] }) {
   if (message.role === "handoff") return <small>Handoff · {activitySummary(message, bots)}</small>;
   const { title, status, output } = toolInfo(message);
-  const { label, Icon } = toolPresentation(title);
+  const { label, Icon } = toolPresentation(title, artifactFor(message));
   const summary = readableOutput(output);
   return (
     <article className="card call-tool">
@@ -501,6 +529,8 @@ export function CallActivityItem({ message, bots }: { message: Message; bots: Wo
 export function transcriptRows(messages: Message[], bots: Workspace["bots"], group: boolean) {
   const latestPlans = new Map<string, Message>();
   const turns = new Map<string, Turn>();
+  const pendingMcp = new Map<Turn, string>();
+  const setup = new Map<Turn, Row>();
   const rows: Row[] = [];
   let participants = new Set<string>();
   let handoffs: Handoff[] = [];
@@ -533,6 +563,28 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
     if (message.role !== "tool" && (message.role !== "assistant" || parts.some((part) => part.kind !== "action")))
       toolRow = undefined;
     if (message.role === "tool") {
+      const internal = isToolSetup(message);
+      const app = artifact?.kind === "mail" || artifact?.kind === "app";
+      if ((app || internal) && pendingMcp.get(turn) === toolInfo({ content: message.content }).title)
+        turn.actions.pop();
+      pendingMcp.delete(turn);
+      if (internal) {
+        const previous = setup.get(turn);
+        if (previous?.tools) previous.tools.push(message);
+        else {
+          row.tools = [message];
+          setup.set(turn, row);
+          rows.push(row);
+        }
+        continue;
+      }
+      const preparation = setup.get(turn);
+      if (app && preparation?.tools) {
+        const details = preparation.tools.map((step) => step.content).join("\n\n");
+        row.artifact = { ...artifact, output: artifact.output + "\n\n" + details };
+        preparation.tools = [];
+        setup.delete(turn);
+      }
       if (!artifact) turn.tools.push(message);
       if (artifact?.kind === "plan") {
         row.planKey = `${turn.botId ?? ""}:${artifact.planId}`;
@@ -555,9 +607,11 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
       lastHandoff = row;
     } else if (message.role === "assistant") {
       turn.reply = message;
+      pendingMcp.delete(turn);
       for (const part of parts) {
         const action = parseAction(part);
         if (!action) continue;
+        if (action.kind === "mcp") pendingMcp.set(turn, action.serverId + "." + action.toolName);
         if (!isUiToolAction(action) && !isGeneratedAction(action.kind)) turn.actions.push(part.content);
         break;
       }
@@ -572,7 +626,8 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
     rows.push(row);
   }
   finishChain();
-  return rows.filter(({ message, parts, turn, planKey, handoffs }) =>
+  return rows.filter(({ message, parts, turn, planKey, handoffs, tools }) =>
+    tools?.length !== 0 &&
     (message.role !== "assistant" || parts.length || (turn.reply === message && (turn.tools.length || turn.actions.length))) &&
     (message.role !== "handoff" || handoffs) &&
     (planKey === undefined || latestPlans.get(planKey) === message)

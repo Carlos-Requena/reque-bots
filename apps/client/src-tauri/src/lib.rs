@@ -15,6 +15,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             daemon::get_local_daemon_connection,
             access::open_google,
+            access::open_chat_url,
             updater::app_version,
             updater::open_release_url,
             updater::desktop::check_desktop_update,
@@ -22,6 +23,7 @@ pub fn run() {
         ]);
     #[cfg(target_os = "ios")]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        access::open_chat_url,
         access::keychain::paired_token,
         access::keychain::save_pairing,
         access::keychain::forget_pairing,

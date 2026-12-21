@@ -142,6 +142,7 @@ import {
   type VoiceCharacterId,
   type WebhookAccepted
 } from "@requena-bots/shared";
+import { nameCallApp } from "./app-results.js";
 import {
   AttachmentStorage,
   verifyAttachments,
@@ -2807,6 +2808,10 @@ export class DurableControlPlane {
     if (isCancelled()) {
       this.failTurn(turn, "aborted", "The turn was cancelled before its action ran.");
       return undefined;
+    }
+    const appName = action.kind === "mcp" ? nameCallApp(action) : undefined;
+    if (appName !== undefined) {
+      turn.events.push({ type: "status", turnId: turn.id, message: `Using ${appName}` });
     }
     const outcome = await this.actions.run(
       {

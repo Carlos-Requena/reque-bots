@@ -1,14 +1,14 @@
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_MESSAGE_CHARS, type CameoArtifact } from "@requena-bots/shared";
+import { MAX_MESSAGE_CHARS, type CameoArtifact, type PendingApprovalRecord } from "@requena-bots/shared";
 import type * as Avatar from "./avatar/VideoAvatar.js";
 import { VideoAvatar } from "./avatar/VideoAvatar.js";
 import { Chat } from "./Chat.js";
-import { Captions, VoiceCall } from "./VoiceCall.js";
+import { ActivityPanel, callActivity, Captions, VoiceCall } from "./VoiceCall.js";
 import { insertTranscript, voiceHint } from "./VoiceControls.js";
 import { localDaemon } from "./daemonClient.js";
-import { localMessage, previewGroup, type Conversation } from "./conversation.js";
+import { localMessage, previewGroup, sampleConversation, type Conversation } from "./conversation.js";
 import { useWorkspace } from "./useWorkspace.js";
 import type { CallState } from "./voice/call.js";
 import type * as VoiceHook from "./voice/useVoice.js";
@@ -51,15 +51,19 @@ interface SurfaceOptions {
   thread?: Conversation;
   busy?: boolean;
   isSpeechPaused?: boolean;
+  activity?: ReturnType<typeof callActivity>;
+  pending?: PendingApprovalRecord[];
 }
 
-function Surface({ chat, thread, busy = false }: SurfaceOptions) {
+function Surface({ chat, thread, busy = false, activity, listening, pending }: SurfaceOptions & { listening: boolean }) {
   const preview = useWorkspace(localDaemon, false);
   const current = thread ?? preview.current;
   const workspace = {
-    ...preview, current, session: current?.session, pending: thread ? [] : preview.pending,
+    ...preview, current, session: current?.session, pending: pending ?? (thread ? [] : preview.pending),
     connecting: false, busy
   };
+  if (activity) return <ActivityPanel workspace={workspace} view={activity} toggle={vi.fn()} reply={vi.fn()}
+    canReply={listening && !busy} />;
   if (chat) return <Chat workspace={workspace} mobile studio={false} open={vi.fn()} domain="localhost" />;
   return <VoiceCall workspace={workspace} paused={false} close={vi.fn()} />;
 }
@@ -72,7 +76,7 @@ function render(state = speaking, { isSpeechPaused = false, ...options }: Surfac
     state, analyser: null, isSpeechPaused, mood: "idle", active: state.phase !== "failed",
     start: vi.fn(), end: vi.fn(), interrupt: vi.fn(), mute: vi.fn(), type: vi.fn()
   });
-  return renderToStaticMarkup(<Surface {...options} />);
+  return renderToStaticMarkup(<Surface {...options} listening={state.phase === "listening"} />);
 }
 
 function activityThread(tool: string, output: string, actionKind: "ask_bot" | "mcp" | "page_create") {
@@ -82,14 +86,20 @@ function activityThread(tool: string, output: string, actionKind: "ask_bot" | "m
   return thread;
 }
 
+function history(thread: Conversation, state = speaking, busy = false) {
+  const initial = new Set(thread.messages.map((m) => m.id));
+  const { id } = callActivity(thread.messages, initial, undefined);
+  const activity = callActivity(thread.messages, initial, undefined, { id, expanded: true });
+  return render(state, { thread, busy, activity });
+}
+
 function renderCameo(reply: string) {
-  vi.stubGlobal("window", { matchMedia: () => ({ matches: true }) });
   const cameo: CameoArtifact = {
     kind: "cameo", mode: "ask", fromBotId: "azusa", targetBotId: "mihari", targetBotName: "Mihari",
     prompt: "Internal question", reply, durationMs: 2400, fileIds: []
   };
   const thread = activityThread("bots.ask_bot", JSON.stringify(cameo), "ask_bot");
-  return render(speaking, { thread });
+  return history(thread);
 }
 
 afterEach(() => {
@@ -112,7 +122,11 @@ describe("voice call UI", () => {
     expect(html).toMatch(/aria-label="JP · Japanese subtitles" aria-pressed="true">JP<\/button>/);
     expect(html).toContain('lang="ja">はい！');
     expect(html).not.toContain("Earlier");
-    expect(html).toContain("Needs your OK · files.write");
+    expect(html).toContain("Needs your OK");
+    expect(html).toContain("files.write");
+    expect(html).toContain('aria-expanded="true" aria-controls="call-events"');
+    expect(html).toContain('class="card approval"');
+    expect(html).not.toContain('class="choice-card"');
     expect(html).toContain('aria-label="Interrupt"');
     expect(html).toContain('aria-label="End call"');
   });
@@ -264,20 +278,78 @@ describe("voice call UI", () => {
   ])("displays a readable compact cameo for %s", (reply, expected) => {
     expect(renderCameo(reply)).toContain("<p>" + expected + "</p>");
   });
+  it("only opens new mail, keeps it through speech and remembers dismissal until another result", () => {
+    const item = { id: "message", from: "Ana", subject: "<b>Report</b>", text: "Hello", labels: [], unread: true,
+      dateIso: "2026-01-01T10:00:00.000Z" };
+    const mail = { kind: "mail", app: "gmail", messages: [item], omitted: 0 };
+    const thread = activityThread("tasks.COMPOSIO_MULTI_EXECUTE_TOOL", JSON.stringify(mail), "mcp");
+    const initial = new Set(thread.messages.map((m) => m.id));
+    const show = (toggle?: { id: string; expanded: boolean }) => render(speaking, {
+      thread, activity: callActivity(thread.messages, initial, undefined, toggle)
+    });
+    expect(render(speaking, { thread })).not.toContain("mail-card");
+    const previous = thread.messages[0];
+    if (!previous) throw new Error("Missing mail result");
+    thread.messages.push({ ...previous, id: "new" });
+    thread.status = "Reviewing tool output";
+    const html = show();
+    expect(html.match(/class="mail-card"/g)).toHaveLength(1);
+    expect(html).toContain('aria-live="polite" aria-atomic="true"');
+    expect(html).toContain("<b>Gmail</b><small>1 message</small><strong>Done</strong>");
+    expect(html).toContain('aria-label="Unread"');
+    expect(html).toContain(">Ana</b>");
+    expect(html).toContain("&lt;b&gt;Report&lt;/b&gt;");
+    expect(html).toContain('dateTime="2026-01-01T10:00:00.000Z"');
+    expect(html).not.toContain("Reviewing tool output");
+    thread.status = "";
+    thread.messages.push(localMessage(thread.session.id, "Done", "azusa"));
+    expect(show()).toContain("mail-card");
+    const dismiss = { id: "new", expanded: false };
+    expect(show(dismiss)).not.toContain("mail-card");
+    expect(show({ ...dismiss, expanded: true }).match(/class="mail-card"/g)).toHaveLength(2);
+    thread.messages.push({ ...previous, id: "next" });
+    const multiple = show(dismiss);
+    expect(multiple.match(/class="mail-card"/g)).toHaveLength(2);
+    expect(multiple).toContain("+1");
+    thread.messages.push(localMessage(thread.session.id, "New question"));
+    expect(show()).not.toContain("mail-card");
+    expect(history(thread)).toContain("mail-card");
+  });
+  it("separates working signals from completed or blocked results and keeps the newest first", () => {
+    const thread = activityThread("google.gmail.list", "Denied", "mcp");
+    const blocked = thread.messages[0];
+    if (!blocked) throw new Error("Missing tool result");
+    thread.messages = [];
+    thread.status = "Using a tool";
+    expect(render(speaking, { thread })).toContain("<b>Using a tool</b><strong>Working</strong>");
+    thread.status = "Using mcp__tasks__GMAIL_FETCH_EMAILS";
+    expect(render(speaking, { thread })).toContain("<b>Gmail</b><strong>Working</strong>");
+    thread.status = "Using google.calendar.list";
+    expect(render(speaking, { thread })).toContain("<b>Calendar</b><strong>Working</strong>");
+    thread.status = "";
+    thread.messages.push(...activityThread("sandbox.exec", "Done", "mcp").messages,
+      { ...blocked, content: blocked.content.replace("(completed)", "(blocked)") });
+    const activity = callActivity(thread.messages, new Set(), undefined);
+    const html = render(speaking, { thread, activity });
+    expect(html).toContain('data-highlight="attention"');
+    expect(html).toContain("<strong>Blocked</strong>");
+    expect(html.indexOf("Denied")).toBeLessThan(html.indexOf("Computer"));
+    expect(html).not.toContain("mail-card");
+    expect(callActivity(thread.messages, new Set(), "approval", { id: blocked.id, expanded: false }))
+      .toMatchObject({ expanded: true, id: "approval" });
+  });
   it("disables the page card in Activity when the call cannot open a panel", () => {
-    vi.stubGlobal("window", { matchMedia: () => ({ matches: true }) });
     const page = { kind: "page", pageId: "list", title: "Packing", summary: "Tents", pinnedToToday: true, blockCount: 2 };
     const thread = activityThread("pages.create", JSON.stringify(page), "page_create");
-    const html = render({ ...speaking, phase: "listening" }, { thread });
+    const html = history(thread, { ...speaking, phase: "listening" });
     expect(html).toContain('<button type="button" class="page-card" disabled="">');
     expect(html).toContain("<strong>Packing</strong><small>Tents</small>");
     expect(html).not.toContain("<pre>");
   });
   it("keeps the original tool JSON inside closed technical details", () => {
-    vi.stubGlobal("window", { matchMedia: () => ({ matches: true }) });
     const output = JSON.stringify({ id: "internal-id", summary: "Two unread messages", count: 2 });
     const thread = activityThread("google.gmail.list", output, "mcp");
-    const html = render(speaking, { thread });
+    const html = history(thread);
     expect(html).toContain("Gmail");
     expect(html).toContain('class="badge good">completed');
     expect(html).toContain("<p>Two unread messages</p>");
@@ -291,25 +363,23 @@ describe("voice call UI", () => {
     ["sandbox.exec", 'Exit code: 0\n{"details":"internal"}', "Computer", "Exit code: 0"],
     ["task_queue.check_status", JSON.stringify({ message: '{"hidden":true}', note: "Ready" }), "Task queue · Check status", "Ready"]
   ] as const)("summarizes %s without printing nested output", (tool, output, label, summary) => {
-    vi.stubGlobal("window", { matchMedia: () => ({ matches: true }) });
     const thread = activityThread(tool, output, "mcp");
-    const visible = render(speaking, { thread }).split("<details>")[0];
+    const visible = history(thread).split("<details>")[0];
     expect(visible).toContain(label);
     expect(visible).toContain("<p>" + summary + "</p>");
     expect(visible).not.toMatch(/&quot;|internal/);
   });
   it("enables unanswered choices only while listening and idle", () => {
-    vi.stubGlobal("window", { matchMedia: () => ({ matches: true }) });
     const thread = previewGroup();
     const listening = { ...speaking, phase: "listening" as const };
     const disabled = 'class="choice-option" disabled';
-    expect(render(speaking, { thread })).toContain(disabled);
-    expect(render(listening, { thread, busy: true })).toContain(disabled);
-    const ready = render(listening, { thread });
+    expect(history(thread)).toContain(disabled);
+    expect(history(thread, listening, true)).toContain(disabled);
+    const ready = history(thread, listening);
     expect(ready).toContain("Which channels should the launch use?");
     expect(ready).not.toContain(disabled);
     thread.messages.push(localMessage(thread.session.id, "A: Blog and changelog"));
-    expect(render(listening, { thread })).toContain('data-settled="true"');
+    expect(history(thread, listening)).toContain('data-settled="true"');
   });
   it("offers a way out after microphone failure", () => {
     const html = render({ ...speaking, phase: "failed", error: "Permission denied" });
@@ -353,4 +423,51 @@ describe("composer dictation", () => {
     expect(insertTranscript("Hola", "Ana", 4, 4)).toEqual({ value: "Hola Ana", caret: 8 });
     expect(insertTranscript("x".repeat(MAX_MESSAGE_CHARS), "x", 0, 0)).toBeNull();
   });
+});
+
+it("names an app while working, then keeps its result ahead of Composio setup", () => {
+  const app = {
+    kind: "app", app: "github", appName: "GitHub", isChange: false, omitted: 0,
+    items: [{ title: "Roadmap", fields: [], status: "Open", person: "Ali" }]
+  };
+  const thread = activityThread("tasks.COMPOSIO_MULTI_EXECUTE_TOOL", JSON.stringify(app), "mcp");
+  const search = activityThread("tasks.COMPOSIO_SEARCH_TOOLS", "search", "mcp").messages;
+  const schema = activityThread("tasks.COMPOSIO_GET_TOOL_SCHEMAS", "schema", "mcp").messages;
+  expect(callActivity([...search, ...schema], new Set(), undefined).expanded).toBe(false);
+  thread.messages = [...search, ...thread.messages, ...schema];
+  const activity = callActivity(thread.messages, new Set(), undefined);
+  const show = () => render(speaking, { thread, activity });
+  thread.status = "Using GitHub";
+  expect(show()).toContain("<b>GitHub</b><strong>Working</strong>");
+  for (const status of ["Using Composio", "Reviewing tool output", ""]) {
+    thread.status = status;
+    const html = show();
+    expect(html).toContain("<b>GitHub</b><small>1 result</small><strong>Done</strong>");
+    expect(html).toContain("lucide-git-branch");
+    expect(html).toContain("Open · Ali");
+    expect(html).not.toMatch(/Search tools|Get tool schemas|call-tool/);
+  }
+  expect(activity.fresh).toHaveLength(1);
+});
+
+it("keeps a Composio approval above the in-progress app and prior results", () => {
+  const { approval } = sampleConversation();
+  const record = {
+    ...approval, actionKey: "mcp.tasks.COMPOSIO_MULTI_EXECUTE_TOOL",
+    parameters: {
+      target: { serverId: "tasks", toolName: "COMPOSIO_MULTI_EXECUTE_TOOL", method: "POST",
+        host: "connect.composio.dev", path: "/mcp", destination: "https://connect.composio.dev/mcp#POST" },
+      arguments: { tools: [{ tool_slug: "GITHUB_CREATE_AN_ISSUE", arguments: { title: "Verify recipients" } }] }
+    }
+  };
+  const thread = activityThread("tasks.COMPOSIO_MULTI_EXECUTE_TOOL", "Earlier result", "mcp");
+  thread.status = "Using GitHub";
+  const activity = callActivity(thread.messages, new Set(), record.id);
+  const html = render(speaking, { thread, activity, pending: [record] });
+  expect(html).toContain("<b>GitHub</b><strong>Needs your OK</strong>");
+  expect(html.match(/Needs your OK/g)).toHaveLength(1);
+  expect(html).toContain("<h3>GitHub · Create an issue</h3>");
+  expect(html.split("<details>")[0]).toContain("Verify recipients");
+  expect(html).not.toContain("<strong>Working</strong>");
+  expect(html.indexOf("Needs your OK")).toBeLessThan(html.indexOf("Earlier result"));
 });

@@ -18,7 +18,7 @@ import { SandboxExecCommandSchema } from "./sandbox.js";
 import { EffortSchema } from "./subscription.js";
 
 /** How many actions one bot turn may run. Each one is followed by another reply of the bot. */
-export const MAX_TOOL_ROUNDS = 3;
+export const MAX_TOOL_ROUNDS = 6;
 export const BOT_ACTION_FENCE = "requena-action";
 export const MAX_MERMAID_SOURCE_CHARS = 20_000;
 /** How many levels of bots may work for another bot. A helping bot can never involve a third one. */
