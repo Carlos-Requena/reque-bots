@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent } from "@requena-bots/shared";
 import { createVad, encodeWav, fromBase64, resample, toBase64 } from "./audio.js";
 import { createCall, createDictation, MAX_DICTATION_SECONDS, type CallState } from "./call.js";
 import { createPlayer, openMicrophone, type Player } from "./devices.js";
-import { callMood, voiceFor } from "./useVoice.js";
+import { callMood, preloadCallVoice, resolveCallVoiceCharacter, voiceFor } from "./useVoice.js";
 
 const RATE = 48_000;
 const frame = (amplitude: number, size = 2048) =>
@@ -104,6 +104,32 @@ function setup(options: { transcript?: string; events?: (onEvent: (e: ChatStream
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
+
+describe("call voice", () => {
+  const listing = (...ids: readonly string[]) => async () => ({
+    activeCharacter: "azusa",
+    characters: ids.map((id) => ({
+      id, displayName: id, rvcEnabled: false, fallbackDirectTtsEnabled: false, ready: true, detail: ""
+    }))
+  });
+
+  it("falls back to Azusa only for a Mio the Mac does not have", () => {
+    expect(resolveCallVoiceCharacter("mio", ["azusa"])).toBe("azusa");
+    expect(resolveCallVoiceCharacter("mio", ["azusa", "mio"])).toBe("mio");
+    expect(resolveCallVoiceCharacter("mio", null)).toBe("mio");
+    expect(resolveCallVoiceCharacter("mihari", ["azusa"])).toBe("mihari");
+  });
+
+  it("preloads the effective voice without waiting for the model or failing the call", async () => {
+    const switchVoiceCharacter = vi.fn(() => new Promise<never>(() => {}));
+    expect(await preloadCallVoice({ voiceCharacters: listing("azusa"), switchVoiceCharacter }, "mio")).toBe("azusa");
+    expect(switchVoiceCharacter).toHaveBeenCalledExactlyOnceWith("azusa");
+    const failing = vi.fn().mockRejectedValue(new Error("offline"));
+    expect(await preloadCallVoice({ voiceCharacters: failing, switchVoiceCharacter: failing }, "mio")).toBe("mio");
+    expect(await preloadCallVoice({}, "mihari")).toBe("mihari");
+    expect(await preloadCallVoice(null, "azusa")).toBe("azusa");
+  });
+});
 
 describe("voice call", () => {
   it("listens, transcribes, sends a voice turn, subtitles and speaks each sentence in order", async () => {

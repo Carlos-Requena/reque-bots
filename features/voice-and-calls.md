@@ -2,7 +2,9 @@
 
 ## Entry Points
 - **Contracts and reply format**: `packages/shared/src/voice.ts`
-- **Local engines**: `packages/providers/src/voice.ts`
+- **Local engines**: `packages/providers/src/voice.ts`, `packages/providers/src/voice-engine.ts`
+- **Characters and prompts on disk**: `packages/providers/src/voice-registry.ts`
+- **Speech and conversion providers**: `packages/providers/src/voice-providers.ts`
 - **Daemon routes**: `apps/daemon/src/voice-routes.ts`
 - **Prompt**: `packages/control-plane/src/prompt.ts`
 - **Client pipeline**: `apps/client/src/voice/audio.ts`, `apps/client/src/voice/devices.ts`, `apps/client/src/voice/call.ts`, `apps/client/src/voice/useVoice.ts`
@@ -20,11 +22,40 @@ Talk to a companion hands-free, or dictate a message, with speech recognised and
 
 | Companion | VOICEVOX voice | neutral / happy / shy / annoyed styles |
 | --- | --- | --- |
-| Azusa | 四国めたん | 2 / 0 / 36 / 6 |
+| Azusa | 春日部つむぎ, 雨晴はう | 8 / 8 / 10 / 8 |
 | Mihari | 九州そら | 16 / 15 / 19 / 18 |
 | Mahiro | あんこもん | 116 / 113 / 117 / 114 |
+| Mio | 春歌ナナ | 54 / 54 / 54 / 54 |
 
-Other 3D models use Azusa's voice.
+Azusa's base avoids whispered styles, because RVC needs a stable pitch. Other 3D models use Azusa's voice. A call with Mio falls back to Azusa only if the Mac's `characters.json` has no `mio`.
+
+## Characters and voice conversion
+
+`VoiceCharacterRegistry` reads `~/.requena-bots/voice/characters.json` (contract: `VoiceCharactersFileSchema`). Add or tune a character there; edits apply on the next request, without a restart. If the file does not exist, the daemon uses `DEFAULT_VOICE_CHARACTERS_FILE`: the four characters above with RVC off. If the file is broken, voice requests fail and the status says why.
+
+- `system_prompt_file` (normally `prompts/<id>.txt`) replaces the persona in the prompt and may hold tone examples. The emotion list, the `[JP]` and `[ES]` rules and the action block rule always follow it. Without that file, the bot uses `persona`.
+- Relative paths start at the folder of `characters.json`. Every path must stay inside that folder, links included.
+
+`speak()` picks one route per character:
+
+1. `fallback_direct_tts.enabled`: `GptSovitsTtsProvider` posts to `/tts` on your GPT-SoVITS server and returns its WAV. VOICEVOX and RVC are not used.
+2. Otherwise `VoicevoxTtsProvider` makes the base speech. If `rvc.enabled`, `RvcVoiceConverter` changes its timbre; if not, the base speech is returned untouched. Both speech providers implement `TTSProvider`, and the converter implements `VoiceConverter`.
+
+The converter talks to a persistent RVC worker: `GET /health`, `POST /load` with `character_id`, `pth_path` and `index_path` (empty if there is none), and `POST /convert` with the WAV as the body and the RVC settings in the query. This repository does not ship that worker yet. One queue runs every load and conversion. The model loads again only when the character, its files or the managed worker process change, or after a failure. If you restart your own `REQUENA_RVC_URL` server, the first phrase may fail before the model loads again.
+
+If RVC fails, the phrase fails with a clear error. With `REQUENA_RVC_FALLBACK_TO_BASE=1` the base voice plays instead, and the converter status reports it.
+
+| Variable | Use |
+| --- | --- |
+| `REQUENA_VOICE_CHARACTERS_FILE` | Another path for `characters.json` |
+| `REQUENA_RVC_URL` | An RVC worker that is already running; it wins over the command |
+| `REQUENA_RVC_COMMAND` | The executable to start on first use, with `--host 127.0.0.1 --port <port>`. No arguments; a relative path starts at `REQUENA_RVC_DIR` |
+| `REQUENA_RVC_DIR` | Working folder of that command |
+| `REQUENA_RVC_FALLBACK_TO_BASE` | `1` plays the base voice when RVC fails |
+
+RVC and GPT-SoVITS addresses must be `http://` on loopback, and redirects are refused, so audio cannot leave the Mac.
+
+`GET /api/voice/characters` lists each character with its readiness. `POST /api/voice/character` with `{ "character": "<id>" }` loads its model ahead of time; one caller may run one switch at a time. When a call starts, the client uses both without delaying the microphone.
 
 ## In chat
 
@@ -36,7 +67,7 @@ Other 3D models use Azusa's voice.
 
 ## Engines
 
-The daemon starts each engine on first use, on a free loopback port, in its own process group, with the provider environment allowlist. A crashed engine restarts on the next request, and closing the daemon stops both. `GET /api/voice/status` reports whether each one is installed and running. Defaults, overridable with `REQUENA_WHISPER_SERVER`, `REQUENA_WHISPER_MODEL` and `REQUENA_VOICEVOX_DIR`:
+The daemon starts each engine on first use, on a free loopback port, in its own process group, with the provider environment allowlist. A crashed engine restarts on the next request, and closing the daemon stops them. `GET /api/voice/status` reports whether each one is installed and running, plus the RVC converter and the active character. Defaults, overridable with `REQUENA_WHISPER_SERVER`, `REQUENA_WHISPER_MODEL` and `REQUENA_VOICEVOX_DIR`:
 
 - `whisper-server` from Homebrew `whisper-cpp`, with the model in `~/.requena-bots/voice/whisper/`.
 - The native VOICEVOX engine 0.26.2 for Apple Silicon in `~/.requena-bots/voice/voicevox/macos-arm64/`. No Docker is needed. Credit the voices as "VOICEVOX:<character>" wherever they are published.
@@ -49,10 +80,10 @@ Limits:
 - WAV uploads must be whole, untruncated PCM frames.
 - A call cuts an utterance at 30 s, pauses included. Dictation keeps at most 170 s.
 
-The client synthesises one sentence at a time, the next while the current one plays. Interrupt silences the reply and ignores the rest of its stream, but lets the daemon finish that turn. The next utterance waits for it instead of hitting a busy session. Ending the call aborts the stream. An engine that dies, even by a signal, restarts on the next request. Closing the daemon waits for both engines to exit, escalating from SIGTERM to SIGKILL. An action block in a voice reply is never spoken or subtitled.
+The client synthesises one sentence at a time, the next while the current one plays. Interrupt silences the reply and ignores the rest of its stream, but lets the daemon finish that turn. The next utterance waits for it instead of hitting a busy session. Ending the call aborts the stream. An engine that dies, even by a signal, restarts on the next request. Closing the daemon waits for its engines to exit, escalating from SIGTERM to SIGKILL. An action block in a voice reply is never spoken or subtitled.
 
 ## Verification
 
 `apps/client/src/VoiceCall.test.tsx` checks the saved model, the companion's emotion, speech-pause and approval signals, subtitles, microphone states, activity, setup hints and draft insertion. On iPhone, check both themes, the keyboard and safe areas. On desktop, tab through the call and press Escape to return focus to chat.
 
-Run `pnpm check`. `packages/shared/src/voice.test.ts` streams replies in several chunk sizes. `packages/providers/src/voice.test.ts` starts stand-in engines, transcribes and synthesises, and checks that they stop. `apps/daemon/src/voice-routes.test.ts` covers authentication, size limits and error mapping. `apps/client/src/voice/voice.test.ts` drives a whole call with fakes, including mute, empty transcripts and interruption. For a live check, start a daemon with a scratch database, call `/api/voice/speak` for each companion, convert the WAV to 16 kHz and transcribe it back. Microphone capture inside the Tauri app and on iPhone must be checked by hand.
+Run `pnpm check`. `packages/shared/src/voice.test.ts` streams replies in several chunk sizes. `packages/providers/src/voice.test.ts` starts stand-in engines, transcribes and synthesises, and checks that they stop. It also covers `characters.json`, prompts, RVC and GPT-SoVITS with fake servers. `apps/daemon/src/voice-routes.test.ts` covers authentication, size limits and error mapping. `apps/client/src/voice/voice.test.ts` drives a whole call with fakes, including mute, empty transcripts and interruption. For a live check, start a daemon with a scratch database, call `/api/voice/speak` for each companion, convert the WAV to 16 kHz and transcribe it back. Microphone capture inside the Tauri app and on iPhone must be checked by hand.

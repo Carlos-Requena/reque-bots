@@ -1,8 +1,13 @@
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { createVoiceEngines, readWav, VoiceError } from "./voice.js";
+import { DEFAULT_VOICE_CHARACTERS_FILE, type VoiceCharacterConfig } from "@requena-bots/shared";
+import { createVoiceEngines, defaultVoiceConfig, readWav, VoiceError, type VoiceEngineConfig } from "./voice.js";
+import { assertLoopbackHttpUrl } from "./voice-providers.js";
+import { VoiceCharacterRegistry } from "./voice-registry.js";
 
 function wav(sampleRate: number, seconds: number, channels = 1) {
   const samples = Math.round(sampleRate * seconds);
@@ -101,11 +106,12 @@ describe("local voice engines", () => {
   });
   afterAll(() => engines.dispose());
 
-
   it("reports readiness without starting anything", () => {
     expect(engines.status()).toEqual({
       transcription: { ready: true, detail: "Starts on first use" },
-      speech: { ready: true, detail: "Starts on first use" }
+      speech: { ready: true, detail: "Starts on first use" },
+      converter: { ready: true, detail: "Passthrough (RVC disabled)" },
+      activeCharacter: "azusa"
     });
     const missing = createVoiceEngines({ whisperServer, whisperModel: join(root, "none.bin"), voicevoxDir: root, startTimeoutMs: 1, requestTimeoutMs: 1 });
     const status = missing.status();
@@ -159,5 +165,310 @@ describe("local voice engines", () => {
     const missing = createVoiceEngines({ whisperServer, whisperModel: join(root, "none.bin"), voicevoxDir: root, startTimeoutMs: 1, requestTimeoutMs: 1 });
     await expect(missing.transcribe(wav(16000, 1), "auto")).rejects.toMatchObject({ kind: "unavailable" });
     await expect(missing.speak("はい", "mihari", "happy")).rejects.toMatchObject({ kind: "unavailable" });
+  });
+});
+
+interface Hit {
+  readonly path: string;
+  readonly query: URLSearchParams;
+  readonly body: Buffer;
+}
+
+interface Answer {
+  readonly status?: number;
+  readonly body?: Uint8Array | string;
+  readonly location?: string;
+}
+
+async function fakeServer(answer: (hit: Hit) => Answer | Promise<Answer>) {
+  const hits: Hit[] = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const hit = { path: url.pathname, query: url.searchParams, body: Buffer.concat(chunks) };
+      hits.push(hit);
+      void Promise.resolve(answer(hit)).then(({ status = 200, body = "{}", location }) => {
+        if (location) res.setHeader("location", location);
+        res.statusCode = status;
+        res.end(body);
+      });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers.push(() => server.close());
+  return { hits, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+const servers: (() => void)[] = [];
+afterAll(() => servers.forEach((close) => close()));
+
+const baseWav = Buffer.from(fakeWav, "base64");
+const rvcWav = wav(40000, 1);
+
+describe("modular characters", () => {
+  let folders = 0;
+  const disposals: (() => Promise<void>)[] = [];
+  afterAll(async () => {
+    await Promise.all(disposals.map((dispose) => dispose()));
+  });
+
+  function folder() {
+    const dir = join(root, `characters-${folders++}`);
+    mkdirSync(join(dir, "prompts"), { recursive: true });
+    for (const id of ["azusa", "mihari"]) {
+      writeFileSync(join(dir, `${id}.pth`), "model");
+      writeFileSync(join(dir, `${id}.index`), "index");
+    }
+    return { dir, file: join(dir, "characters.json") };
+  }
+
+  function character(id: "azusa" | "mihari", patch: Partial<VoiceCharacterConfig> = {}): VoiceCharacterConfig {
+    const config = DEFAULT_VOICE_CHARACTERS_FILE.characters[id];
+    if (!config) throw new Error("missing default");
+    const rvc = { ...config.rvc, enabled: true, pth_path: `./${id}.pth`, index_path: `./${id}.index` };
+    return { ...config, rvc, ...patch };
+  }
+
+  const directTts = (endpoint: string): Partial<VoiceCharacterConfig> => ({
+    fallback_direct_tts: { enabled: true, engine: "gpt-sovits", endpoint, ref_audio_path: "./ref.wav", prompt_text: "ねえ", prompt_lang: "ja" }
+  });
+
+  function write(file: string, characters: Record<string, unknown>, active_character = "azusa") {
+    writeFileSync(file, JSON.stringify({ active_character, characters }));
+  }
+
+  function open(file: string, extra: Partial<VoiceEngineConfig> = {}) {
+    const engines = createVoiceEngines({
+      whisperServer, whisperModel: model, voicevoxDir, startTimeoutMs: 15_000, requestTimeoutMs: 5_000, charactersFile: file, ...extra
+    });
+    disposals.push(() => engines.dispose());
+    return engines;
+  }
+
+  const rvcAnswer = ({ path }: Hit) => ({ body: path === "/convert" ? rvcWav : "{}" });
+
+  it("loads the model once and converts each VOICEVOX phrase with the configured parameters", async () => {
+    const { dir, file } = folder();
+    write(file, { azusa: character("azusa") });
+    const rvc = await fakeServer(rvcAnswer);
+    const engines = open(file, { rvcUrl: rvc.url + "/" });
+    expect((await engines.speak("はい。", "azusa", "neutral")).durationMs).toBe(1000);
+    const second = await engines.speak("もう。", "azusa", "shy");
+    expect(Buffer.from(second.wav).equals(Buffer.from(rvcWav))).toBe(true);
+    expect(rvc.hits.map(({ path }) => path)).toEqual(["/load", "/convert", "/convert"]);
+    expect(JSON.parse(rvc.hits[0]?.body.toString() ?? "")).toEqual({
+      character_id: "azusa", pth_path: join(dir, "azusa.pth"), index_path: join(dir, "azusa.index")
+    });
+    expect(rvc.hits[1]?.body.equals(baseWav)).toBe(true);
+    expect(Object.fromEntries(rvc.hits[1]?.query ?? [])).toEqual({
+      f0_method: "rmvpe", f0_up_key: "2", index_rate: "0.65", protect: "0.33", filter_radius: "3", rms_mix_rate: "0.25"
+    });
+    expect(engines.status()).toMatchObject({ converter: { ready: true }, activeCharacter: "azusa" });
+  }, 20_000);
+
+  it("reloads for another character and never overlaps concurrent work, even after a failure", async () => {
+    const { file } = folder();
+    write(file, { azusa: character("azusa"), mihari: character("mihari") });
+    let running = 0;
+    let peak = 0;
+    let loaded = "";
+    let fail = true;
+    const mixed: string[] = [];
+    const rvc = await fakeServer(async (hit) => {
+      peak = Math.max(peak, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      running--;
+      if (hit.path === "/load") {
+        if (fail) {
+          fail = false;
+          return { status: 500 };
+        }
+        loaded = (JSON.parse(hit.body.toString()) as { character_id: string }).character_id;
+      } else mixed.push(`${loaded}:${hit.query.get("f0_up_key")}`);
+      return rvcAnswer(hit);
+    });
+    const engines = open(file, { rvcUrl: rvc.url });
+    await expect(engines.switchCharacter("azusa")).rejects.toMatchObject({ kind: "engine" });
+    expect(engines.status().converter).toMatchObject({ ready: false });
+    expect(await engines.switchCharacter("azusa")).toMatchObject({ activeCharacter: "azusa", converter: { ready: true } });
+    await Promise.all([
+      engines.speak("一。", "azusa", "neutral"),
+      engines.switchCharacter("mihari"),
+      engines.speak("二。", "mihari", "neutral"),
+      engines.speak("三。", "azusa", "neutral")
+    ]);
+    expect(peak).toBe(1);
+    expect(new Set(mixed)).toEqual(new Set(["azusa:2", "mihari:0"]));
+    expect(mixed).toHaveLength(3);
+  }, 20_000);
+
+  it("returns the VOICEVOX audio untouched while RVC is off", async () => {
+    const { file } = folder();
+    const azusa = character("azusa");
+    write(file, { azusa: { ...azusa, rvc: { ...azusa.rvc, enabled: false } } });
+    const rvc = await fakeServer(rvcAnswer);
+    const engines = open(file, { rvcUrl: rvc.url });
+    expect((await engines.switchCharacter("azusa")).converter).toEqual({ ready: true, detail: "Passthrough (RVC disabled)" });
+    const spoken = await engines.speak("はい。", "azusa", "happy");
+    expect(baseWav.equals(spoken.wav)).toBe(true);
+    expect(rvc.hits).toEqual([]);
+  }, 20_000);
+
+  it("speaks directly through GPT-SoVITS without VOICEVOX or RVC", async () => {
+    const { dir, file } = folder();
+    const direct = await fakeServer(() => ({ body: rvcWav }));
+    const rvc = await fakeServer(rvcAnswer);
+    write(file, { azusa: character("azusa", directTts(direct.url)) });
+    const engines = open(file, { rvcUrl: rvc.url, voicevoxDir: join(root, "nowhere") });
+    expect((await engines.switchCharacter("azusa")).converter.ready).toBe(true);
+    expect((await engines.speak("はい。", "azusa", "happy")).durationMs).toBe(1000);
+    expect(direct.hits.map(({ path }) => path)).toEqual(["/tts"]);
+    expect(JSON.parse(direct.hits[0]?.body.toString() ?? "")).toEqual({
+      text: "はい。", text_lang: "ja", ref_audio_path: join(dir, "ref.wav"), prompt_text: "ねえ", prompt_lang: "ja"
+    });
+    expect(rvc.hits).toEqual([]);
+    expect(engines.characters().characters[0]).toMatchObject({ fallbackDirectTtsEnabled: true, ready: true });
+  });
+
+  it("fails loudly when RVC fails, unless the owner allows the base voice", async () => {
+    const { file } = folder();
+    write(file, { azusa: character("azusa") });
+    const broken = await fakeServer(({ path }) => (path === "/load" ? {} : { status: 500 }));
+    const strict = open(file, { rvcUrl: broken.url });
+    await expect(strict.speak("はい。", "azusa", "neutral")).rejects.toMatchObject({ kind: "engine", message: "RVC answered 500." });
+    const garbled = await fakeServer(() => ({ body: "not a wav" }));
+    await expect(open(file, { rvcUrl: garbled.url }).speak("はい。", "azusa", "neutral")).rejects.toMatchObject({ kind: "engine" });
+    await expect(open(file).speak("はい。", "azusa", "neutral")).rejects.toMatchObject({ kind: "unavailable" });
+
+    const lenient = open(file, { rvcUrl: broken.url, rvcFallbackToBase: true });
+    const spoken = await lenient.speak("はい。", "azusa", "neutral");
+    expect(baseWav.equals(spoken.wav)).toBe(true);
+    expect(spoken.durationMs).toBe(500);
+    expect(lenient.status().converter).toEqual({ ready: false, detail: "Playing the base voice without RVC: RVC answered 500." });
+  }, 20_000);
+
+  it("requires the model files before calling the worker", async () => {
+    const { dir, file } = folder();
+    write(file, { azusa: character("azusa") });
+    rmSync(join(dir, "azusa.index"));
+    const rvc = await fakeServer(rvcAnswer);
+    const engines = open(file, { rvcUrl: rvc.url });
+    await expect(engines.switchCharacter("azusa")).rejects.toMatchObject({ kind: "unavailable" });
+    expect(engines.characters().characters[0]).toMatchObject({ ready: false, rvcEnabled: true });
+    expect(rvc.hits).toEqual([]);
+  });
+
+  it("starts a managed worker, and loads the model again after it crashes", async () => {
+    const { dir, file } = folder();
+    write(file, { azusa: character("azusa") });
+    const log = join(dir, "worker.log");
+    const command = script(
+      join(dir, "fake-rvc"),
+      `${port}
+let loaded = false;
+require("node:http").createServer((req, res) => {
+  req.resume().on("end", () => {
+    const path = req.url.split("?")[0];
+    if (path !== "/health") require("node:fs").appendFileSync(${JSON.stringify(log)}, path + "\\n");
+    if (path === "/load") loaded = true;
+    if (path === "/convert" && !loaded) res.statusCode = 409;
+    res.end(path === "/convert" ? Buffer.from("${fakeWav}", "base64") : "{}");
+  });
+}).listen(port, "127.0.0.1");`
+    );
+    const engines = open(file, { rvcCommand: "./fake-rvc", rvcDir: dir });
+    expect(engines.status().converter).toEqual({ ready: true, detail: "Starts on first use" });
+    await engines.speak("一。", "azusa", "neutral");
+    expect(engines.status().converter?.detail).toBe("Running");
+    const { execFileSync } = await import("node:child_process");
+    execFileSync("pkill", ["-KILL", "-f", command]);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await engines.speak("二。", "azusa", "neutral");
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["/load", "/convert", "/load", "/convert"]);
+  }, 30_000);
+
+  it("refuses engines that are not on this Mac and redirects to other servers", async () => {
+    expect(assertLoopbackHttpUrl("http://localhost:9876/api/", "RVC")).toBe("http://localhost:9876/api");
+    expect(assertLoopbackHttpUrl("http://[::1]:9876", "RVC")).toBe("http://[::1]:9876");
+    for (const url of ["http://192.168.1.4:9876", "https://127.0.0.1", "http://127.0.0.1.evil.test", "http://127.0.0.1@evil.test", "nope"])
+      expect(() => assertLoopbackHttpUrl(url, "RVC")).toThrow(VoiceError);
+    const { file } = folder();
+    write(file, { azusa: character("azusa"), mihari: character("mihari", directTts("http://example.com")) });
+    const engines = open(file, { rvcUrl: "http://example.com" });
+    expect(engines.status().converter).toMatchObject({ ready: false });
+    await expect(engines.speak("はい。", "azusa", "neutral")).rejects.toThrow(/on this Mac/);
+    await expect(engines.speak("はい。", "mihari", "neutral")).rejects.toThrow(/on this Mac/);
+    expect(engines.characters().characters.map(({ ready }) => ready)).toEqual([false, false]);
+    const other = await fakeServer(rvcAnswer);
+    const redirecting = await fakeServer(({ path }) => ({ status: 307, location: other.url + path }));
+    await expect(open(file, { rvcUrl: redirecting.url }).switchCharacter("azusa")).rejects.toMatchObject({ kind: "unavailable" });
+    expect(other.hits).toEqual([]);
+  }, 20_000);
+
+  it("rejects paths that leave the characters folder", () => {
+    const { dir, file } = folder();
+    const outside = join(root, "outside.pth");
+    writeFileSync(outside, "model");
+    symlinkSync(outside, join(dir, "link.pth"));
+    symlinkSync(root, join(dir, "up"));
+    symlinkSync(join(root, "missing"), join(dir, "dangling"));
+    const azusa = character("azusa");
+    for (const pth_path of ["../outside.pth", outside, "./link.pth", "./up/not-yet.pth", "./dangling"]) {
+      write(file, { azusa: { ...azusa, rvc: { ...azusa.rvc, pth_path } } });
+      expect(() => new VoiceCharacterRegistry(file).load(), pth_path).toThrow(VoiceError);
+    }
+    write(file, { azusa: { ...azusa, system_prompt_file: "../secret.txt" } });
+    expect(() => new VoiceCharacterRegistry(file).loadPrompt("azusa")).toThrow(/must stay inside/);
+    write(file, { azusa: { ...azusa, rvc: { ...azusa.rvc, pth_path: join(dir, "..not-up", "a.pth") } } });
+    expect(new VoiceCharacterRegistry(file).get("azusa")?.pthPath).toBe(join(dir, "..not-up", "a.pth"));
+  });
+
+  it("serves the built-in characters without a file but reports a broken one", async () => {
+    const { file } = folder();
+    const engines = open(file);
+    expect(engines.characters()).toMatchObject({ activeCharacter: "azusa" });
+    expect(engines.characters().characters.map(({ id, ready }) => [id, ready])).toEqual(
+      ["azusa", "mihari", "mahiro", "mio"].map((id) => [id, true])
+    );
+    await expect(engines.speak("はい。", "constructor", "neutral")).rejects.toMatchObject({ kind: "unavailable" });
+    for (const broken of ["{", JSON.stringify({ active_character: "azusa", characters: {} })]) {
+      writeFileSync(file, broken);
+      expect(() => engines.characters()).toThrow(VoiceError);
+      await expect(engines.speak("はい。", "azusa", "neutral")).rejects.toMatchObject({ kind: "engine" });
+      expect(engines.status()).toMatchObject({ transcription: { ready: true }, speech: { ready: false }, converter: { ready: false } });
+    }
+  });
+
+  it("applies edits to characters.json and prompts without a restart", () => {
+    const { dir, file } = folder();
+    write(file, { azusa: character("azusa") });
+    const engines = open(file);
+    expect(engines.resolvePrompt("azusa")).toEqual({
+      displayName: "Azusa Nakano (中野梓)",
+      personaPrompt: DEFAULT_VOICE_CHARACTERS_FILE.characters.azusa?.persona
+    });
+    expect(engines.resolvePrompt("megumin")).toBeUndefined();
+    const prompt = join(dir, "prompts", "azusa.txt");
+    writeFileSync(prompt, "Primera.\n");
+    expect(engines.resolvePrompt("azusa")?.personaPrompt).toBe("Primera.");
+    writeFileSync(prompt, "Segunda.\n");
+    expect(engines.resolvePrompt("azusa")?.personaPrompt).toBe("Segunda.");
+    write(file, { azusa: character("azusa", { display_name: "Azu-nyan" }) });
+    utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+    expect(engines.resolvePrompt("azusa")?.displayName).toBe("Azu-nyan");
+  });
+
+  it("reads its settings from the environment", () => {
+    expect(defaultVoiceConfig({ HOME: "/home/x" })).toMatchObject({
+      charactersFile: "/home/x/.requena-bots/voice/characters.json", rvcUrl: undefined, rvcFallbackToBase: false
+    });
+    expect(defaultVoiceConfig({
+      REQUENA_VOICE_CHARACTERS_FILE: "/v/c.json", REQUENA_RVC_URL: "http://127.0.0.1:9876",
+      REQUENA_RVC_COMMAND: "run", REQUENA_RVC_DIR: "/v/rvc", REQUENA_RVC_FALLBACK_TO_BASE: "1"
+    })).toMatchObject({
+      charactersFile: "/v/c.json", rvcUrl: "http://127.0.0.1:9876", rvcCommand: "run", rvcDir: "/v/rvc", rvcFallbackToBase: true
+    });
   });
 });

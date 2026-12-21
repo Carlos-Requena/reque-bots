@@ -139,6 +139,7 @@ import {
   type ToolActionDescriptor,
   type TriggerPageActionRequest,
   type VaultSecretMetadata,
+  type VoiceCharacterId,
   type WebhookAccepted
 } from "@requena-bots/shared";
 import {
@@ -247,6 +248,7 @@ import {
  * private file beside the database. `allowStdioMcpServers` is off by default, because a stdio MCP
  * server is a local command that runs outside every sandbox. `sandboxExecutor` runs the scripts of
  * `code` routines and the approved commands of bots; without it, both fail closed.
+ * `resolveVoicePrompt` supplies the owner's name and persona for a voice character.
  *
  * `egressTransport` and `egressResolver` replace the network and DNS in tests. Every resolved
  * address is still checked before the transport runs. `allowLoopbackEgressForTests` lets MCP
@@ -266,6 +268,9 @@ export interface DurableControlPlaneOptions {
   readonly mcpTransport?: McpTransport;
   readonly allowLoopbackEgressForTests?: boolean;
   readonly sandboxExecutor?: SandboxExecutor;
+  readonly resolveVoicePrompt?: (
+    character: VoiceCharacterId
+  ) => { readonly displayName?: string; readonly personaPrompt?: string } | undefined;
 }
 
 /**
@@ -591,6 +596,7 @@ export class DurableControlPlane {
   private readonly compactor: ConversationCompactor | undefined;
   private readonly captureShellExcerpts: boolean;
   private readonly resolveWorkingDirectory: ((bot: BotProfile) => string) | undefined;
+  private readonly resolveVoicePrompt: DurableControlPlaneOptions["resolveVoicePrompt"];
   private readonly workflows: WorkflowEngine;
   private readonly vault: SecretVault;
   private readonly credentialProxy: VaultCredentialProxy;
@@ -627,6 +633,7 @@ export class DurableControlPlane {
     this.compactor = options.compactor;
     this.captureShellExcerpts = options.captureShellExcerpts ?? false;
     this.resolveWorkingDirectory = options.resolveWorkingDirectory;
+    this.resolveVoicePrompt = options.resolveVoicePrompt;
     this.workflows = new WorkflowEngine({
       store: this.store,
       lease: this.lease,
@@ -3285,6 +3292,7 @@ export class DurableControlPlane {
   }
 
   private renderPrompt(turn: ActiveTurn, window: PromptWindow, canAct: boolean): TurnPrompt {
+    const voiceCharacter = turn.collaborationDepth > 0 ? undefined : turn.voice?.character;
     return buildTurnPrompt({
       ...window,
       bot: turn.bot,
@@ -3297,7 +3305,9 @@ export class DurableControlPlane {
       availableActions: canAct
         ? this.actions.describeActions(turn.bot, turn.collaborationDepth)
         : undefined,
-      voiceCharacter: turn.collaborationDepth > 0 ? undefined : turn.voice?.character
+      voiceCharacter,
+      voicePersonaPrompt:
+        voiceCharacter === undefined ? undefined : this.resolveVoicePrompt?.(voiceCharacter)
     });
   }
 

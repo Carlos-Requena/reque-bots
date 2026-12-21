@@ -27,8 +27,93 @@ export function voiceStyleForEmotion(emotion: AvatarEmotion): VoiceEmotion {
   return VOICE_STYLE_OF[emotion];
 }
 
-export const VoiceCharacterIdSchema = z.enum(["azusa", "mihari", "mahiro"]);
+/** Id of a companion voice in `characters.json`. */
+export const VoiceCharacterIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(40)
+  .regex(/^[a-z0-9-]+$/, "Use lowercase letters, numbers or hyphens for voice character ids.");
 export type VoiceCharacterId = z.infer<typeof VoiceCharacterIdSchema>;
+
+const StyleIdSchema = z.number().int().nonnegative();
+
+export const VoiceTtsBaseConfigSchema = z
+  .object({
+    engine: z.literal("voicevox"),
+    styles: z
+      .object({ neutral: StyleIdSchema, happy: StyleIdSchema, shy: StyleIdSchema, annoyed: StyleIdSchema })
+      .strict(),
+    speed: z.number().min(0.5).max(2.0),
+    pitch: z.number().min(-0.5).max(0.5),
+    intonation: z.number().min(0).max(2.0)
+  })
+  .strict();
+export type VoiceTtsBaseConfig = z.infer<typeof VoiceTtsBaseConfigSchema>;
+
+export const RvcF0MethodSchema = z.enum(["rmvpe", "fcpe", "pm", "harvest", "crepe"]);
+export type RvcF0Method = z.infer<typeof RvcF0MethodSchema>;
+
+export const RvcCharacterConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    model_source: z.string().max(240).optional(),
+    pth_path: z.string().max(500).default(""),
+    index_path: z.string().max(500).optional(),
+    f0_method: RvcF0MethodSchema.default("rmvpe"),
+    f0_up_key: z.number().int().min(-24).max(24).default(0),
+    index_rate: z.number().min(0).max(1).default(0.65),
+    protect: z.number().min(0).max(0.5).default(0.33),
+    filter_radius: z.number().int().min(0).max(7).default(3),
+    rms_mix_rate: z.number().min(0).max(1).default(0.25)
+  })
+  .strict();
+export type RvcCharacterConfig = z.infer<typeof RvcCharacterConfigSchema>;
+
+export const FallbackDirectTtsConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    engine: z.literal("gpt-sovits"),
+    model_source: z.string().max(240).optional(),
+    endpoint: z.string().min(1).max(300),
+    ref_audio_path: z.string().max(500).default(""),
+    prompt_text: z.string().max(1000).default(""),
+    prompt_lang: z.enum(["ja", "en", "zh", "ko"]).default("ja")
+  })
+  .strict();
+export type FallbackDirectTtsConfig = z.infer<typeof FallbackDirectTtsConfigSchema>;
+
+export const VoiceCharacterConfigSchema = z
+  .object({
+    display_name: z.string().trim().min(1).max(120),
+    series: z.string().trim().max(120).optional(),
+    language: z.string().trim().min(1).max(16).default("ja"),
+    persona: z.string().max(2000).optional(),
+    tts_base: VoiceTtsBaseConfigSchema,
+    rvc: RvcCharacterConfigSchema,
+    fallback_direct_tts: FallbackDirectTtsConfigSchema.optional(),
+    emotions: z.array(VoiceEmotionSchema).min(1).default(["neutral", "happy", "shy", "annoyed"]),
+    system_prompt_file: z.string().max(500).optional()
+  })
+  .strict();
+export type VoiceCharacterConfig = z.infer<typeof VoiceCharacterConfigSchema>;
+
+/** The owner's `characters.json`. Relative paths in it start at the folder that holds the file. */
+export const VoiceCharactersFileSchema = z
+  .object({
+    active_character: VoiceCharacterIdSchema,
+    characters: z.record(VoiceCharacterIdSchema, VoiceCharacterConfigSchema)
+  })
+  .strict()
+  .refine((data) => Object.keys(data.characters).length > 0, {
+    message: "Define at least one character.",
+    path: ["characters"]
+  })
+  .refine((data) => Object.hasOwn(data.characters, data.active_character), {
+    message: "The active character is not defined.",
+    path: ["active_character"]
+  });
+export type VoiceCharactersFile = z.infer<typeof VoiceCharactersFileSchema>;
 
 export const TranscribeLanguageSchema = z.enum(["auto", "es", "en", "ja"]);
 export type TranscribeLanguage = z.infer<typeof TranscribeLanguageSchema>;
@@ -68,14 +153,46 @@ export const SpeakResponseSchema = z
   .strict();
 export type SpeakResponse = z.infer<typeof SpeakResponseSchema>;
 
-const EngineStatusSchema = z
+export const EngineStatusSchema = z
   .object({ ready: z.boolean(), detail: z.string().max(300) })
   .strict();
+export type EngineStatus = z.infer<typeof EngineStatusSchema>;
 
 export const VoiceStatusSchema = z
-  .object({ transcription: EngineStatusSchema, speech: EngineStatusSchema })
+  .object({
+    transcription: EngineStatusSchema,
+    speech: EngineStatusSchema,
+    converter: EngineStatusSchema.optional(),
+    activeCharacter: VoiceCharacterIdSchema.optional()
+  })
   .strict();
 export type VoiceStatus = z.infer<typeof VoiceStatusSchema>;
+
+export const VoiceCharacterSummarySchema = z
+  .object({
+    id: VoiceCharacterIdSchema,
+    displayName: z.string(),
+    series: z.string().optional(),
+    rvcEnabled: z.boolean(),
+    fallbackDirectTtsEnabled: z.boolean(),
+    ready: z.boolean(),
+    detail: z.string().max(300)
+  })
+  .strict();
+export type VoiceCharacterSummary = z.infer<typeof VoiceCharacterSummarySchema>;
+
+export const VoiceCharactersResponseSchema = z
+  .object({ activeCharacter: VoiceCharacterIdSchema, characters: z.array(VoiceCharacterSummarySchema) })
+  .strict();
+export type VoiceCharactersResponse = z.infer<typeof VoiceCharactersResponseSchema>;
+
+export const SwitchVoiceCharacterRequestSchema = z.object({ character: VoiceCharacterIdSchema }).strict();
+export type SwitchVoiceCharacterRequest = z.infer<typeof SwitchVoiceCharacterRequestSchema>;
+
+export const SwitchVoiceCharacterResponseSchema = z
+  .object({ activeCharacter: VoiceCharacterIdSchema, converter: EngineStatusSchema })
+  .strict();
+export type SwitchVoiceCharacterResponse = z.infer<typeof SwitchVoiceCharacterResponseSchema>;
 
 /** Asks the bot to answer in the spoken `[EMOTION]` / `[JP]` / `[ES]` format for one character. */
 export const VoiceReplyRequestSchema = z.object({ character: VoiceCharacterIdSchema }).strict();
@@ -84,6 +201,7 @@ export type VoiceReplyRequest = z.infer<typeof VoiceReplyRequestSchema>;
 export interface VoiceCharacter {
   readonly id: VoiceCharacterId;
   readonly name: string;
+  readonly series: string;
   readonly persona: string;
   readonly styles: Readonly<Record<VoiceEmotion, number>>;
   readonly speed: number;
@@ -91,21 +209,23 @@ export interface VoiceCharacter {
   readonly intonation: number;
 }
 
-/** Spoken personas. `styles` are VOICEVOX style ids for each emotion. */
-export const VOICE_CHARACTERS: Readonly<Record<VoiceCharacterId, VoiceCharacter>> = {
+/** Built-in spoken personas. `styles` are VOICEVOX style ids for each emotion. */
+export const VOICE_CHARACTERS: Readonly<Record<"azusa" | "mihari" | "mahiro" | "mio", VoiceCharacter>> = {
   azusa: {
     id: "azusa",
     name: "Azusa Nakano (中野梓)",
+    series: "K-On!",
     persona:
       "Polite but close, a little serious when it matters and somewhat shy when praised. A dedicated guitarist who keeps the group practising.",
-    styles: { neutral: 2, happy: 0, shy: 36, annoyed: 6 },
-    speed: 1.05,
-    pitch: 0.02,
+    styles: { neutral: 8, happy: 8, shy: 10, annoyed: 8 },
+    speed: 1.04,
+    pitch: 0.0,
     intonation: 1.15
   },
   mihari: {
     id: "mihari",
     name: "Mihari Oyama (緒山みはり)",
+    series: "Onimai",
     persona:
       "A cheerful, quick-witted young scientist who teases kindly, explains things clearly and gets excited about experiments.",
     styles: { neutral: 16, happy: 15, shy: 19, annoyed: 18 },
@@ -116,20 +236,87 @@ export const VOICE_CHARACTERS: Readonly<Record<VoiceCharacterId, VoiceCharacter>
   mahiro: {
     id: "mahiro",
     name: "Mahiro Oyama (緒山まひろ)",
+    series: "Onimai",
     persona:
       "Laid-back and a bit lazy, honest about it, easily flustered, but genuinely helpful once engaged. Loves games.",
     styles: { neutral: 116, happy: 113, shy: 117, annoyed: 114 },
     speed: 1.0,
     pitch: 0.04,
     intonation: 1.1
+  },
+  mio: {
+    id: "mio",
+    name: "Mio Akiyama (秋山澪)",
+    series: "K-On!",
+    persona:
+      "Calm, responsible and thoughtful, but shy and easily scared or embarrassed. A bassist who writes lyrics and looks after her friends.",
+    styles: { neutral: 54, happy: 54, shy: 54, annoyed: 54 },
+    speed: 1.0,
+    pitch: 0.0,
+    intonation: 1.1
   }
 };
 
-/** Prompt rules that make a bot reply in the spoken format for `character`. */
-export function voiceReplyInstructions(character: VoiceCharacterId): string {
-  const voice = VOICE_CHARACTERS[character];
+function defaultCharacterConfig(
+  voice: VoiceCharacter,
+  rvc: { readonly pth: string; readonly index?: string; readonly f0UpKey?: number }
+): VoiceCharacterConfig {
+  const models = `./models/rvc/${voice.id}`;
+  return VoiceCharacterConfigSchema.parse({
+    display_name: voice.name,
+    series: voice.series,
+    persona: voice.persona,
+    tts_base: {
+      engine: "voicevox",
+      styles: voice.styles,
+      speed: voice.speed,
+      pitch: voice.pitch,
+      intonation: voice.intonation
+    },
+    rvc: {
+      enabled: false,
+      pth_path: `${models}/${rvc.pth}`,
+      ...(rvc.index === undefined ? {} : { index_path: `${models}/${rvc.index}` }),
+      f0_up_key: rvc.f0UpKey ?? 0
+    },
+    system_prompt_file: `./prompts/${voice.id}.txt`
+  });
+}
+
+/** The characters used until the owner writes a `characters.json`. RVC stays off because it needs downloaded models. */
+export const DEFAULT_VOICE_CHARACTERS_FILE: VoiceCharactersFile = {
+  active_character: "azusa",
+  characters: {
+    azusa: defaultCharacterConfig(VOICE_CHARACTERS.azusa, {
+      pth: "AzusaNakano.pth",
+      index: "added_IVF_AzusaNakano.index",
+      f0UpKey: 2
+    }),
+    mihari: defaultCharacterConfig(VOICE_CHARACTERS.mihari, { pth: "mihari.pth" }),
+    mahiro: defaultCharacterConfig(VOICE_CHARACTERS.mahiro, { pth: "mahiro.pth" }),
+    mio: defaultCharacterConfig(VOICE_CHARACTERS.mio, { pth: "mio.pth" })
+  }
+};
+
+function builtInVoice(character: VoiceCharacterId): VoiceCharacter | undefined {
+  return Object.values(VOICE_CHARACTERS).find((voice) => voice.id === character);
+}
+
+/**
+ * Prompt rules that make a bot reply in the spoken format for `character`. `override` replaces the
+ * built-in name and persona, which may include tone examples. The format rules always follow it.
+ */
+export function voiceReplyInstructions(
+  character: VoiceCharacterId,
+  override?: { readonly displayName?: string; readonly personaPrompt?: string }
+): string {
+  const voice = builtInVoice(character);
+  const intro = `This turn is a voice call. Speak as ${override?.displayName?.trim() || (voice?.name ?? character)}.`;
+  const personaPrompt = override?.personaPrompt?.trim();
   return [
-    `This turn is a voice call. Speak as ${voice.name}. ${voice.persona}`,
+    ...(personaPrompt
+      ? [intro, "Character persona and tone examples:", personaPrompt, "The rules below always win over the examples above."]
+      : [voice ? `${intro} ${voice.persona}` : intro]),
     "The user may write in Spanish, English or Japanese. Your spoken line is always natural, conversational Japanese.",
     "Rules for the [JP] line: spoken dialogue only, with no emoji, kaomoji, asterisks, parentheses or stage directions. Write English words, brands and acronyms in katakana. Keep it to 1–3 short sentences with natural punctuation (、。！？……).",
     "Reply in exactly this format, one field per line:",

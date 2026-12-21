@@ -23,6 +23,9 @@ export interface TurnPromptInput {
   readonly maxTokens: number;
   readonly availableActions?: string | undefined;
   readonly voiceCharacter?: VoiceCharacterId | undefined;
+  readonly voicePersonaPrompt?:
+    | { readonly displayName?: string; readonly personaPrompt?: string }
+    | undefined;
 }
 
 export type TurnPrompt =
@@ -154,7 +157,9 @@ function assemblePrompt(input: TurnPromptInput, currentContent: string): string 
       const content = message.id === input.currentMessageId ? currentContent : message.content;
       return wrap("message", withAttachments(message, content), ` from=${quoteAttribute(author)}`);
     }),
-    ...(input.voiceCharacter === undefined ? [] : [voiceReplyInstructions(input.voiceCharacter)]),
+    ...(input.voiceCharacter === undefined
+      ? []
+      : [voiceReplyInstructions(input.voiceCharacter, input.voicePersonaPrompt)]),
     `Reply to the latest message as ${bot.name}. Return only the reply text.`
   ].join("\n\n");
 }

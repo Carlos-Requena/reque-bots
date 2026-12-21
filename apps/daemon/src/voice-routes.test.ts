@@ -2,7 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProviderRegistry, VoiceError, type VoiceEngines } from "@requena-bots/providers";
-import { MAX_VOICE_AUDIO_BYTES, SpeakResponseSchema, VoiceStatusSchema } from "@requena-bots/shared";
+import {
+  MAX_VOICE_AUDIO_BYTES,
+  SpeakResponseSchema,
+  SwitchVoiceCharacterResponseSchema,
+  VoiceCharactersResponseSchema,
+  VoiceStatusSchema
+} from "@requena-bots/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDaemonServer, type DaemonServer } from "./index.js";
 
@@ -22,7 +28,17 @@ afterEach(async () => {
 
 function fakeVoice(calls: string[]): VoiceEngines {
   return {
-    status: () => ({ transcription: { ready: true, detail: "Running" }, speech: { ready: false, detail: "VOICEVOX engine not found." } }),
+    status: () => ({ transcription: { ready: true, detail: "Running" }, speech: { ready: false, detail: "VOICEVOX engine not found." }, converter: { ready: true, detail: "Running" }, activeCharacter: "azusa" }),
+    characters: () => ({
+      activeCharacter: "azusa",
+      characters: [{ id: "azusa", displayName: "Azusa", rvcEnabled: true, fallbackDirectTtsEnabled: false, ready: true, detail: "Running" }]
+    }),
+    async switchCharacter(character) {
+      calls.push(`switch:${character}`);
+      if (character === "mio") throw new VoiceError("unavailable", "No voice character is called mio.");
+      return { activeCharacter: character, converter: { ready: true, detail: "Running" } };
+    },
+    resolvePrompt: () => undefined,
     async transcribe(wav, language) {
       calls.push(`transcribe:${wav.byteLength}:${language}`);
       if (wav[0] !== 0x52) throw new VoiceError("invalid_audio", "Send a WAV file.");
@@ -68,6 +84,44 @@ describe("voice routes", () => {
     expect(Buffer.from(spoken.audio, "base64").toString()).toBe("RIFF");
     expect(calls).toEqual(["transcribe:21:es", "speak:はい:azusa:happy"]);
     expect((await call("/api/voice/status", undefined, "wrong")).status).toBe(401);
+  });
+
+  it("lists the characters and switches between them for an authenticated caller", async () => {
+    const calls: string[] = [];
+    const call = await start(calls);
+    expect(VoiceStatusSchema.parse(await (await call("/api/voice/status")).json())).toMatchObject({
+      converter: { ready: true },
+      activeCharacter: "azusa"
+    });
+    const listed = VoiceCharactersResponseSchema.parse(await (await call("/api/voice/characters")).json());
+    expect(listed.characters.map(({ id }) => id)).toEqual(["azusa"]);
+    const switched = await call("/api/voice/character", { character: "mihari" });
+    expect(SwitchVoiceCharacterResponseSchema.parse(await switched.json()).activeCharacter).toBe("mihari");
+    expect((await call("/api/voice/character", { character: "mio" })).status).toBe(502);
+    for (const body of [{ character: "../bad" }, {}, { character: "azusa", extra: 1 }])
+      expect((await call("/api/voice/character", body)).status).toBe(400);
+    expect((await call("/api/voice/characters", undefined, "wrong")).status).toBe(401);
+    expect((await call("/api/voice/character", { character: "azusa" }, "wrong")).status).toBe(401);
+    expect(calls).toEqual(["switch:mihari", "switch:mio"]);
+  });
+
+  it("reports a broken characters.json as an engine error", async () => {
+    daemon = createDaemonServer({
+      databasePath: join(directory, "broken.sqlite"),
+      config: { port: 0 },
+      bearerToken: TOKEN,
+      providers: new ProviderRegistry(),
+      voice: {
+        ...fakeVoice([]),
+        characters: () => {
+          throw new VoiceError("engine", "Could not read characters.json");
+        }
+      }
+    });
+    const { url } = await daemon.listen();
+    const response = await fetch(url + "/api/voice/characters", { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect(response.status).toBe(502);
+    expect(await response.text()).toContain("characters.json");
   });
 
   it("maps engine errors and refuses bad or oversized audio", async () => {

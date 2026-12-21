@@ -87,3 +87,14 @@ export {
   type VoiceEngines,
   type WavInfo
 } from "./voice.js";
+export {
+  assertLoopbackHttpUrl,
+  GptSovitsTtsProvider,
+  RvcVoiceConverter,
+  VoicevoxTtsProvider,
+  type RvcVoiceConverterConfig,
+  type TtsSynthesisResult,
+  type TTSProvider,
+  type VoiceConverter
+} from "./voice-providers.js";
+export { VoiceCharacterRegistry, type ResolvedVoiceCharacter, type VoicePrompt } from "./voice-registry.js";

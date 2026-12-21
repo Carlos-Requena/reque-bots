@@ -4,12 +4,16 @@ import {
   AvatarEmotionSchema,
   BOT_ACTION_FENCE,
   createVoiceReplyParser,
+  DEFAULT_VOICE_CHARACTERS_FILE,
   sanitizeSpoken,
   SendMessageRequestSchema,
   SpeakRequestSchema,
   TranscribeRequestSchema,
   VOICE_CHARACTERS,
+  VoiceCharacterIdSchema,
+  VoiceCharactersFileSchema,
   voiceReplyInstructions,
+  VoiceStatusSchema,
   voiceStyleForEmotion,
   voiceSubtitle,
   VoiceEmotionSchema,
@@ -235,7 +239,8 @@ describe("voice contracts", () => {
     expect(SendMessageRequestSchema.parse({ content: "hola", voice: { character: "mahiro" } }).voice).toEqual({
       character: "mahiro"
     });
-    expect(SendMessageRequestSchema.safeParse({ content: "hola", voice: { character: "ralsei" } }).success).toBe(false);
+    for (const character of ["../bad", "Azusa!", ""])
+      expect(SendMessageRequestSchema.safeParse({ content: "hola", voice: { character } }).success).toBe(false);
     expect(TranscribeRequestSchema.parse({ audio: "UklGRiQAAABXQVZFZm10" }).language).toBe("auto");
     expect(TranscribeRequestSchema.safeParse({ audio: "not base64!!" }).success).toBe(false);
     expect(SpeakRequestSchema.parse({ text: " はい ", voice: "azusa" })).toEqual({
@@ -245,6 +250,69 @@ describe("voice contracts", () => {
     });
     expect(SpeakRequestSchema.safeParse({ text: "あ".repeat(401), voice: "azusa" }).success).toBe(false);
     expect(SpeakRequestSchema.safeParse({ text: "はい", voice: "azusa", emotion: "furious" }).success).toBe(false);
+  });
+
+  it("accepts any slug as a voice character id", () => {
+    for (const id of ["azusa", "mio", "megumin-2", " mihari "]) expect(VoiceCharacterIdSchema.parse(id)).toBe(id.trim());
+    for (const id of ["../bad", "Azusa!", "", "a b", "a".repeat(41)])
+      expect(VoiceCharacterIdSchema.safeParse(id).success).toBe(false);
+  });
+
+  it("validates characters.json and fills in the RVC defaults", () => {
+    const { tts_base } = DEFAULT_VOICE_CHARACTERS_FILE.characters.azusa ?? {};
+    const custom = { display_name: "Megumin", tts_base, rvc: { enabled: true, pth_path: "./m.pth" } };
+    const file = (characters: Record<string, unknown>, active_character = "megumin") =>
+      VoiceCharactersFileSchema.safeParse({ active_character, characters });
+    expect(file({ megumin: custom }).data?.characters.megumin).toMatchObject({
+      language: "ja",
+      emotions: ["neutral", "happy", "shy", "annoyed"],
+      rvc: { f0_method: "rmvpe", f0_up_key: 0, index_rate: 0.65, protect: 0.33, filter_radius: 3, rms_mix_rate: 0.25 }
+    });
+    expect(file({}).success).toBe(false);
+    expect(file({ megumin: custom }, "azusa").success).toBe(false);
+    expect(file({ megumin: custom }, "constructor").success).toBe(false);
+    expect(file({ "Bad id": custom, megumin: custom }).success).toBe(false);
+    expect(file({ megumin: { ...custom, extra: 1 } }).success).toBe(false);
+    expect(file({ megumin: { ...custom, rvc: { enabled: true, protect: 0.9 } } }).success).toBe(false);
+  });
+
+  it("ships valid defaults with RVC off and no whispered base voice", () => {
+    expect(VoiceCharactersFileSchema.parse(DEFAULT_VOICE_CHARACTERS_FILE)).toEqual(DEFAULT_VOICE_CHARACTERS_FILE);
+    expect(Object.keys(DEFAULT_VOICE_CHARACTERS_FILE.characters)).toEqual(["azusa", "mihari", "mahiro", "mio"]);
+    for (const { rvc } of Object.values(DEFAULT_VOICE_CHARACTERS_FILE.characters)) expect(rvc.enabled).toBe(false);
+    expect(DEFAULT_VOICE_CHARACTERS_FILE.characters.azusa).toMatchObject({
+      tts_base: { styles: { neutral: 8, happy: 8, shy: 10, annoyed: 8 }, speed: 1.04, pitch: 0, intonation: 1.15 },
+      rvc: { f0_up_key: 2 }
+    });
+    expect(Object.values(VOICE_CHARACTERS.azusa.styles)).not.toContain(36);
+  });
+
+  it("reports the converter and the active character only when they are known", () => {
+    const engine = { ready: true, detail: "Running" };
+    const status = { transcription: engine, speech: engine };
+    expect(VoiceStatusSchema.parse(status)).toEqual(status);
+    const full = { ...status, converter: engine, activeCharacter: "mio" };
+    expect(VoiceStatusSchema.parse(full)).toEqual(full);
+    expect(VoiceStatusSchema.safeParse({ ...status, activeCharacter: "../bad" }).success).toBe(false);
+  });
+
+  it("uses an external persona but always keeps the format rules after it", () => {
+    const rules = (text: string) => text.slice(text.indexOf("The user may write in"));
+    const personaPrompt = "  Soy Azusa.\n[EMOTION]: pout\n[JP]: もう！\n[ES]: ¡Jo!  ";
+    const text = voiceReplyInstructions("azusa", { displayName: "Azu-nyan", personaPrompt });
+    expect(text).toContain("Speak as Azu-nyan.");
+    expect(text).toContain(personaPrompt.trim());
+    expect(text).not.toContain(VOICE_CHARACTERS.azusa.persona);
+    expect(rules(text)).toBe(rules(voiceReplyInstructions("azusa")));
+    for (const tag of AVATAR_EMOTIONS) expect(rules(text)).toMatch(new RegExp(`\\b${tag}\\b`));
+    expect(rules(text)).toContain("katakana");
+    expect(rules(text)).toContain("action block after the [ES] line");
+    expect(voiceReplyInstructions("azusa", { personaPrompt: "  " })).toBe(voiceReplyInstructions("azusa"));
+  });
+
+  it("writes instructions for characters that are not built in", () => {
+    expect(voiceReplyInstructions("constructor")).toContain("Speak as constructor.");
+    expect(voiceReplyInstructions("megumin", { displayName: "Megumin" })).toContain("Speak as Megumin.");
   });
 
   it("maps every emotion of every character to a VOICEVOX style", () => {

@@ -3,9 +3,12 @@ import { VoiceError, type VoiceEngines } from "@requena-bots/providers";
 import {
   MAX_VOICE_AUDIO_BYTES,
   SpeakRequestSchema,
+  SwitchVoiceCharacterRequestSchema,
   TranscribeRequestSchema,
   type SpeakResponse,
-  type TranscribeResponse
+  type SwitchVoiceCharacterResponse,
+  type TranscribeResponse,
+  type VoiceCharactersResponse
 } from "@requena-bots/shared";
 import { json, route, type RequestContext, type Route } from "./routing.js";
 
@@ -16,7 +19,8 @@ export const MAX_VOICE_BODY_BYTES = Math.ceil(MAX_VOICE_AUDIO_BYTES / 3) * 4 + 4
 /** Concurrent voice work admitted per route: across all callers and for one caller (its bearer token). */
 export const VOICE_LIMITS = {
   transcribe: { total: 2, perCaller: 1 },
-  speak: { total: 4, perCaller: 2 }
+  speak: { total: 4, perCaller: 2 },
+  character: { total: 2, perCaller: 1 }
 } as const;
 
 function limiter({ total, perCaller }: { readonly total: number; readonly perCaller: number }) {
@@ -53,9 +57,21 @@ function engineError(error: unknown): never {
 export function createVoiceRoutes(voice: VoiceEngines): readonly Route[] {
   const hearing = limiter(VOICE_LIMITS.transcribe);
   const speaking = limiter(VOICE_LIMITS.speak);
+  const switching = limiter(VOICE_LIMITS.character);
   const caller = (context: RequestContext) => context.presentedBearer ?? "owner";
   return [
     route("GET", "/api/voice/status", () => json(voice.status())),
+    route("GET", "/api/voice/characters", async () => {
+      const result = await Promise.resolve().then(() => voice.characters()).catch(engineError);
+      return json(result satisfies VoiceCharactersResponse);
+    }),
+    route("POST", "/api/voice/character", (context) =>
+      switching(caller(context), async () => {
+        const request = parseInput(SwitchVoiceCharacterRequestSchema, await context.readBody());
+        const result = await voice.switchCharacter(request.character).catch(engineError);
+        return json(result satisfies SwitchVoiceCharacterResponse);
+      })
+    ),
     route("POST", VOICE_TRANSCRIBE_PATH, (context) =>
       hearing(caller(context), async () => {
         const request = parseInput(TranscribeRequestSchema, await context.readBody());

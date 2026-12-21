@@ -11,7 +11,25 @@ import { createCall, createDictation, type Call, type CallState } from "./call.j
 import { createPlayer, openMicrophone } from "./devices.js";
 
 export function voiceForVideoCharacter(character: VideoCharacterId): VoiceCharacterId {
-  return character === "mihari" ? "mihari" : "azusa";
+  return character === "azusa-sleepy" ? "azusa" : character;
+}
+
+/** The voice a call uses: `requested`, or Azusa's for Mio when the Mac answered that it has no Mio. */
+export function resolveCallVoiceCharacter(
+  requested: VoiceCharacterId, availableIds: readonly VoiceCharacterId[] | null
+): VoiceCharacterId {
+  return requested === "mio" && availableIds !== null && !availableIds.includes("mio") ? "azusa" : requested;
+}
+
+/** Picks the voice of a call and asks the Mac to load it before the first phrase. Never rejects. */
+export async function preloadCallVoice(
+  api: Partial<Pick<NonNullable<Workspace["api"]>, "voiceCharacters" | "switchVoiceCharacter">> | null,
+  requested: VoiceCharacterId
+): Promise<VoiceCharacterId> {
+  const found = await api?.voiceCharacters?.().catch(() => null);
+  const effective = resolveCallVoiceCharacter(requested, found?.characters.map(({ id }) => id) ?? null);
+  void api?.switchVoiceCharacter?.(effective).catch(() => undefined);
+  return effective;
 }
 
 /** The voice of a 3D model. Characters without their own voice use Azusa's. */
@@ -54,6 +72,7 @@ export function useVoiceCall(
   useEffect(() => () => call.current?.end(), []);
   function start() {
     call.current?.end();
+    const voice = preloadCallVoice(latest.current.api, character);
     const next = createCall({
       openMicrophone,
       createPlayer,
@@ -62,10 +81,11 @@ export function useVoiceCall(
       async speak(text, emotion) {
         const api = latest.current.api;
         if (!api) throw new Error("Connect to your Mac to use voice.");
-        return fromBase64((await api.speak(text, character, emotion)).audio);
+        return fromBase64((await api.speak(text, await voice, emotion)).audio);
       },
       async send(text, onEvent, signal) {
-        const ok = await latest.current.send(text, () => {}, () => {}, { voice: { character }, onEvent, signal });
+        const request = { voice: { character: await voice }, onEvent, signal };
+        const ok = await latest.current.send(text, () => {}, () => {}, request);
         if (!ok) throw new Error("The bot could not take this turn. Try again in a moment.");
       },
       onState(next) {

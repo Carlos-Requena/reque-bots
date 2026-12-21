@@ -13,6 +13,7 @@ import { useWorkspace } from "./useWorkspace.js";
 import type { CallState } from "./voice/call.js";
 import type * as VoiceHook from "./voice/useVoice.js";
 import { useDictation, useVoiceCall, voiceForVideoCharacter } from "./voice/useVoice.js";
+import { openMicrophone } from "./voice/devices.js";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof React>();
@@ -23,6 +24,11 @@ vi.mock("./avatar/VideoAvatar.js", async (importOriginal) => {
   const actual = await importOriginal<typeof Avatar>();
   return { ...actual, VideoAvatar: vi.fn(actual.VideoAvatar) };
 });
+
+vi.mock("./voice/devices.js", () => ({
+  openMicrophone: vi.fn(async () => ({ rate: 48_000, level: 0, stop: () => {} })),
+  createPlayer: () => ({ analyser: null, playing: false, enqueue: async () => {}, stop: () => {}, close: () => {} })
+}));
 
 vi.mock("./voice/useVoice.js", async (importOriginal) => ({
   ...await importOriginal<typeof VoiceHook>(),
@@ -110,10 +116,41 @@ describe("voice call UI", () => {
     expect(html).toContain('aria-label="Interrupt"');
     expect(html).toContain('aria-label="End call"');
   });
-  it("uses Mihari’s voice only for Mihari", () => {
-    expect(voiceForVideoCharacter("mihari")).toBe("mihari");
-    for (const id of ["azusa", "azusa-sleepy", "mio"] as const)
-      expect(voiceForVideoCharacter(id)).toBe("azusa");
+  it("gives each companion its own voice", () => {
+    for (const id of ["azusa", "mihari", "mio"] as const) expect(voiceForVideoCharacter(id)).toBe(id);
+    expect(voiceForVideoCharacter("azusa-sleepy")).toBe("azusa");
+  });
+  it("opens the microphone while the voice still loads, then sends and speaks with the resolved voice", async () => {
+    const { useVoiceCall: useRealCall } = await vi.importActual<typeof VoiceHook>("./voice/useVoice.js");
+    let answer: (value: unknown) => void = () => {};
+    const api = {
+      voiceCharacters: vi.fn(() => new Promise((resolve) => (answer = resolve))),
+      switchVoiceCharacter: vi.fn().mockRejectedValue(new Error("no RVC")),
+      speak: vi.fn().mockResolvedValue({ audio: "" })
+    };
+    const send = vi.fn(async (_text, _started, _failed, { onEvent }) => {
+      onEvent({ type: "text_delta", text: "[JP]: はい。" });
+      onEvent({ type: "turn_completed" });
+      return true;
+    });
+    const calls: ReturnType<typeof useRealCall>[] = [];
+    function Probe() {
+      const preview = useWorkspace(localDaemon, false);
+      const workspace: object = { ...preview, api, send };
+      calls.push(useRealCall(workspace as typeof preview, "mio"));
+      return null;
+    }
+    renderToStaticMarkup(<Probe />);
+    const call = calls[0];
+    call?.start();
+    expect(openMicrophone).toHaveBeenCalledOnce();
+    void call?.type("hola");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(send).not.toHaveBeenCalled();
+    answer({ activeCharacter: "azusa", characters: [{ id: "azusa" }] });
+    await vi.waitFor(() => expect(api.speak).toHaveBeenCalledWith("はい。", "azusa", "neutral"));
+    expect(api.switchVoiceCharacter).toHaveBeenCalledWith("azusa");
+    expect(send.mock.calls[0]?.[3]).toMatchObject({ voice: { character: "azusa" } });
   });
   it("exposes the JP toggle state even when Japanese captions are hidden", () => {
     const shown = renderToStaticMarkup(<Captions state={speaking} />);

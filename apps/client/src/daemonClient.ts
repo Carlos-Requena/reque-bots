@@ -59,6 +59,8 @@ import {
   SpeakResponseSchema,
   TranscribeResponseSchema,
   VoiceStatusSchema,
+  VoiceCharactersResponseSchema,
+  SwitchVoiceCharacterResponseSchema,
   type TranscribeLanguage,
   type VoiceCharacterId,
   type VoiceEmotion,
@@ -588,6 +590,9 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
     attachment: (id: string) => request("attachments/" + segment(id), (response) => response.blob()),
     shortcutTemplate: async () => shortcutTemplate.parse(await json("inbox/shortcut-template")),
     voiceStatus: async () => VoiceStatusSchema.parse(await json("voice/status")),
+    voiceCharacters: async () => VoiceCharactersResponseSchema.parse(await json("voice/characters")),
+    switchVoiceCharacter: async (character: VoiceCharacterId) =>
+      SwitchVoiceCharacterResponseSchema.parse(await json("voice/character", "POST", { character })),
     transcribe: async (audio: string, language: TranscribeLanguage) =>
       TranscribeResponseSchema.parse(await json("voice/transcribe", "POST", { audio, language })),
     speak: async (text: string, voice: VoiceCharacterId, emotion: VoiceEmotion) =>

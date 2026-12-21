@@ -553,6 +553,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
 
   const logError = options.logError ?? ((error: unknown) => console.error(error));
   const providers = options.providers ?? createDefaultProviderRegistry();
+  const voice = options.voice ?? createVoiceEngines();
   const controlPlane = new DurableControlPlane({
     databasePath: options.databasePath,
     providers,
@@ -561,6 +562,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     allowLoopbackEgressForTests: options.allowLoopbackEgressForTests ?? false,
     ...(options.vaultMasterKey === undefined ? {} : { vaultMasterKey: options.vaultMasterKey }),
     allowStdioMcpServers: options.allowStdioMcpServers ?? false,
+    resolveVoicePrompt: (character) => voice.resolvePrompt(character),
     ...(options.egressTransport === undefined ? {} : { egressTransport: options.egressTransport }),
     ...(options.egressResolver === undefined ? {} : { egressResolver: options.egressResolver }),
     ...(options.mcpTransport === undefined ? {} : { mcpTransport: options.mcpTransport }),
@@ -600,7 +602,6 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
       }
     }
   };
-  const voice = options.voice ?? createVoiceEngines();
   const routes = [
     ...createRoutes(controlPlane, createProviderHealthCache(providers), () =>
       scheduler.getSchedulerStatus()

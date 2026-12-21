@@ -7,6 +7,7 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
   asSecurityZoneId,
+  AVATAR_EMOTIONS,
   BACKGROUND_APPROVAL_TTL_MS,
   BotProfileSchema,
   ChatStreamEventSchema,
@@ -169,6 +170,25 @@ describe("voice replies", () => {
     expect(spoken.indexOf("[ES]:")).toBeLessThan(spoken.lastIndexOf("Reply to the latest message"));
     await collect(controlPlane.sendMessage(id, { content: "y ahora por escrito" }));
     expect(prompts.at(-1) ?? "").not.toContain("[JP]:");
+  });
+
+  it("uses the resolved persona in the turn prompt and keeps every emotion tag", async () => {
+    const asked: string[] = [];
+    const controlPlane = open({
+      resolveVoicePrompt(character) {
+        asked.push(character);
+        return { displayName: "Megumin", personaPrompt: "Loves explosions." };
+      }
+    });
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    await collect(controlPlane.sendMessage(id, { content: "hola" }));
+    expect(asked).toEqual([]);
+    await collect(controlPlane.sendMessage(id, { content: "hola", voice: { character: "megumin" } }));
+    const spoken = prompts.at(-1) ?? "";
+    expect(new Set(asked)).toEqual(new Set(["megumin"]));
+    expect(spoken).toContain("Speak as Megumin.");
+    expect(spoken).toContain("Loves explosions.");
+    expect(spoken).toContain(AVATAR_EMOTIONS.join(" | "));
   });
 
   const TAG = /\[(?:EMOTION|JP|ES)\]/;
