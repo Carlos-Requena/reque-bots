@@ -77,6 +77,23 @@ function decodeEntities(text: string): string {
   );
 }
 
+function findRawTextClose(lower: string, name: string, from: number): number {
+  const prefix = `</${name}`;
+  let search = from;
+  while (search < lower.length) {
+    const close = lower.indexOf(prefix, search);
+    if (close < 0) {
+      return -1;
+    }
+    const next = lower[close + prefix.length];
+    if (next === ">" || next === "/" || (next !== undefined && /\s/.test(next))) {
+      return close;
+    }
+    search = close + prefix.length;
+  }
+  return -1;
+}
+
 function stripMarkup(html: string): string {
   const lower = html.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
   const output: string[] = [];
@@ -105,7 +122,7 @@ function stripMarkup(html: string): string {
       continue;
     }
     if (RAW_TEXT_TAGS.has(name) && lower[open + 1] !== "/") {
-      const close = lower.indexOf(`</${name}`, index);
+      const close = findRawTextClose(lower, name, index);
       if (close < 0) {
         break;
       }

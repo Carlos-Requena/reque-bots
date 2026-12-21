@@ -5,6 +5,7 @@ import { isIP, type LookupFunction } from "node:net";
 import { Readable } from "node:stream";
 import { canonicalizeAllowedHosts } from "@requena-bots/sandbox";
 import { ControlPlaneError, describeError } from "./errors.js";
+import { isSecretKey } from "./observability.js";
 import { isPublicIpAddress } from "./public-address.js";
 
 export interface EgressTarget {
@@ -336,6 +337,20 @@ export interface GovernedTextRequest {
 const MAX_REDIRECTS = 3;
 const TEXT_CONTENT_TYPE_RE = /^(?:text\/|application\/(?:[a-z0-9.+-]+\+)?(?:json|xml)\b)/i;
 
+const SENSITIVE_REDIRECT_HEADERS = new Set(["authorization", "proxy-authorization", "cookie"]);
+
+function stripSensitiveHeaders(
+  headers: Readonly<Record<string, string>>
+): Readonly<Record<string, string>> {
+  const kept: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (!SENSITIVE_REDIRECT_HEADERS.has(name.toLowerCase()) && !isSecretKey(name)) {
+      kept[name] = value;
+    }
+  }
+  return kept;
+}
+
 /**
  * Reads public text over HTTPS with GET. Every hop, the first URL and at most three redirects, is
  * parsed again, must be on `allowedHosts`, and gets its own DNS lookup, public-address check, and
@@ -365,12 +380,23 @@ export class GovernedEgressClient {
     signal: AbortSignal
   ): Promise<Response> {
     let url = firstUrl;
+    let currentHeaders = headers;
+    let currentHost: string | undefined;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
       const target = parseEgressUrl(url, this.settings.allowLoopback);
       if (!allowedHosts.includes(target.host)) {
         throw new EgressDestinationError("forbidden", `'${target.host}' is not an allowed host.`);
       }
-      const response = await sendPinned(this.settings, { url: target.url, method: "GET", headers, signal });
+      if (currentHost !== undefined && target.host !== currentHost) {
+        currentHeaders = stripSensitiveHeaders(currentHeaders);
+      }
+      currentHost = target.host;
+      const response = await sendPinned(this.settings, {
+        url: target.url,
+        method: "GET",
+        headers: currentHeaders,
+        signal
+      });
       if (!isRedirect(response)) {
         return this.requireText(response);
       }

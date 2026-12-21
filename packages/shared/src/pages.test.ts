@@ -21,6 +21,8 @@ const HOSTILE = [
   "see https://evil.example",
   "www.evil.example",
   "javascript:alert(1)",
+  "javascript&#00000058;alert(1)",
+  "javascript&#x000003a;alert(1)",
   "&#60;img src=x&#62;"
 ];
 const checklist = (item: object = {}, block: object = {}): object => ({

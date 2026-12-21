@@ -15,6 +15,7 @@ import {
 } from "@requena-bots/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DurableControlPlane, type PinnedEgressRequest } from "./index.js";
+import { GovernedEgressClient } from "./egress.js";
 import { diffPageText, extractPageText, MAX_WEB_WATCH_BYTES } from "./web-watch.js";
 
 const SECRET = "sk_live_abcdefghijklmnop";
@@ -446,5 +447,52 @@ describe("the web_watch action", () => {
     expect(cameo).toMatchObject({ kind: "delegate_to_bot", status: "completed" });
     expect(prompts[2]).toContain("Bread 2.00");
     expect(watched(controlPlane, id)?.lastHash).toBeDefined();
+  });
+
+  it("ignores prefix-matching closing tags inside script and style blocks", () => {
+    const html =
+      '<p>Before</p><script>const x = "</scriptx>"; alert("LEAKED_JS");</script>' +
+      '<style>.a::after { content: "</stylesheet>"; } body { color: red; }</style><p>After</p>';
+    expect(extractPageText(html)).toBe("Before\nAfter");
+  });
+
+  it("strips sensitive headers on cross-host redirects while keeping them on same-host redirects", async () => {
+    const seen: PinnedEgressRequest[] = [];
+    const client = new GovernedEgressClient({
+      allowLoopback: false,
+      resolveHost: async () => ["93.184.216.34"],
+      egressTransport: async (request) => {
+        seen.push(request);
+        if (request.url === "https://a.example/same") {
+          return redirect("https://a.example/next");
+        }
+        if (request.url === "https://a.example/next") {
+          return redirect("https://b.example/final");
+        }
+        return page("<p>ok</p>", { "content-type": "text/plain" });
+      }
+    });
+    const text = await client.getText({
+      url: "https://a.example/same",
+      allowedHosts: ["a.example", "b.example"],
+      headers: {
+        accept: "text/plain",
+        Authorization: "Bearer super-secret-token",
+        "Proxy-Authorization": "Basic dXNlcjpwYXNz",
+        Cookie: "sid=abc123",
+        "X-Api-Key": "k_live_1234567890"
+      },
+      timeoutMs: 5_000,
+      maxBytes: 1024,
+      signal: new AbortController().signal
+    });
+    expect(text).toBe("<p>ok</p>");
+    expect(seen).toHaveLength(3);
+    expect(seen[1]?.headers).toMatchObject({
+      accept: "text/plain",
+      Authorization: "Bearer super-secret-token",
+      Cookie: "sid=abc123"
+    });
+    expect(seen[2]?.headers).toEqual({ accept: "text/plain" });
   });
 });

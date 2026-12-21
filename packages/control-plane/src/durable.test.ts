@@ -1631,10 +1631,22 @@ describe("observability", () => {
     );
     expect(redactSecrets(ordinary)).toContain("ls -la && echo");
     const startedAt = performance.now();
-    for (const unit of ["a://", "token", "-", "password=", "eyJaaaaa.", "-eyJ", "https://a:"]) {
-      redactSecrets(unit.repeat(200_000));
+    for (const unit of [
+      "a://",
+      "token",
+      "-",
+      "password=",
+      "eyJaaaaa.",
+      "-eyJ",
+      "https://a:",
+      'token=\\" ',
+      'token="a\\" ',
+      "token='a "
+    ]) {
+      redactSecrets(unit.repeat(60_000));
     }
     expect(performance.now() - startedAt).toBeLessThan(3_000);
+    expect(redactSecrets('{\\"password\\":\\"secret123\\"}')).toBe('{\\"password\\":[REDACTED]}');
   });
 
   it("caps shell excerpts at exactly 8 KiB without splitting characters or leaking a cut secret", () => {

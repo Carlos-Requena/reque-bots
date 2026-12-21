@@ -43,8 +43,8 @@ function decodeCodePoint(digits: string, radix: number): string {
 
 function decodeEntities(text: string): string {
   return text
-    .replace(/&#x([0-9a-f]{1,6});?/gi, (_match, hex: string) => decodeCodePoint(hex, 16))
-    .replace(/&#(\d{1,7});?/g, (_match, digits: string) => decodeCodePoint(digits, 10))
+    .replace(/&#x0*([1-9a-f][0-9a-f]{0,5}|0);?/gi, (_match, hex: string) => decodeCodePoint(hex, 16))
+    .replace(/&#0*([1-9]\d{0,6}|0);?/g, (_match, digits: string) => decodeCodePoint(digits, 10))
     .replace(/&([a-z]+);/gi, (match, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? match);
 }
 

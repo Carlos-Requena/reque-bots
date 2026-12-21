@@ -264,6 +264,24 @@ describe("page refresh from mcp_read", () => {
     expect(toolCalls).toHaveLength(1);
   });
 
+  it("opens a fresh approval instead of 409 conflict when an MCP endpoint changes within 30 minutes", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    controlPlane.addApprovalRule({ kind: "ask_first", actionPattern: "mcp.linear.list_issues" });
+    const page = bind(controlPlane, binding);
+    await expect(controlPlane.refreshPage(page.id)).rejects.toThrow("waits for approval");
+    const [first] = controlPlane.listApprovals("pending");
+    controlPlane.decideApproval(first?.id ?? "", "allow_once", "owner");
+    controlPlane.patchMcpServer("linear", { endpointUrl: "https://mcp.linear.app/v2" });
+    await expect(controlPlane.refreshPage(page.id)).rejects.toMatchObject({
+      code: "forbidden",
+      message: expect.stringContaining("waits for approval")
+    });
+    const nextPending = controlPlane.listApprovals("pending");
+    expect(nextPending).toHaveLength(1);
+    expect(nextPending[0]?.id).not.toBe(first?.id);
+  });
+
   it("stores nothing if the page changes, the target is wrong, or the server fails", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);

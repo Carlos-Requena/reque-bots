@@ -28,6 +28,7 @@ import { canonicalJson } from "./canonical.js";
 import { controlPlaneCorrelation, newId, type GovernanceContext } from "./context.js";
 import { ControlPlaneError, parseInput } from "./errors.js";
 import { toInertPageText } from "./inert-text.js";
+import { requireUsableSkill } from "./skills.js";
 import { describeMcpResult } from "./text.js";
 import { describeToday } from "./today.js";
 import { describeWatch } from "./web-watch.js";
@@ -46,6 +47,7 @@ export interface PageLibraryDeps {
     serverId: string,
     request: InvokeMcpToolRequest
   ) => Promise<McpInvocationOutcome>;
+  readonly currentDestination: (serverId: string) => string | undefined;
   readonly getWatch: (id: string) => WebWatchRecord;
   readonly readToday: () => TodaySnapshot;
 }
@@ -248,9 +250,16 @@ export class PageLibrary {
   private findOpenApproval(
     sessionId: string,
     botId: string,
-    { serverId, toolName, arguments: toolArguments = {} }: McpReadBinding
+    { serverId, toolName, arguments: toolArguments = {}, skillId }: McpReadBinding
   ): PendingApprovalRecord | undefined {
     const { store, now } = this.deps.context;
+    const server = store.getMcpServer(serverId);
+    const destination = this.deps.currentDestination(serverId);
+    if (server === undefined || destination === undefined) {
+      return undefined;
+    }
+    const skillHash =
+      skillId === undefined ? undefined : requireUsableSkill(store, skillId, botId).contentHash;
     return store
       .listOpenApprovals(
         {
@@ -264,7 +273,11 @@ export class PageLibrary {
       .find(({ parameters }) => {
         const asked = McpApprovalParametersSchema.safeParse(parameters).data;
         return (
-          asked !== undefined && canonicalJson(asked.arguments) === canonicalJson(toolArguments)
+          asked !== undefined &&
+          asked.target.destination === destination &&
+          asked.target.vaultSecretId === server.vaultSecretId &&
+          asked.target.skillHash === skillHash &&
+          canonicalJson(asked.arguments) === canonicalJson(toolArguments)
         );
       });
   }

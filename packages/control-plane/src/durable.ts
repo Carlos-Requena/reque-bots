@@ -713,6 +713,7 @@ export class DurableControlPlane {
       startRoutine: (routineId, expectedBotId) =>
         this.routines.startFromPage(routineId, expectedBotId),
       invoke: (serverId, request) => this.invokeMcpTool(serverId, request),
+      currentDestination: (serverId) => this.mcp.currentDestination(serverId),
       getWatch: (id) => this.watches.get(id),
       readToday: () => this.getToday()
     });

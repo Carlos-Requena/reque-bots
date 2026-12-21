@@ -28,19 +28,107 @@ const SECRET_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, REDACTED],
   [/\bAIza[A-Za-z0-9_-]{30,}/g, REDACTED],
   [/\bya29\.[A-Za-z0-9._-]{10,}/g, REDACTED],
-  [
-    new RegExp(
-      `((?:\\b|_)${SECRET_NAME}(?:[_-]?[a-z0-9]{1,20}){0,2}\\\\?["']?\\s{0,5}[:=]\\s{0,5})(?:\\\\?"(?:[^"\\\\]|\\\\.)*"|'[^']*'|[^\\s"'&,;]+)`,
-      "gi"
-    ),
-    `$1${REDACTED}`
-  ],
-  [
-    new RegExp(`(--?[a-z0-9-]{0,30}${SECRET_NAME}\\s+)(?:"[^"]*"|'[^']*'|[^\\s"']+)`, "gi"),
-    `$1${REDACTED}`
-  ],
   [/(\s(?:-u|--user)[\s=]+["']?[^\s:"']{1,200}:)[^\s"']+/g, `$1${REDACTED}`]
 ];
+
+const SECRET_KV_PREFIX_RE = new RegExp(
+  `(?:\\b|_)${SECRET_NAME}(?:[_-]?[a-z0-9]{1,20}){0,2}\\\\?["']?\\s{0,5}[:=]\\s{0,5}`,
+  "gi"
+);
+const SECRET_FLAG_PREFIX_RE = new RegExp(`--?[a-z0-9-]{0,30}${SECRET_NAME}\\s+`, "gi");
+
+interface UnclosedQuoteWatermarks {
+  escaped: number;
+  double: number;
+  single: number;
+}
+
+function findBareValueEnd(text: string, start: number, stopChars: string): number {
+  let index = start;
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === undefined || /\s/.test(ch) || stopChars.includes(ch)) {
+      break;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+function scanValueEnd(
+  text: string,
+  start: number,
+  allowEscapedQuote: boolean,
+  bareStop: string,
+  unclosed: UnclosedQuoteWatermarks
+): number {
+  if (allowEscapedQuote && text.charCodeAt(start) === 0x5c && text.charCodeAt(start + 1) === 0x22) {
+    if (start < unclosed.escaped) {
+      let index = start + 2;
+      while (index < text.length) {
+        if (text.charCodeAt(index) === 0x5c && text.charCodeAt(index + 1) === 0x22) {
+          return index + 2;
+        }
+        index += text.charCodeAt(index) === 0x5c ? 2 : 1;
+      }
+      unclosed.escaped = Math.min(unclosed.escaped, start);
+    }
+    return findBareValueEnd(text, start, bareStop);
+  }
+  if (text.charCodeAt(start) === 0x22) {
+    if (start < unclosed.double) {
+      let index = start + 1;
+      while (index < text.length) {
+        const code = text.charCodeAt(index);
+        if (code === 0x22) {
+          return index + 1;
+        }
+        index += code === 0x5c ? 2 : 1;
+      }
+      unclosed.double = Math.min(unclosed.double, start);
+    }
+    return findBareValueEnd(text, start, bareStop);
+  }
+  if (text.charCodeAt(start) === 0x27) {
+    if (start < unclosed.single) {
+      const close = text.indexOf("'", start + 1);
+      if (close >= 0) {
+        return close + 1;
+      }
+      unclosed.single = Math.min(unclosed.single, start);
+    }
+    return findBareValueEnd(text, start, bareStop);
+  }
+  return findBareValueEnd(text, start, bareStop);
+}
+
+function redactPrefixedValues(
+  text: string,
+  prefixRe: RegExp,
+  allowEscapedQuote: boolean,
+  bareStop: string
+): string {
+  prefixRe.lastIndex = 0;
+  const unclosed: UnclosedQuoteWatermarks = {
+    escaped: Number.POSITIVE_INFINITY,
+    double: Number.POSITIVE_INFINITY,
+    single: Number.POSITIVE_INFINITY
+  };
+  let output = "";
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = prefixRe.exec(text)) !== null) {
+    const valueStart = match.index + match[0].length;
+    const valueEnd = scanValueEnd(text, valueStart, allowEscapedQuote, bareStop, unclosed);
+    if (valueEnd <= valueStart) {
+      continue;
+    }
+    output += text.slice(cursor, valueStart) + REDACTED;
+    cursor = valueEnd;
+    prefixRe.lastIndex = valueEnd;
+  }
+  return cursor === 0 ? text : output + text.slice(cursor);
+}
 
 const SECRET_KEY_PART_RE =
   /token|secret|passw(?:or)?d|passphrase|passcode|pincode|credential|cookie|authorization|bearer|(?:api|access|private|signing|encryption)key/;
@@ -49,10 +137,12 @@ const SAVED_TOKENS_KEY = "tokensSaved";
 const TOKEN_COUNT_KEY_RE = /(?:^|[._])(?:input|output|cached|reasoning|active|total|max)_tokens$/;
 
 export function redactSecrets(text: string): string {
-  return SECRET_PATTERNS.reduce(
+  const patterned = SECRET_PATTERNS.reduce(
     (current, [pattern, replacement]) => current.replace(pattern, replacement),
     text
   );
+  const kvRedacted = redactPrefixedValues(patterned, SECRET_KV_PREFIX_RE, true, `"'&,;`);
+  return redactPrefixedValues(kvRedacted, SECRET_FLAG_PREFIX_RE, false, `"'`);
 }
 
 /** Redacts before truncating, so a cut can never leave a recognizable part of a secret behind. */
