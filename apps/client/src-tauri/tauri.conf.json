@@ -1,6 +1,6 @@
 {
   "productName": "Requena Bots",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "identifier": "com.requena.bots",
   "build": {
     "beforeDevCommand": "pnpm exec tsc -b ../daemon && pnpm dev",
@@ -27,7 +27,7 @@
   "plugins": {
     "updater": {
       "endpoints": ["https://github.com/Carlos-Requena/reque-bots/releases/latest/download/latest.json"],
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI1MEYxQTU5Nzg5MkFCMzEKUldReHE1SjRXUm9QdFhPYmpMWDZoY3c4Y1hFSkVSbGY2SGtMTzJBMUJQY3g0QjQvenZnM1BUQXIK",
       "requireSignedVersion": true
     }
   },
