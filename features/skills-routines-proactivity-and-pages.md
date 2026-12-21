@@ -1,7 +1,7 @@
 # Multi-Bot Handoffs, Skills, Routines, Opt-In Proactivity & Pages
 
 ## Entry Points
-- `apps/client/src/BatchActionBar.tsx` queues panel actions and Today decisions. Send processes selected rows in order through the existing governed calls. Private review notes stay in the browser until the queue closes.
+- `apps/client/src/BatchActionBar.tsx` queues panel actions and Today decisions. Send processes selected rows in order through the existing governed calls. Local scratch notes (not sent) stay in the browser until the queue closes.
 - Daily UI in `apps/client/src/Today.tsx`, `apps/client/src/PageBlocks.tsx`, `apps/client/src/Automations.tsx` and `apps/client/src/ChatBlocks.tsx`. The client uses `apps/client/src/daemonClient.ts` and `apps/client/src/governed.ts` for authenticated calls and `apps/client/src/previewControls.ts` for local preview.
 - **Multi-bot handoffs**: `packages/control-plane/src/handoff.ts`, `packages/control-plane/src/durable.ts`
 - **Declarative Skills**: `packages/shared/src/skills.ts`, `packages/control-plane/src/skills.ts`
