@@ -76,7 +76,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: rustup target add aarch64-apple-ios
       - run: pnpm --filter @requena-bots/client tauri ios init --ci
-      - run: pnpm --filter @requena-bots/client tauri ios build --ci --no-sign --archive-only
+      - name: Avoid non-TTY pnpm purge inside Xcode build phase
+        run: |
+          printf '%s\n' 'verify-deps-before-run=false' 'confirm-modules-purge=false' >> "$HOME/.npmrc"
+      - env:
+          pnpm_config_verify_deps_before_run: "false"
+          pnpm_config_confirm_modules_purge: "false"
+        run: pnpm --filter @requena-bots/client tauri ios build --ci --no-sign --archive-only
       - name: Package the unsigned .ipa
         run: |
           mkdir -p release Payload

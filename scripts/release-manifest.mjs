@@ -1,11 +1,20 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { dirname, basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ReleaseManifestSchema, ReleaseVersionSchema, UPSTREAM_RELEASES_URL } from "../packages/shared/dist/index.js";
 
 const TAURI_DIR = "apps/client/src-tauri";
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+const APP_ICON_URL =
+  "https://raw.githubusercontent.com/Carlos-Requena/reque-bots/main/apps/client/src-tauri/icons/icon.png";
+const REPO_URL = "https://github.com/Carlos-Requena/reque-bots";
+
+function assertSafeAssetName(name) {
+  if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith(".")) {
+    throw new Error(`Invalid release asset name '${name}'.`);
+  }
+}
 
 function decodeMinisign(value) {
   return Buffer.from(value, "base64").toString("utf8").split("\n");
@@ -53,6 +62,8 @@ export function verifyArchive({ archive, signature, pubkey, version }) {
 }
 
 export function buildManifest({ version, notes, pubDate, archiveName, signature, ipa }) {
+  assertSafeAssetName(archiveName);
+  if (ipa) assertSafeAssetName(ipa.name);
   const asset = (name) => `${UPSTREAM_RELEASES_URL}/download/v${version}/${name}`;
   return ReleaseManifestSchema.parse({
     version,
@@ -68,6 +79,51 @@ export function buildManifest({ version, notes, pubDate, archiveName, signature,
         }
       : {})
   });
+}
+
+export function buildSideStoreSource({ version, notes, pubDate, identifier, ipa }) {
+  ReleaseVersionSchema.parse(version);
+  assertSafeAssetName(ipa.name);
+  const downloadURL = `${UPSTREAM_RELEASES_URL}/download/v${version}/${ipa.name}`;
+  return {
+    name: "Requena Bots",
+    subtitle: "Personal autonomous bot OS",
+    description: "Official releases of Requena Bots for iPhone (SideStore / AltStore).",
+    identifier,
+    iconURL: APP_ICON_URL,
+    website: REPO_URL,
+    tintColor: "#2563EB",
+    apps: [
+      {
+        name: "Requena Bots",
+        bundleIdentifier: identifier,
+        developerName: "Carlos Requena",
+        subtitle: "Autonomous bot companions",
+        localizedDescription: "Connect to your paired Mac over Tailscale for chat, approvals, and voice calls.",
+        iconURL: APP_ICON_URL,
+        tintColor: "#2563EB",
+        category: "utilities",
+        versions: [
+          {
+            version,
+            date: pubDate,
+            localizedDescription: notes,
+            downloadURL,
+            size: ipa.bytes.length,
+            minOSVersion: "15.0"
+          }
+        ],
+        appPermissions: {
+          privacy: {
+            NSCameraUsageDescription: "Scan the one-time pairing code shown on your Mac to connect this iPhone.",
+            NSMicrophoneUsageDescription: "Talk to your companion in voice calls and dictate messages. Audio is transcribed on your Mac.",
+            NSLocalNetworkUsageDescription: "Connect to your paired Mac on your private network for chat and calls."
+          }
+        }
+      }
+    ],
+    news: []
+  };
 }
 
 function main([command, ...args]) {
@@ -86,15 +142,22 @@ function main([command, ...args]) {
     const { version } = config;
     const signature = readFileSync(`${archivePath}.sig`, "utf8").trim();
     verifyArchive({ archive: readFileSync(archivePath), signature, pubkey: config.plugins.updater.pubkey, version });
+    const notes = readFileSync(notesPath, "utf8").trim();
+    const pubDate = new Date().toISOString();
+    const ipa = ipaPath ? { name: basename(ipaPath), bytes: readFileSync(ipaPath) } : undefined;
     const manifest = buildManifest({
       version,
-      notes: readFileSync(notesPath, "utf8").trim(),
-      pubDate: new Date().toISOString(),
+      notes,
+      pubDate,
       archiveName: basename(archivePath),
       signature,
-      ipa: ipaPath ? { name: basename(ipaPath), bytes: readFileSync(ipaPath) } : undefined
+      ipa
     });
     writeFileSync(output, JSON.stringify(manifest, null, 2) + "\n");
+    if (ipa) {
+      const source = buildSideStoreSource({ version, notes, pubDate, identifier: config.identifier, ipa });
+      writeFileSync(join(dirname(output), "source.json"), JSON.stringify(source, null, 2) + "\n");
+    }
     return 0;
   }
   console.error("Usage: release-manifest.mjs check <tag> | build <archive> <notes> <output> [ipa]");

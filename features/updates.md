@@ -58,7 +58,7 @@ The app finds new versions in the public GitHub Releases of `Carlos-Requena/requ
 
 The workflow stops if the tag, the two versions, or the signing setup do not match. It then builds and signs the app, verifies the archive against the committed public key, and publishes the `.dmg`, `.app.tar.gz`, `.sig`, and `latest.json`. A tag with a suffix, such as `v1.1.0-alpha.1`, becomes a prerelease, which the app does not offer.
 
-For an unsigned `.ipa`, set the repository variable `IOS_RELEASE` to `true`. The workflow adds the file and its SHA-256 to the release. If that job fails, the macOS release still goes out. SideStore or AltStore signs the `.ipa` with the user's Apple ID.
+For an unsigned `.ipa` and a SideStore/AltStore feed (`source.json`), set the repository variable `IOS_RELEASE` to `true`. The workflow adds the `.ipa`, its SHA-256 in `latest.json`, and `source.json` to the release. If that job fails, the macOS release still goes out. Add `https://github.com/Carlos-Requena/reque-bots/releases/latest/download/source.json` once in SideStore or AltStore to install and update without downloading `.ipa` files by hand.
 
 ## Gotchas
 

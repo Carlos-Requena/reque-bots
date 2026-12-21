@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { buildManifest, findReleaseProblems, verifyArchive } from "./release-manifest.mjs";
+import { buildManifest, buildSideStoreSource, findReleaseProblems, verifyArchive } from "./release-manifest.mjs";
 
 const archive = Buffer.from("archive");
 const base64 = (value: string | Buffer) => Buffer.from(value).toString("base64");
@@ -79,5 +79,40 @@ describe("latest.json", () => {
   });
   it("refuses names that would leave the release", () => {
     expect(() => buildManifest({ ...input, archiveName: "../../evil.tar.gz" })).toThrow();
+  });
+});
+
+describe("SideStore / AltStore source.json", () => {
+  it("describes the tagged .ipa with size, bundle id, and privacy strings", () => {
+    const ipaBytes = Buffer.from("ipa-bytes");
+    const source = buildSideStoreSource({
+      version: "1.0.2",
+      notes: "- Adds SideStore source",
+      pubDate: "2026-12-21T14:00:00.000Z",
+      identifier: "com.requena.bots",
+      ipa: { name: "Requena-Bots_1.0.2.ipa", bytes: ipaBytes }
+    });
+    expect(source.identifier).toBe("com.requena.bots");
+    expect(source.apps[0]?.bundleIdentifier).toBe("com.requena.bots");
+    expect(source.apps[0]?.versions[0]).toEqual({
+      version: "1.0.2",
+      date: "2026-12-21T14:00:00.000Z",
+      localizedDescription: "- Adds SideStore source",
+      downloadURL: "https://github.com/Carlos-Requena/reque-bots/releases/download/v1.0.2/Requena-Bots_1.0.2.ipa",
+      size: ipaBytes.length,
+      minOSVersion: "15.0"
+    });
+    expect(source.apps[0]?.appPermissions.privacy.NSCameraUsageDescription).toContain("pairing");
+  });
+  it("refuses unsafe .ipa asset names", () => {
+    expect(() =>
+      buildSideStoreSource({
+        version: "1.0.2",
+        notes: "- test",
+        pubDate: "2026-12-21T14:00:00.000Z",
+        identifier: "com.requena.bots",
+        ipa: { name: "../evil.ipa", bytes: Buffer.from("x") }
+      })
+    ).toThrow("Invalid release asset name");
   });
 });
