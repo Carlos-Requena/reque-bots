@@ -153,7 +153,8 @@ import {
   formatActionReply,
   parseBotAction,
   redactActionReply,
-  type BotActionOutcome
+  type BotActionOutcome,
+  type ParsedBotAction
 } from "./chat-bridge.js";
 import {
   buildCompilePrompt,
@@ -424,8 +425,12 @@ function withRedactedContent(message: MessageRecord): MessageRecord {
   return { ...message, content, estimatedTokens: estimateTokens(content) };
 }
 
-function withVoiceDisplayText(rawReply: MessageRecord): MessageRecord {
-  const text = voiceSubtitle(redactActionReply(rawReply.content, { omitActions: true }));
+function withVoiceDisplayText(rawReply: MessageRecord, written: ParsedBotAction): MessageRecord {
+  const text = voiceSubtitle(
+    written.kind === "none"
+      ? rawReply.content
+      : redactActionReply(rawReply.content, { omitActions: true })
+  );
   const content = text.trim().length === 0 ? NO_OUTPUT : text;
   const actionKind = privateActionKind(rawReply);
   return {
@@ -2754,7 +2759,7 @@ export class DurableControlPlane {
       const redacted = written.kind === "none" ? reply : withRedactedContent(reply);
       const stored =
         turn.voice !== undefined && turn.collaborationDepth === 0
-          ? withVoiceDisplayText(reply)
+          ? withVoiceDisplayText(reply, written)
           : redacted;
       if (parsed.kind !== "action" || !canAct) {
         if (parsed.kind !== "none") {

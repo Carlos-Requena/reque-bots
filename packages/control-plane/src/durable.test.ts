@@ -271,6 +271,32 @@ describe("voice replies", () => {
     expect(prompts.at(-1)).toContain("(no output)");
     expect(prompts.at(-1)).not.toContain(JSON.stringify(mermaid));
   });
+
+  it("stores the prose and diagrams of an action-free voice reply without redaction", async () => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    const text =
+      "Token: unidad mínima de texto.\n\n```mermaid\nflowchart TD\n  A[Token: palabra] --> B\n```";
+    script = () => replyWith(`[EMOTION]: happy\n[JP]: はい。\n[ES]: ${text}`);
+    const events = await collect(controlPlane.sendMessage(id, { content: "hola", voice }));
+    expect(completed(events)?.content).toBe(text);
+    expect(storedReplies()).toEqual([{ content: text, tokens: estimateTokens(text) }]);
+  });
+
+  it.each([
+    ["a valid", mermaid],
+    ["an invalid", { kind: "file_create", filename: "nota.md" }]
+  ])("redacts secrets and omits the fence of a voice reply with %s action", async (_name, action) => {
+    const controlPlane = open();
+    const { id } = controlPlane.createSession({ botIds: ["mio"] });
+    const replies = [
+      `[EMOTION]: nod\n[JP]: はい。\n[ES]: Uso password=hunter2secret ahora.\n${fenced(action)}`,
+      "[ES]: Listo."
+    ];
+    script = () => replyWith(replies.shift() ?? "");
+    await collect(controlPlane.sendMessage(id, { content: "hazlo", voice, acceptToolEvents: true }));
+    expect(storedReplies()[0]?.content).toBe("Uso password=[REDACTED] ahora.");
+  });
 });
 
 describe("bots", () => {
