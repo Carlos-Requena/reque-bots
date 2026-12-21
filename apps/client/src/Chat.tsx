@@ -1,11 +1,13 @@
 import { Fragment, useMemo, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, ChevronLeft, Ellipsis, Phone, Plus, UserRound, Square } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, Settings, Phone, UserRound, Square } from "lucide-react";
 import {
   ApprovalUserActionSchema,
   MAX_MESSAGE_CHARS,
   type MessageRecord,
   type PendingApprovalRecord
 } from "@requena-bots/shared";
+import { AddMenu, ChatFile, FilePreview } from "./ChatFiles.js";
+import { Companion } from "./Companion.js";
 import { BotMark } from "./Avatar.js";
 import { canDecide } from "./daemonClient.js";
 import { ModelPicker, ContextMeter, subscriptions } from "./ChatControls.js";
@@ -50,14 +52,13 @@ export function Approval({ record, workspace: w }: { record: PendingApprovalReco
             <button
               key={action}
               className={action === "allow_once" ? "primary" : "pill"}
-              disabled={w.deciding || w.connecting || !canDecide(record, action)}
+              disabled={w.deciding || w.busy || !canDecide(record, action)}
               onClick={() => w.decide(record, action).catch((error: unknown) => w.setError(describe(error)))}
             >
               {labels[action]}
             </button>
           ))}
       </div>
-      {request && <small>After approval, ask the bot to retry in this chat.</small>}
       {record.isGroupChat && (
         <small>
           {canDecide(record, "deny")
@@ -75,7 +76,10 @@ export type Panel =
   | "Computer"
   | "Plugins & Security"
   | "Skills & Routines"
-  | "Pages"
+  | "Hooks"
+  | "Vault"
+  | "Team scope"
+  | "Avatar Debug"
   | "Proactivity"
   | "Settings"
   | "Memory"
@@ -84,7 +88,7 @@ export type Panel =
   | "Context window"
   | "Create New Bot"
   | "Studio"
-  | "Tools";
+  | "Bots & Rooms";
 
 function Bubble({
   message,
@@ -136,6 +140,7 @@ function Bubble({
         {message.role === "system" && <small>System</small>}
         {user ? message.content : message.role === "assistant" ? <AssistantText parts={parts} /> :
           <MentionText text={message.content} />}
+        {message.attachments?.map((file) => <ChatFile file={file} key={file.id} w={w} />)}
         {user && (
           <button className="reaction" title="Local reaction" aria-pressed={reacted} onClick={toggle}>
             ❤️
@@ -184,13 +189,14 @@ interface Props {
   covered?: boolean;
   studio: boolean;
   open: (panel: Panel) => void;
-  back: () => void;
+  paused?: boolean;
   domain: string;
 }
 
-export function Chat({ workspace: w, mobile, studio, open, back, domain, visible = true, covered }: Props) {
+export function Chat({ workspace: w, mobile, studio, open, paused, domain, visible = true, covered }: Props) {
   const { bot, current, session, busy } = w;
   const [drafts, setDrafts] = useState(new Map<string, string>());
+  const [uploads, setUploads] = useState(new Map<string, File[]>());
   const [reactions, react] = useState(new Map<string, boolean>());
   const [dictating, setDictating] = useState(false);
   const stream = useRef<HTMLDivElement>(null);
@@ -198,6 +204,16 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
   const follow = useRef(true);
   const key = session?.id ?? bot.id;
   const draft = drafts.get(key) ?? "";
+  const files = uploads.get(key) ?? [];
+  const ready = !!draft.trim() || files.length > 0;
+  function changeFiles(next: File[], id = key) {
+    setUploads((old) => {
+      const map = new Map(old);
+      map.delete(key);
+      if (next.length) map.set(id, next);
+      return map;
+    });
+  }
   const group = session?.isGroupChat;
   const title = group ? session.title : bot.name;
   const members = w.bots.filter((b) => session?.botIds.includes(b.id));
@@ -224,7 +240,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
   useLayoutEffect(() => {
     const list = stream.current;
     if (list && follow.current) list.scrollTop = list.scrollHeight;
-  }, [key, current, w.pending.length, studio, visible]);
+  }, [key, current, w.pending.length, studio, visible, files.length]);
   useLayoutEffect(() => {
     const el = input.current;
     if (el) {
@@ -233,38 +249,42 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
     }
   }, [draft, visible]);
   function send() {
-    if (busy || disabled || dictating || !draft.trim()) return;
+    if (busy || disabled || dictating || !ready) return;
     follow.current = true;
     const text = draft.trim();
     void w.send(
       text,
-      () => setDraft(""),
-      (id) =>
+      () => {
+        setDraft("");
+        changeFiles([]);
+      },
+      (id) => {
+        changeFiles(files, id);
         setDrafts((old) => {
           const next = new Map(old);
           next.delete(key);
           next.set(id, draft);
           return next;
-        })
+        });
+      },
+      { files }
     );
   }
   if (!visible) return null;
   return (
     <main className="chat">
       <header>
-        {mobile && (
-          <button className="icon back" title="Back to bots" onClick={back}>
-            <ChevronLeft />
-          </button>
-        )}
-        <button className="identity" title="Open Studio" onClick={() => open("Studio")}>
+        <button className="identity" title={mobile ? "Bots & Rooms" : "Open Studio"}
+          aria-haspopup="dialog" onClick={() => open(mobile ? "Bots & Rooms" : "Studio")}>
           {mark}
           <b>
             {title}
             {mobile && !w.api && <small>Preview</small>}
           </b>
+          {mobile && <ChevronDown />}
         </button>
         <div className="utilities">
+          {!mobile && <ContextMeter w={w} more={() => open("Context window")} />}
           {!group && <ModelPicker key={bot.id} w={w} />}
           <button
             className="icon call-trigger"
@@ -277,18 +297,17 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
             <Phone />
             <span>Call</span>
           </button>
-          <button
+          {!mobile && <button
             className="dock-toggle"
             title="Studio"
             aria-pressed={studio}
             onClick={() => open("Studio")}
           >
             <UserRound /> Studio
-          </button>
-          <button className="icon" title="More tools" onClick={() => open("Tools")}>
-            <Ellipsis />
-            {w.approvals.length > 0 && <i />}
-          </button>
+          </button>}
+          {mobile && <button className="icon" title="Settings" aria-label="Settings" onClick={() => open("Settings")}>
+            <Settings />
+          </button>}
         </div>
       </header>
       {disabled && (
@@ -314,6 +333,8 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           </button>
         </div>
       )}
+      <div className="chat-body">
+      {mobile && <Companion w={w} mobile paused={!!paused || !!covered} />}
       <section
         className="stream"
         ref={stream}
@@ -388,6 +409,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           )}
         </div>
       </section>
+      </div>
       {scrolledUp && <div className="scroll-anchor">
         <button aria-label="Scroll to bottom" onClick={() => {
           const list = stream.current;
@@ -417,6 +439,10 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           ))}
         </div>
       )}
+      {!!files.length && <div className="file-previews">
+        {files.map((file, i) => <FilePreview key={i + file.name} file={file} disabled={busy}
+          remove={() => changeFiles(files.filter((_, index) => index !== i))} />)}
+      </div>}
       <form
         className="composer"
         onSubmit={(e) => {
@@ -424,9 +450,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           if (e.target === e.currentTarget) send();
         }}
       >
-        <button type="button" className="icon" title="Chat tools" onClick={() => open("Tools")}>
-          <Plus />
-        </button>
+        <AddMenu key={"add:" + key} files={files} change={changeFiles} w={w} disabled={busy || dictating} />
         <textarea
           rows={1}
           ref={input}
@@ -450,8 +474,7 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
             send();
           }}
         />
-        <ContextMeter w={w} more={() => open("Context window")} />
-        {!covered && !busy && (
+        {!covered && !busy && !ready && (
           <Dictation
             key={key}
             workspace={w}
@@ -475,21 +498,22 @@ export function Chat({ workspace: w, mobile, studio, open, back, domain, visible
           <button
             key="stop"
             type="button"
-            className="stop"
+            className="icon stop"
+            aria-label="Stop"
             onClick={(e) => {
               e.preventDefault();
               w.stop?.();
             }}
           >
-            <Square fill="currentColor" /> Stop
+            <Square fill="currentColor" />
           </button>
-        ) : (
+        ) : ready && (
           <button
             key="send"
             type="submit"
             className="icon send"
             title="Send message"
-            disabled={busy || dictating || !!disabled || !draft.trim()}
+            disabled={busy || dictating || !!disabled}
           >
             <ArrowUp />
           </button>

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   AccountMemoryFactSchema,
   AccountMemoryKeySchema,
@@ -22,6 +23,7 @@ import {
   SessionRecordSchema,
   SubscriptionProviderSchema,
   SubscriptionSnapshotSchema,
+  type AttachmentInput,
   type Effort,
   type SubscriptionProvider,
   TeamKnowledgeProposalSchema,
@@ -56,6 +58,19 @@ export interface Connection {
 }
 
 export const localDaemon: Connection = { url: INITIAL_CLIENT_SHELL.daemonBaseUrl, token: "" };
+
+const shortcutTemplate = z.object({
+  name: z.string().min(1),
+  endpoint: z.literal("/api/inbox"),
+  method: z.literal("POST"),
+  body: z.record(z.unknown()),
+  limits: z.object({
+    maxAttachments: z.number().int().positive(),
+    maxAttachmentBytes: z.number().int().positive(),
+    maxTotalAttachmentBytes: z.number().int().positive(),
+    maxRequestBodyBytes: z.number().int().positive()
+  })
+});
 
 export function daemonOrigin(value: string) {
   const url = URL.canParse(value) ? new URL(value) : null;
@@ -95,6 +110,9 @@ export function canDecide(record: PendingApprovalRecord, action: ApprovalUserAct
 
 export class DaemonError extends Error {
   override name = "DaemonError";
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
 }
 
 async function errorMessage(response: Response, token: string) {
@@ -330,10 +348,10 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
           413: "Message too long. Send a shorter message."
         };
         if (connection.paired && response.status === 401)
-          throw new DaemonError("Access expired or revoked. Forget this Mac and scan a new code.");
+          throw new DaemonError("Access expired or revoked. Forget this Mac and scan a new code.", 401);
         if (path.startsWith("google") || path.startsWith("pairing")) {
           if (response.status === 401 || response.status === 403)
-            throw new DaemonError("Access denied. Check the Mac connection or start a new pairing.");
+            throw new DaemonError("Access denied. Check the Mac connection or start a new pairing.", response.status);
           if (response.status === 429) throw new DaemonError("Too many attempts. Please wait and try again.");
           throw new DaemonError(message[response.status] ?? "Request failed. Check the Mac and try again.");
         }
@@ -351,7 +369,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
             ? detail?.replaceAll(credential, "[redacted]")
             : detail;
         throw new DaemonError(
-          safeDetail ?? message[response.status] ?? "Daemon request failed (" + response.status + ")."
+          safeDetail ?? message[response.status] ?? "Daemon request failed (" + response.status + ").", response.status
         );
       }
       return await consume(response, timeout);
@@ -361,6 +379,99 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
   }
   function json(path: string, method?: string, data?: unknown, turn?: AbortSignal): Promise<unknown> {
     return request(path, (response) => response.json(), method, data, turn);
+  }
+  function turnReader(
+    id: string,
+    emit: (event: ChatStreamEvent) => void,
+    members?: readonly string[],
+    resume?: { turnId?: string; botId?: string }
+  ) {
+    return async (response: Response, timeout: ReturnType<typeof deadline>) => {
+      if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream"))
+        throw new Error("Expected an event stream from the daemon.");
+      let turn = resume?.turnId;
+      let speaker = resume?.botId;
+      let next: string | undefined;
+      let depth = resume ? undefined : 0;
+      let completed = false;
+      let failed = false;
+      const seen = new Set(turn ? [turn] : []);
+      const unexpected = () => {
+        throw new Error("Unexpected turn event.");
+      };
+      await readEvents(
+        response.body,
+        (event) => {
+          if (failed || ("sessionId" in event && event.sessionId !== id)) unexpected();
+          if (resume && !turn && !next && !seen.size && event.type !== "error") {
+            if (event.type !== "tool_result") throw new Error(interrupted);
+            turn = event.turnId;
+            speaker = event.message.authorBotId;
+            seen.add(turn);
+          }
+          if (event.type === "bot_handoff") {
+            if (
+              !completed ||
+              event.turnId !== turn ||
+              event.fromBotId !== speaker ||
+              event.toBotId === speaker ||
+              (depth !== undefined && event.depth !== depth + 1) ||
+              (members && !members.includes(event.toBotId))
+            )
+              unexpected();
+            depth = event.depth;
+            completed = false;
+            next = event.toBotId;
+            turn = undefined;
+          } else if (event.type === "turn_started") {
+            if (
+              turn ||
+              seen.has(event.turnId) ||
+              event.userMessage.sessionId !== id ||
+              (members && !members.includes(event.botId)) ||
+              (next && event.botId !== next)
+            )
+              unexpected();
+            seen.add(event.turnId);
+            speaker = event.botId;
+            turn = event.turnId;
+            next = undefined;
+          } else {
+            if (completed || (turn !== undefined && turn !== event.turnId)) unexpected();
+            if (event.type === "error") failed = true;
+            else if (!turn) throw new Error(interrupted);
+            if (
+              (event.type === "approval_required" || event.type === "tool_approval_required") &&
+              (event.approval.sessionId !== id ||
+                (event.type === "approval_required" && event.approval.turnId !== turn) ||
+                event.approval.botId !== speaker ||
+                (event.type === "tool_approval_required" &&
+                  event.toolCallId !== event.approval.toolCallId))
+            )
+              unexpected();
+            if (
+              event.type === "tool_result" &&
+              (event.message.role !== "tool" ||
+                event.message.sessionId !== id ||
+                event.message.turnId !== turn)
+            )
+              unexpected();
+            if (event.type === "turn_completed") {
+              if (
+                event.message.sessionId !== id ||
+                event.message.role !== "assistant" ||
+                (speaker && event.message.authorBotId && event.message.authorBotId !== speaker)
+              )
+                unexpected();
+              completed = true;
+            }
+          }
+          emit(event);
+        },
+        timeout
+      );
+      if (!failed && !completed) throw new Error(interrupted);
+    };
   }
   const sessionPath = (id: string) => "sessions/" + segment(id);
   return {
@@ -407,96 +518,37 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       turnSignal?: AbortSignal,
       members?: readonly string[],
       effort?: Effort,
-      voice?: VoiceReplyRequest
+      voice?: VoiceReplyRequest,
+      attachments?: AttachmentInput[]
     ) {
       return request(
         sessionPath(id) + "/messages",
-        async (response, timeout) => {
-          if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream"))
-            throw new Error("Expected an event stream from the daemon.");
-          let turn: string | undefined;
-          let speaker: string | undefined;
-          let next: string | undefined;
-          let depth = 0;
-          let completed = false;
-          let failed = false;
-          const seen = new Set<string>();
-          const unexpected = () => {
-            throw new Error("Unexpected turn event.");
-          };
-          await readEvents(
-            response.body,
-            (event) => {
-              if (failed || ("sessionId" in event && event.sessionId !== id)) unexpected();
-              if (event.type === "bot_handoff") {
-                if (
-                  !completed ||
-                  event.turnId !== turn ||
-                  event.fromBotId !== speaker ||
-                  event.toBotId === speaker ||
-                  event.depth !== depth + 1 ||
-                  (members && !members.includes(event.toBotId))
-                )
-                  unexpected();
-                depth = event.depth;
-                completed = false;
-                next = event.toBotId;
-                turn = undefined;
-              } else if (event.type === "turn_started") {
-                if (
-                  turn ||
-                  seen.has(event.turnId) ||
-                  event.userMessage.sessionId !== id ||
-                  (members && !members.includes(event.botId)) ||
-                  (next && event.botId !== next)
-                )
-                  unexpected();
-                seen.add(event.turnId);
-                speaker = event.botId;
-                turn = event.turnId;
-                next = undefined;
-              } else {
-                if (completed || (turn !== undefined && turn !== event.turnId)) unexpected();
-                if (event.type === "error") failed = true;
-                else if (!turn) throw new Error(interrupted);
-                if (
-                  (event.type === "approval_required" || event.type === "tool_approval_required") &&
-                  (event.approval.sessionId !== id ||
-                    (event.type === "approval_required" && event.approval.turnId !== turn) ||
-                    event.approval.botId !== speaker ||
-                    (event.type === "tool_approval_required" &&
-                      event.toolCallId !== event.approval.toolCallId))
-                )
-                  unexpected();
-                if (
-                  event.type === "tool_result" &&
-                  (event.message.role !== "tool" ||
-                    event.message.sessionId !== id ||
-                    event.message.turnId !== turn)
-                )
-                  unexpected();
-                if (event.type === "turn_completed") {
-                  if (
-                    event.message.sessionId !== id ||
-                    event.message.role !== "assistant" ||
-                    (event.message.authorBotId && event.message.authorBotId !== speaker)
-                  )
-                    unexpected();
-                  completed = true;
-                }
-              }
-              emit(event);
-            },
-            timeout
-          );
-          if (!failed && !completed) throw new Error(interrupted);
-        },
+        turnReader(id, emit, members),
         "POST",
-        SendMessageRequestSchema.parse({ content, botId, acceptToolEvents: true, effort, voice }),
+        SendMessageRequestSchema.parse({ content, botId, acceptToolEvents: true, effort, voice, attachments }),
         turnSignal,
         true
       );
     },
+    resumeApproval(
+      id: string,
+      approvalId: string,
+      action: "allow_once" | "always_allow",
+      emit: (event: ChatStreamEvent) => void,
+      signal?: AbortSignal,
+      expected: { turnId?: string; botId?: string; members?: readonly string[] } = {}
+    ) {
+      return request(
+        sessionPath(id) + "/approvals/" + segment(approvalId) + "/resume",
+        turnReader(id, emit, expected.members, expected),
+        "POST",
+        { action },
+        signal,
+        true
+      );
+    },
+    attachment: (id: string) => request("attachments/" + segment(id), (response) => response.blob()),
+    shortcutTemplate: async () => shortcutTemplate.parse(await json("inbox/shortcut-template")),
     voiceStatus: async () => VoiceStatusSchema.parse(await json("voice/status")),
     transcribe: async (audio: string, language: TranscribeLanguage) =>
       TranscribeResponseSchema.parse(await json("voice/transcribe", "POST", { audio, language })),

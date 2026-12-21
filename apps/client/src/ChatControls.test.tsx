@@ -165,7 +165,7 @@ describe("Model selection", () => {
     ])
       expect(key).not.toBe(effortKey("local", { ...bot, ...change }));
   });
-  it("keeps model selection outside the composer with a non-submitting context trigger next to dictation", () => {
+  it("keeps model selection in the header and context out of the mobile composer", () => {
     function Mobile() {
       const w = useWorkspace(localDaemon, false);
       return (
@@ -174,7 +174,6 @@ describe("Model selection", () => {
           mobile
           studio={false}
           open={vi.fn()}
-          back={vi.fn()}
           domain="localhost"
         />
       );
@@ -185,7 +184,7 @@ describe("Model selection", () => {
       const [header, composer] = html.split('<form class="composer">');
       expect(header).toContain('aria-label="Change model"');
       expect(header).toContain('aria-label="Call"');
-      expect(composer).toContain('type="button" class="context-trigger"');
+      expect(html).not.toContain("context-trigger");
       expect(composer).toContain("dictate");
       expect(composer).not.toContain("model-trigger");
     } finally {

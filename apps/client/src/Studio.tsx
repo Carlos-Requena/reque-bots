@@ -35,11 +35,13 @@ function draftBot() {
 export function Studio({
   workspace: w,
   creating,
+  debugging = false,
   paused,
   done
 }: {
   workspace: Workspace;
   creating: boolean;
+  debugging?: boolean;
   paused: boolean;
   done?: () => void;
 }) {
@@ -68,10 +70,8 @@ export function Studio({
   const [initialCharacter, setInitialCharacter] = useState(() => w.selections.get(original.id) ?? defaultCharacterSelection(original.id));
   const [character, setCharacter] = useState(initialCharacter);
   const resolved = useResolvedCharacter(character);
-  const [debug, setDebug] = useState<typeof DEFAULT_DEBUG | null>(null);
+  const [debug, setDebug] = useState<typeof DEFAULT_DEBUG | null>(debugging ? DEFAULT_DEBUG : null);
   const [telemetry, setTelemetry] = useState<AvatarPlaybackInfo>();
-  const canDebug = (import.meta as ImportMeta & { env: { DEV: boolean } }).env.DEV ||
-    (typeof location !== "undefined" && new URLSearchParams(location.search).get("avatarDebug") === "1");
   const [drafts, setDrafts] = useState<Partial<Record<Model, RalseiAppearanceConfig>>>({});
   const model = modelForStyle(variant) ?? "ralsei-classic";
   const labels = controls[model];
@@ -150,12 +150,6 @@ export function Studio({
         />
       ) : (
         <h2>{bot.name}</h2>
-      )}
-      {canDebug && (
-        <button type="button" className="pill" aria-expanded={!!debug} onClick={() => {
-          setTelemetry(undefined);
-          setDebug(debug ? null : DEFAULT_DEBUG);
-        }}>Avatar Debug</button>
       )}
       {debug ? (
         <AvatarDebugPanel character={character} onCharacterChange={selectCharacter}
@@ -300,7 +294,7 @@ export function Studio({
                     : w.bot.proactivity.enabled
                       ? "Read-only"
                       : "Off"}{" "}
-                · Manage in Tools
+                · Manage in Settings
               </small>
               <label>
                 Preview mood
@@ -329,7 +323,7 @@ export function Studio({
                 setDrafts({});
                 choose(initialStyle, initialPortrait);
                 selectCharacter(initialCharacter);
-                setDebug(null);
+                setDebug(debugging ? DEFAULT_DEBUG : null);
                 setSaved(false);
                 setThreshold(String(original.compaction.autoCompactAtTokens));
                 preview("idle");

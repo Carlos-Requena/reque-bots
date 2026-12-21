@@ -86,8 +86,12 @@ function SkillEditor({ botId, skill, run }: { botId: string; skill?: SkillRecord
   );
 }
 
-function Skills(props: ToolProps) {
-  const [filter, choose] = useState("");
+export function TeamSkills(props: ToolProps) {
+  return <Skills {...props} initialScope="team" />;
+}
+
+function Skills(props: ToolProps & { initialScope?: string }) {
+  const [filter, choose] = useState(props.initialScope ?? "");
   const bot = props.w.bot;
   return (
     <Resource {...props} load={(api) => api.skills()}>

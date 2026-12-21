@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MessageRecordSchema, splitFencedBlocks, type UiToolArtifact } from "@requena-bots/shared";
+import { BotActionSchema, MessageRecordSchema, splitFencedBlocks, type UiToolArtifact } from "@requena-bots/shared";
 import { Chat } from "./Chat.js";
 import { splitAssistantText, transcriptRows } from "./ChatBlocks.js";
 import { conversation, localMessage, previewGroup, sampleConversation, type Conversation } from "./conversation.js";
@@ -11,7 +11,7 @@ import { useWorkspace } from "./useWorkspace.js";
 function Transcript({ current }: { current: Conversation }) {
   const w = useWorkspace(localDaemon, false);
   const workspace = { ...w, current, session: current.session, pending: [], busy: false, connecting: false };
-  return <Chat workspace={workspace} mobile={false} studio={false} open={vi.fn()} back={vi.fn()} domain="localhost" />;
+  return <Chat workspace={workspace} mobile={false} studio={false} open={vi.fn()} domain="localhost" />;
 }
 
 function render(current: Conversation) {
@@ -34,6 +34,20 @@ const action = (name: string) =>
   '```requena-action\n{"kind":"mcp","serverId":"tasks","toolName":"' + name + '"}\n```';
 
 describe("interactive chat transcript", () => {
+  it.each(["choice", "plan", "mermaid"] as const)("omits the raw footer for a %s-only action", (kind) => {
+    const { thread } = sampleConversation();
+    const card = thread.messages.find((item) => item.actionKind === kind);
+    if (!card) throw new Error("Missing card");
+    const artifact: unknown = JSON.parse(card.content.split("\n\n")[1] ?? "");
+    if (artifact && typeof artifact === "object" && "diagramType" in artifact) delete artifact.diagramType;
+    const fence = "```requena-action\n" + JSON.stringify(BotActionSchema.parse(artifact)) + "\n```";
+    const reply = { ...localMessage(thread.session.id, fence, "azusa"), turnId: card.turnId };
+    const html = render(conversation(thread.session, [reply, card]));
+    expect(html).toContain('class="' + kind + '-card"');
+    expect(html).not.toMatch(/turn-footer|requena-action|1 step/);
+    const extra = { ...reply, content: fence + "\n" + action("ignored") };
+    expect(render(conversation(thread.session, [extra, card]))).not.toMatch(/turn-footer|ignored/);
+  });
   it("keeps the last snapshot in place, counts completed steps and labels all statuses", () => {
     const { session } = sampleConversation().thread;
     const plan: UiToolArtifact = {

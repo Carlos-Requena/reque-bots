@@ -1,0 +1,29 @@
+# Daily client and companions
+
+## Entry Points
+
+- Navigation, Settings and panel views live in `apps/client/src/App.tsx`, `apps/client/src/style.css`, `apps/client/src/Inspectors.tsx` and `apps/client/src/Pages.tsx`.
+- `apps/client/src/Companion.tsx` connects the desktop dock and mobile picture-in-picture (PiP) button to the [avatar player](ralsei-3d-and-animated-bots.md).
+- `apps/client/src/ChatFiles.tsx` handles file selection, previews and downloads. `apps/client/src/attachments.ts` validates and encodes uploads. `apps/client/src/attachments.test.ts` checks sizes, types and encoding.
+- `apps/client/src/ShortcutCard.tsx` shows the iPhone Share Sheet setup. `apps/client/src/daemonClient.ts` fetches the template, downloads files and reads approval streams.
+- `apps/client/src/Chat.tsx`, `apps/client/src/ChatBlocks.tsx`, `apps/client/src/useWorkspace.ts` and `apps/client/src/conversation.ts` manage drafts, pending actions, tool results and [resumed turns](governance-approvals-and-audit.md).
+- Client coverage lives in `apps/client/src/workspace.test.tsx`, `apps/client/src/handoff.test.tsx`, `apps/client/src/daemonClient.test.ts` and `apps/client/src/ChatBlocks.test.tsx`.
+
+## Navigation
+
+Chat opens first. On a phone, tap the name in the header to switch agents or rooms. Use the bottom tabs to return to Chat, review pending approvals and pinned panels in Today, or browse Panels. On desktop the sidebar lists Today, Panels, agents and rooms. Select an agent or room to return to Chat.
+
+On a phone, tap the floating companion to collapse it to a portrait. Tap again to expand it. This device remembers the choice. If storage reads fail, the companion starts expanded and the app follows the system theme. The video pauses when a drawer covers chat or the document is hidden. Wide desktop windows show a companion dock with a Customize button.
+
+Open Settings → General for pairing, the iPhone Share Sheet and appearance. Expand Advanced for Studio, Context window, Memory, Approvals, Audit log and management tools.
+
+## Files and approvals
+
+- Use **Add to chat** to attach images, PDFs, plain text or Markdown. Remove a file by tapping its preview. Send with or without text. Each draft holds up to four files of at most 10 MiB each and 16 MiB combined. Validation runs before base64 encoding. The [daemon](runtime-core.md) checks the bytes.
+- The Shortcut card shows the decoded file limits and the 24 MiB limit for the encoded JSON request. Copy the endpoint and payload separately. Supply the paired credential in the Authorization header. Downloads use the same header and a temporary blob URL.
+- Allowing a paused action opens an authenticated stream for the original turn. The first result continues the existing transcript without repeating the user message. Stop closes that stream. A denial or background approval uses the decision endpoint directly. If the daemon reports no paused turn, the client sends a standalone decision.
+- If resuming fails or you tap Stop before the first event, Chat and Today refresh pending approvals immediately. If the refresh fails, the client keeps the last known list and shows the original error. An interrupted stream shows one alert.
+
+## Verification
+
+Run `pnpm check` and `pnpm --filter @requena-bots/client build`. At phone and desktop widths, check icon alignment with a pending count on Today. Pin a panel, open it from Today and return to Chat. Collapse the phone companion, switch rooms and confirm the preference survives. In Settings, check both file limits and expand Advanced.

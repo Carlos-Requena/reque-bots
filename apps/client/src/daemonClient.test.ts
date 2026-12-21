@@ -284,6 +284,16 @@ describe("daemon HTTP contract", () => {
     await expect(daemonClient(localDaemon, undefined, transport).health()).rejects.toThrow(/token/);
     expect(new Headers(transport.mock.calls[0]?.[1]?.headers).has("Authorization")).toBe(false);
   });
+  it("preserves HTTP 401 for revoked devices and denied pairing requests", async () => {
+    const { client, transport } = mock(new Response(null, { status: 401 }), new Response(null, { status: 401 }));
+    const paired = daemonClient({ ...connection, paired: true }, undefined, transport);
+    await expect(paired.approvals()).rejects.toMatchObject({
+      name: "DaemonError", status: 401, message: expect.stringContaining("Access expired or revoked")
+    });
+    await expect(client.access.devices()).rejects.toMatchObject({
+      name: "DaemonError", status: 401, message: expect.stringContaining("Access denied")
+    });
+  });
   it.each([401, 403, 409, 500])("keeps echoed credentials out of errors for HTTP %i", async (status) => {
     const { client } = mock(
       Response.json(
@@ -488,6 +498,16 @@ describe("group turn streams", () => {
     expect(thread.messages.filter((m) => m.role === "assistant").map((m) => m.authorBotId)).toEqual(members);
     expect(thread.delta).toBe("");
     expect(thread.speaker).toBe("custom-two");
+  });
+  it("continues resumed group handoffs at their original depth and rejects gaps", async () => {
+    const rest = events.slice(5);
+    const { client } = mock(frames(rest), frames([...rest.slice(0, 6), { ...rest[6], depth: 4 }]));
+    const expected = { members, turnId: "turn-1", botId: "mio" };
+    const emit = vi.fn();
+    const resume = () => client.resumeApproval(session.id, "approval", "allow_once", emit, undefined, expected);
+    await resume();
+    expect(emit.mock.calls.map(([item]) => item)).toEqual(rest);
+    await expect(resume()).rejects.toThrow("Unexpected turn");
   });
   it("rejects orphaned, incomplete, misdirected and foreign handoffs", async () => {
     const first = events.slice(0, 3);
@@ -752,5 +772,71 @@ describe("v1.0 desktop and automation", () => {
       expect.objectContaining({ method: "POST", body: JSON.stringify({ language: "sh" }) })
     );
     await expect(client.compileRoutineCode("daily", {})).rejects.toThrow();
+  });
+});
+
+describe("daily chat transport", () => {
+  const tool = {
+    type: "tool_result", sessionId: session.id, turnId: "turn", status: "completed",
+    kind: "sandbox_exec", serverId: "sandbox", toolName: "exec", toolCallId: "pending",
+    message: { ...localMessage(session.id, "Result", azusa.id), turnId: "turn", role: "tool" }
+  };
+  const stream = (events: unknown[]) => new Response(
+    events.map((item) => "data: " + JSON.stringify(item) + "\n\n").join(""), { headers: streamHeaders }
+  );
+
+  it.each(["allow_once", "always_allow"] as const)("resumes %s without a synthetic turn start", async (action) => {
+    const { client, transport } = mock(stream([tool, event, completed]));
+    const emit = vi.fn();
+    await client.resumeApproval(session.id, "approval /1", action, emit);
+    const [url, init] = transport.mock.calls[0] ?? [];
+    expect(url).toBe(connection.url + "api/sessions/" + session.id + "/approvals/approval%20%2F1/resume");
+    expect(init).toMatchObject({ method: "POST", body: JSON.stringify({ action }) });
+    expect(new Headers(init?.headers).get("Accept")).toBe("text/event-stream");
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + connection.token);
+    expect(emit.mock.calls).toEqual([[tool], [event], [completed]]);
+  });
+  it("rejects cross-turn resume events and distinguishes a conflict from a malformed stream", async () => {
+    const { client } = mock(stream([tool, { ...event, turnId: "other" }]), new Response(null, { status: 409 }));
+    await expect(client.resumeApproval(session.id, "a", "allow_once", vi.fn())).rejects.toThrow("Unexpected turn");
+    await expect(client.resumeApproval(session.id, "b", "allow_once", vi.fn())).rejects.toMatchObject({ status: 409 });
+  });
+  it("sends an attachment without text and downloads it with a header-only token", async () => {
+    const { client, transport } = mock(stream([started, completed]), new Response("abc"));
+    const files = [{ name: "note.txt", mimeType: "text/plain" as const, dataBase64: "YWJj" }];
+    await client.send(session.id, azusa.id, "", vi.fn(), undefined, undefined, undefined, undefined, files);
+    expect(JSON.parse(String(transport.mock.calls[0]?.[1]?.body))).toMatchObject({ content: "", attachments: files });
+    expect(await (await client.attachment("file/a")).text()).toBe("abc");
+    const [url, init] = transport.mock.calls[1] ?? [];
+    expect(url).toBe(connection.url + "api/attachments/file%2Fa");
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + connection.token);
+    expect(init?.redirect).toBe("error");
+  });
+  it("cancels a live resume reader and its request when stopped", async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(writer) {
+        writer.enqueue(new TextEncoder().encode("data: " + JSON.stringify(tool) + "\n\n"));
+      },
+      cancel
+    });
+    const { client, transport } = mock(new Response(body, { headers: streamHeaders }));
+    await expect(client.resumeApproval(session.id, "approval", "allow_once",
+      () => controller.abort(), controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(transport.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+  it("reads the governed Shortcut limits and keeps the token out of the URL", async () => {
+    const limits = {
+      maxAttachments: 4, maxAttachmentBytes: 10485760, maxTotalAttachmentBytes: 16777216, maxRequestBodyBytes: 25165824
+    };
+    const { client, transport } = mock(Response.json({
+      name: "Share", endpoint: "/api/inbox", method: "POST", body: { text: "Example" }, limits
+    }));
+    expect((await client.shortcutTemplate()).limits).toEqual(limits);
+    const [url, init] = transport.mock.calls[0] ?? [];
+    expect(url).toBe(connection.url + "api/inbox/shortcut-template");
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + connection.token);
   });
 });

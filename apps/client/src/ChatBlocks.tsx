@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed } from "lucide-react";
 import {
-  BOT_ACTION_FENCE, BotActionSchema, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
+  BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
   type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
 import { BotMark } from "./Avatar.js";
@@ -59,17 +59,17 @@ export function ToolResult({ message }: { message: Message }) {
 
 type Segment = { kind: "text" | "mermaid" | "action"; content: string };
 
-function validAction(part: Segment) {
-  if (part.kind !== "action") return false;
+function parseAction(part: Segment) {
+  if (part.kind !== "action") return;
   const [block] = splitFencedBlocks(part.content).blocks;
-  if (block?.info !== BOT_ACTION_FENCE) return false;
+  if (block?.info !== BOT_ACTION_FENCE) return;
   let action: unknown;
   try {
     action = JSON.parse(block.content);
   } catch {
-    return false;
+    return;
   }
-  return BotActionSchema.safeParse(action).success;
+  return BotActionSchema.safeParse(action).data;
 }
 
 export function splitAssistantText(text: string): Segment[] {
@@ -355,8 +355,12 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
       lastHandoff = row;
     } else if (message.role === "assistant") {
       turn.reply = message;
-      const action = parts.find(validAction);
-      if (action) turn.actions.push(action.content);
+      for (const part of parts) {
+        const action = parseAction(part);
+        if (!action) continue;
+        if (!isUiToolAction(action)) turn.actions.push(part.content);
+        break;
+      }
       const handoff = handoffs.at(-1);
       if (handoff && message.authorBotId === handoff.to) handoff.completed = true;
       if (message.authorBotId && bots.some((b) => b.id === message.authorBotId)) participants.add(message.authorBotId);
