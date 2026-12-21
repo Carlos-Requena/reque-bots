@@ -25,6 +25,8 @@
 - Revoking a device cuts its open streams and blocks responses still pending on the server. Actions already started may finish. Revoking access leaves previously created rules and routines in place.
 - `GET /api/pairing/tailscale` reports whether Tailscale Serve publishes this daemon at `https://<mac>.<tailnet>.ts.net`. `POST /api/pairing/tailscale/enable` and `/disable` turn that on and off. All three are owner-only, and the daemon uses its own bound port, never one from the request.
 - Enabling runs `tailscale serve --bg --yes <port>` only when nothing else answers at `/` on port 443. Another target is reported as `serve_wrong_target` and left as it is.
+- Tailscale Funnel on port 443, or another handler at `/api` or below it, is also `serve_wrong_target`, even when `/` serves this daemon. Neither is changed. Other paths, such as `/docs`, are allowed.
+- Enable and disable requests run one at a time within the daemon.
 - Disabling removes only the background proxy of this daemon. Other paths and ports, and a `tailscale serve` command running in a terminal, stay.
 - Tailscale setup answers `conflict` when the daemon listens beyond loopback or has its own TLS certificate.
 - The Tailscale CLI runs without a shell, for at most 10 seconds. Only the validated hostname and the proxied target, without credentials, reach a response. Messages are fixed.

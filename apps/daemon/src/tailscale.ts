@@ -34,7 +34,7 @@ export interface TailscaleRunnerOptions {
  *
  * `enableServe` publishes the daemon in the background, and never replaces another target.
  * `disableServe` removes only the background proxy of this daemon and keeps every other path, port
- * and foreground command.
+ * and foreground command. Changes run one at a time, in the order of the calls.
  */
 export interface TailscaleServe {
   getStatus(daemonPort: number): Promise<TailscaleStatus>;
@@ -45,7 +45,7 @@ export interface TailscaleServe {
 interface ServedRoot {
   readonly serveMode: Exclude<TailscaleServeMode, "none">;
   readonly target: string | undefined;
-  readonly isHttps: boolean;
+  readonly conflict?: string;
 }
 
 type StatusFields = Pick<TailscaleStatus, "status"> & Partial<TailscaleStatus>;
@@ -71,6 +71,8 @@ const DETAILS = {
   noAnswer: "Tailscale did not answer. Open the Tailscale app and try again.",
   badAddress: "Tailscale did not report a .ts.net address for this Mac.",
   wrongTarget: "The Tailscale address of this Mac already serves something else, which was left as it is.",
+  funnel: "Tailscale Funnel is on for this address, so it is open to the internet. Turn Funnel off for port 443 first.",
+  apiConflict: "Another service uses the /api path of this Tailscale address, which Requena Bots needs. It was left as it is.",
   enableFailed: "Tailscale Serve did not start. Try again from this Mac.",
   disableFailed: "Tailscale Serve did not stop. Try again from this Mac.",
   foreground: "A tailscale serve command in a terminal keeps this address open. Stop it there."
@@ -159,6 +161,9 @@ function withoutCredentials(target: string): string | undefined {
     return undefined;
   }
   const { protocol, host, pathname } = new URL(target);
+  if (protocol === "unix:") {
+    return `unix:${pathname}`;
+  }
   return `${protocol}//${host}${pathname === "/" ? "" : pathname}`;
 }
 
@@ -172,7 +177,23 @@ function isDaemonTarget(target: string | undefined, daemonPort: number): boolean
   );
 }
 
-function findServedRoot(config: unknown, hostname: string): ServedRoot | undefined {
+function valuesAt(value: unknown, address: string): readonly unknown[] {
+  return Object.entries(isRecord(value) ? value : {})
+    .filter(([key]) => key.toLowerCase() === address)
+    .map(([, entry]) => entry);
+}
+
+function proxyOf(handler: unknown): string | undefined {
+  const proxy = read(handler, "Proxy");
+  return typeof proxy === "string" ? proxy : undefined;
+}
+
+function findServedRoot(
+  config: unknown,
+  hostname: string,
+  daemonPort: number
+): ServedRoot | undefined {
+  const address = `${hostname}:${HTTPS_PORT}`;
   const sessions = read(config, "Foreground");
   const scopes = [
     ...Object.values(isRecord(sessions) ? sessions : {}).map((scope) => ({
@@ -180,29 +201,61 @@ function findServedRoot(config: unknown, hostname: string): ServedRoot | undefin
       serveMode: "foreground" as const
     })),
     { scope: config, serveMode: "background" as const }
-  ];
-  for (const { scope, serveMode } of scopes) {
-    const listener = read(scope, "TCP", HTTPS_PORT);
-    const root = read(scope, "Web", `${hostname}:${HTTPS_PORT}`, "Handlers", "/");
+  ].map(({ scope, serveMode }) => {
+    const handlers = valuesAt(read(scope, "Web"), address).flatMap((site) => {
+      const mounts = read(site, "Handlers");
+      return Object.entries(isRecord(mounts) ? mounts : {});
+    });
+    return {
+      serveMode,
+      listener: read(scope, "TCP", HTTPS_PORT),
+      isFunnelOn: valuesAt(read(scope, "AllowFunnel"), address).includes(true),
+      roots: handlers.filter(([path]) => path === "/").map(([, handler]) => handler),
+      apiHandlers: handlers
+        .filter(([path]) => path === "/api" || path.startsWith("/api/"))
+        .map(([, handler]) => handler)
+    };
+  });
+
+  const funnel = scopes.find(({ isFunnelOn }) => isFunnelOn);
+  if (funnel !== undefined) {
+    const { serveMode, roots } = funnel;
+    return { serveMode, target: proxyOf(roots[0]), conflict: DETAILS.funnel };
+  }
+  const shadow = scopes.find(({ apiHandlers }) => apiHandlers.length > 0);
+  if (shadow !== undefined) {
+    const { serveMode, apiHandlers } = shadow;
+    return { serveMode, target: proxyOf(apiHandlers[0]), conflict: DETAILS.apiConflict };
+  }
+  for (const { serveMode, listener, roots } of scopes) {
     const isHttps = read(listener, "HTTPS") === true;
-    const isRootFree = root === undefined && isHttps && serveMode === "background";
+    const isRootFree = roots.length === 0 && isHttps && serveMode === "background";
     if (listener === undefined || isRootFree) {
       continue;
     }
-    const proxy = read(root, "Proxy");
+    const targets = roots.map(proxyOf);
+    const isOurs = (target: string | undefined) => isDaemonTarget(target, daemonPort);
+    if (isHttps && targets.length > 0 && targets.every(isOurs)) {
+      return { serveMode, target: targets[0] };
+    }
     const forward = read(listener, "TCPForward");
     const target =
-      typeof proxy === "string"
-        ? proxy
-        : typeof forward === "string"
-          ? `tcp://${forward}`
-          : undefined;
-    return { serveMode, target, isHttps };
+      targets.find((candidate) => candidate !== undefined && !isOurs(candidate)) ??
+      (typeof forward === "string" ? `tcp://${forward}` : targets[0]);
+    return { serveMode, target, conflict: DETAILS.wrongTarget };
   }
   return undefined;
 }
 
 export function createTailscaleServe(run: TailscaleRunner): TailscaleServe {
+  let lastChange: Promise<unknown> = Promise.resolve();
+
+  function serialize(change: () => Promise<TailscaleStatus>): Promise<TailscaleStatus> {
+    const result = lastChange.then(change);
+    lastChange = result.catch(() => undefined);
+    return result;
+  }
+
   async function getStatus(daemonPort: number): Promise<TailscaleStatus> {
     if (!Number.isInteger(daemonPort) || daemonPort < 1 || daemonPort > 65_535) {
       throw new RangeError("The daemon port must be an integer between 1 and 65535.");
@@ -266,46 +319,50 @@ export function createTailscaleServe(run: TailscaleRunner): TailscaleServe {
     if (config !== null && !isRecord(config)) {
       return report({ status: "error", url, detail: DETAILS.noAnswer });
     }
-    const root = findServedRoot(config, hostname);
+    const root = findServedRoot(config, hostname, daemonPort);
     if (root === undefined) {
       return report({ status: "serve_inactive", url });
     }
-    const { serveMode, target, isHttps } = root;
+    const { serveMode, target, conflict } = root;
     const proxiedTarget = target === undefined ? undefined : withoutCredentials(target);
     const served = { url, serveMode, ...(proxiedTarget === undefined ? {} : { proxiedTarget }) };
-    return isHttps && isDaemonTarget(target, daemonPort)
+    return conflict === undefined
       ? report({ ...served, status: "ready", serving: true })
-      : report({ ...served, status: "serve_wrong_target", detail: DETAILS.wrongTarget });
+      : report({ ...served, status: "serve_wrong_target", detail: conflict });
+  }
+
+  async function enableServe(daemonPort: number): Promise<TailscaleStatus> {
+    const before = await getStatus(daemonPort);
+    if (before.status !== "serve_inactive") {
+      return before;
+    }
+    const result = await run(["serve", "--bg", "--yes", String(daemonPort)]);
+    const after = await getStatus(daemonPort);
+    if (after.status !== "serve_inactive") {
+      return after;
+    }
+    if (ENABLE_HTTPS_RE.test(`${result?.stdout ?? ""}\n${result?.stderr ?? ""}`)) {
+      return { ...after, status: "https_disabled", detail: DETAILS.httpsDisabled };
+    }
+    return { ...after, status: "error", detail: DETAILS.enableFailed };
+  }
+
+  async function disableServe(daemonPort: number): Promise<TailscaleStatus> {
+    const before = await getStatus(daemonPort);
+    if (before.status !== "ready") {
+      return before;
+    }
+    if (before.serveMode === "foreground") {
+      return { ...before, detail: DETAILS.foreground };
+    }
+    await run(["serve", "--yes", `--https=${HTTPS_PORT}`, "--set-path=/", "off"]);
+    const after = await getStatus(daemonPort);
+    return after.status === "ready" ? { ...after, detail: DETAILS.disableFailed } : after;
   }
 
   return {
     getStatus,
-    async enableServe(daemonPort) {
-      const before = await getStatus(daemonPort);
-      if (before.status !== "serve_inactive") {
-        return before;
-      }
-      const result = await run(["serve", "--bg", "--yes", String(daemonPort)]);
-      const after = await getStatus(daemonPort);
-      if (after.status !== "serve_inactive") {
-        return after;
-      }
-      if (ENABLE_HTTPS_RE.test(`${result?.stdout ?? ""}\n${result?.stderr ?? ""}`)) {
-        return { ...after, status: "https_disabled", detail: DETAILS.httpsDisabled };
-      }
-      return { ...after, status: "error", detail: DETAILS.enableFailed };
-    },
-    async disableServe(daemonPort) {
-      const before = await getStatus(daemonPort);
-      if (before.status !== "ready") {
-        return before;
-      }
-      if (before.serveMode === "foreground") {
-        return { ...before, detail: DETAILS.foreground };
-      }
-      await run(["serve", "--yes", `--https=${HTTPS_PORT}`, "--set-path=/", "off"]);
-      const after = await getStatus(daemonPort);
-      return after.status === "ready" ? { ...after, detail: DETAILS.disableFailed } : after;
-    }
+    enableServe: (daemonPort) => serialize(() => enableServe(daemonPort)),
+    disableServe: (daemonPort) => serialize(() => disableServe(daemonPort))
   };
 }

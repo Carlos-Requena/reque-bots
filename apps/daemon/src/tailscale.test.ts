@@ -40,6 +40,50 @@ function foreground(proxy: string): Record<string, unknown> {
   return { Foreground: { e41e77371d2b22d4: background(proxy) } };
 }
 
+function funnel(config: Record<string, unknown>, address = `${HOST}:443`): Record<string, unknown> {
+  return { ...config, AllowFunnel: { [address]: true } };
+}
+
+function session(config: Record<string, unknown>): Record<string, unknown> {
+  return { Foreground: { e41e77371d2b22d4: config } };
+}
+
+const OTHER = "http://127.0.0.1:3000";
+const SHOUTED = `${HOST.toUpperCase()}:443`;
+
+function shouted(proxy: string): Record<string, unknown> {
+  return {
+    TCP: { "443": { HTTPS: true } },
+    Web: { [SHOUTED]: { Handlers: { "/": { Proxy: proxy } } } }
+  };
+}
+
+const FUNNEL_CASES: readonly (readonly [string, Record<string, unknown>])[] = [
+  ["the daemon", funnel(background(OURS))],
+  ["the daemon in a terminal", session(funnel(background(OURS)))],
+  ["a terminal proxy, allowed at the top level", funnel(foreground(OURS))],
+  ["another path", funnel(web({ "/webhook": { Proxy: OTHER } }))],
+  ["another path in a terminal", session(funnel(web({ "/webhook": { Proxy: OTHER } })))],
+  ["an address in capitals", funnel(background(OURS), SHOUTED)],
+  ["nothing yet", funnel({})]
+];
+
+const API_CASES: readonly (readonly [string, Record<string, unknown>])[] = [
+  "/api",
+  "/api/",
+  "/api/pairing"
+].flatMap((path) => {
+  const handler = { Proxy: `http://me:${SECRET}@127.0.0.1:3000` };
+  const free = web({ [path]: handler });
+  const ours = web({ "/": { Proxy: OURS }, [path]: handler });
+  return [
+    [`${path} beside a free root`, free],
+    [`${path} beside the daemon`, ours],
+    [`${path} in a terminal`, session(ours)],
+    [`${path} behind a terminal proxy to the daemon`, { ...foreground(OURS), ...free }]
+  ] as const;
+});
+
 class FakeTailscale {
   readonly mutations: (readonly string[])[] = [];
   readonly serve: TailscaleServe;
@@ -49,6 +93,7 @@ class FakeTailscale {
   config: unknown = {};
   configResult: Partial<TailscaleCommandResult> = {};
   mutationResult: Partial<TailscaleCommandResult> = {};
+  readonly commands: string[] = [];
   onMutation: () => void = () => undefined;
 
   constructor() {
@@ -57,6 +102,7 @@ class FakeTailscale {
         return undefined;
       }
       const command = args.join(" ");
+      this.commands.push(command);
       if (command === "status --json") {
         return { exitCode: 0, stdout: JSON.stringify(this.node), stderr: "", ...this.nodeResult };
       }
@@ -137,6 +183,65 @@ describe("Tailscale status", () => {
       serveMode: "none"
     });
   });
+
+  it("ignores Funnel on another port or turned off", async () => {
+    tailscale.config = funnel(background(OURS), `${HOST}:8443`);
+    expect((await tailscale.status()).status).toBe("ready");
+    tailscale.config = { ...background(OURS), AllowFunnel: { [`${HOST}:443`]: false } };
+    expect((await tailscale.status()).status).toBe("ready");
+  });
+
+  it("allows an unrelated path beside the daemon, and names that only start like /api", async () => {
+    tailscale.config = web({
+      "/": { Proxy: OURS },
+      "/docs": { Proxy: OTHER },
+      "/apiary": { Proxy: OTHER }
+    });
+    expect((await tailscale.status()).status).toBe("ready");
+  });
+
+  it("matches a Web address in capitals", async () => {
+    tailscale.node = { ...NODE, Self: { DNSName: "mac.tail1.ts.net." }, CertDomains: ["mac.tail1.ts.net"] };
+    tailscale.config = {
+      TCP: { "443": { HTTPS: true } },
+      Web: { "Mac.Tail1.TS.net:443": { Handlers: { "/": { Proxy: OTHER } } } }
+    };
+    expect(await tailscale.status()).toMatchObject({
+      status: "serve_wrong_target",
+      proxiedTarget: OTHER
+    });
+    tailscale.node = NODE;
+    tailscale.config = shouted(OURS);
+    expect((await tailscale.status()).status).toBe("ready");
+  });
+
+  it.each([
+    [OURS, OTHER],
+    [OTHER, OURS]
+  ])("reports a conflict when two spellings serve %s and %s", async (lower, upper) => {
+    tailscale.config = {
+      TCP: { "443": { HTTPS: true } },
+      Web: {
+        [`${HOST}:443`]: { Handlers: { "/": { Proxy: lower } } },
+        [SHOUTED]: { Handlers: { "/": { Proxy: upper } } }
+      }
+    };
+    expect(await tailscale.status()).toMatchObject({
+      status: "serve_wrong_target",
+      proxiedTarget: OTHER
+    });
+  });
+
+  it.each(["unix:/var/run/app.sock", `unix:/var/run/app.sock?k=${SECRET}`])(
+    "formats the socket target %s without slashes for a host",
+    async (proxy) => {
+      tailscale.config = background(proxy);
+      expect(await tailscale.status()).toMatchObject({
+        status: "serve_wrong_target",
+        proxiedTarget: "unix:/var/run/app.sock"
+      });
+    }
+  );
 
   it.each([
     ["NeedsLogin", "logged_out"],
@@ -247,6 +352,66 @@ describe("Tailscale Serve", () => {
     Object.assign(tailscale, state);
     expect((await tailscale.serve.enableServe(PORT)).status).toBe(status);
     expect(tailscale.mutations).toEqual([]);
+  });
+
+  it.each(FUNNEL_CASES)("refuses an address with Funnel on for %s", async (_label, config) => {
+    tailscale.config = config;
+    const expected = {
+      status: "serve_wrong_target",
+      serving: false,
+      detail: expect.stringContaining("Funnel")
+    };
+    expect(await tailscale.status()).toMatchObject(expected);
+    expect(await tailscale.serve.enableServe(PORT)).toMatchObject(expected);
+    expect(await tailscale.serve.disableServe(PORT)).toMatchObject(expected);
+    expect(tailscale.mutations).toEqual([]);
+  });
+
+  it.each(API_CASES)("refuses a handler at %s", async (_label, config) => {
+    tailscale.config = config;
+    const expected = {
+      status: "serve_wrong_target",
+      serving: false,
+      proxiedTarget: OTHER,
+      detail: expect.stringContaining("/api")
+    };
+    const status = await tailscale.status();
+    expect(status).toMatchObject(expected);
+    expect(JSON.stringify(status)).not.toContain(SECRET);
+    expect(await tailscale.serve.enableServe(PORT)).toMatchObject(expected);
+    expect(tailscale.mutations).toEqual([]);
+  });
+
+  it("starts beside an unrelated background path", async () => {
+    tailscale.config = web({ "/docs": { Proxy: OTHER } });
+    tailscale.onMutation = () => {
+      tailscale.config = web({ "/": { Proxy: OURS }, "/docs": { Proxy: OTHER } });
+    };
+    expect((await tailscale.serve.enableServe(PORT)).status).toBe("ready");
+    expect(tailscale.mutations).toEqual([ENABLE]);
+  });
+
+  it("runs concurrent changes one at a time, also after a rejected one", async () => {
+    tailscale.onMutation = () => {
+      tailscale.config = tailscale.mutations.at(-1)?.at(-1) === "off" ? {} : background(OURS);
+    };
+    const [rejected, enabled, disabled] = await Promise.allSettled([
+      tailscale.serve.enableServe(0),
+      tailscale.serve.enableServe(PORT),
+      tailscale.serve.disableServe(PORT)
+    ]);
+    expect(rejected.status).toBe("rejected");
+    expect(enabled).toMatchObject({ value: { status: "ready" } });
+    expect(disabled).toMatchObject({ value: { status: "serve_inactive" } });
+    const readState = ["status --json", "serve status --json"];
+    expect(tailscale.commands).toEqual([
+      ...readState,
+      ENABLE.join(" "),
+      ...readState,
+      ...readState,
+      DISABLE.join(" "),
+      ...readState
+    ]);
   });
 
   it.each([0, -1, 65_536, 47.5, Number.NaN])("rejects port %d before any command", async (port) => {

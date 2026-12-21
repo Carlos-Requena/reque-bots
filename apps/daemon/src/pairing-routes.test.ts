@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProviderRegistry } from "@requena-bots/providers";
@@ -471,6 +473,53 @@ describe("pairing routes", () => {
     for (const [method, path] of TAILSCALE_ROUTES) {
       const response = await send(`${url}${path}`, method, undefined, OWNER);
       expect([path, response.status]).toEqual([path, 409]);
+    }
+    expect(commands).toEqual([]);
+  });
+
+  it("refuses Tailscale setup on a loopback daemon with its own certificate", async () => {
+    const keyPath = join(directory, "key.pem");
+    const certPath = join(directory, "cert.pem");
+    execFileSync(
+      "openssl",
+      [
+        ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1"],
+        ...["-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+        ...["-keyout", keyPath, "-out", certPath]
+      ],
+      { stdio: "ignore" }
+    );
+    const cert = readFileSync(certPath);
+    const commands: (readonly string[])[] = [];
+    const url = await start({
+      config: { bindHost: "127.0.0.1" },
+      tls: { cert, key: readFileSync(keyPath) },
+      runTailscale: async (args) => {
+        commands.push(args);
+        return undefined;
+      }
+    });
+    expect(url).toMatch(/^https:\/\/127\.0\.0\.1:/);
+    for (const [method, path] of TAILSCALE_ROUTES) {
+      const answer = await new Promise<{ status: number | undefined; body: string }>(
+        (resolve, reject) => {
+          const request = httpsRequest(
+            `${url}${path}`,
+            { method, headers: OWNER, ca: cert, agent: false },
+            (response) => {
+              let body = "";
+              response.setEncoding("utf8");
+              response.on("data", (chunk: string) => (body += chunk));
+              response.on("end", () => resolve({ status: response.statusCode, body }));
+              response.on("error", reject);
+            }
+          );
+          request.on("error", reject);
+          request.end();
+        }
+      );
+      expect([path, answer.status]).toEqual([path, 409]);
+      expect(JSON.parse(answer.body)).toMatchObject({ error: { code: "conflict" } });
     }
     expect(commands).toEqual([]);
   });
