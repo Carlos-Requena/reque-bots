@@ -1,7 +1,10 @@
 import { useState } from "react";
-import { Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed } from "lucide-react";
 import {
-  BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
+  CalendarDays, Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed,
+  Files, Mail, Monitor, PanelsTopLeft, Wrench
+} from "lucide-react";
+import {
+  BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS, voiceSubtitle,
   PageArtifactSchema, type PageArtifact, CameoArtifactSchema, GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
   type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
@@ -77,7 +80,7 @@ function parseAction(part: Segment) {
 
 export function splitAssistantText(text: string): Segment[] {
   const parts: Segment[] = [];
-  const lines = text.split(/\r?\n/);
+  const lines = voiceSubtitle(text).split(/\r?\n/);
   let start = 0;
   let fence: { marker: string; info: string; line: number } | undefined;
   for (const [index, line] of lines.entries()) {
@@ -182,22 +185,33 @@ export function ChoiceCard({ choice, settled, disabled, reply }: {
   );
 }
 
-function CameoCard({ cameo, w }: { cameo: CameoArtifact; w: Workspace }) {
+function cameoLabel(cameo: CameoArtifact) {
+  return (cameo.mode === "ask" ? "Asked " : "Delegated to ") + cameo.targetBotName;
+}
+
+function shorten(text: string, limit: number) {
+  return text.length > limit ? text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "") + "…" : text;
+}
+
+function CameoCard({ cameo, w, compact }: { cameo: CameoArtifact; w: Workspace; compact?: boolean }) {
   const [expanded, toggle] = useState(false);
   const guest = w.bots.find((bot) => bot.id === cameo.targetBotId);
-  const long = cameo.reply.length > 500;
-  const text = long && !expanded ? cameo.reply.slice(0, 500).replace(/[\uD800-\uDBFF]$/, "") + "…" : cameo.reply;
+  const limit = compact ? 220 : 500;
+  const reply = compact ? readableOutput(voiceSubtitle(cameo.reply)) : cameo.reply;
+  const duration = (cameo.durationMs / 1000).toFixed(1) + "s";
   return (
     <article className="cameo-card">
       <header>
         <BotMark botId={cameo.targetBotId} character={w.videoCharacter(cameo.targetBotId)}
           appearance={w.markAppearance(guest ?? w.bot)} />
-        <strong>{cameo.targetBotName}</strong>
-        <span className="badge">{cameo.mode === "ask" ? "Consulted" : "Delegated"}</span>
-        <span className="badge">{(cameo.durationMs / 1000).toFixed(1)}s</span>
+        {compact ? <strong>{cameoLabel(cameo)} · {duration}</strong> : <>
+          <strong>{cameo.targetBotName}</strong>
+          <span className="badge">{cameo.mode === "ask" ? "Consulted" : "Delegated"}</span>
+          <span className="badge">{duration}</span>
+        </>}
       </header>
-      <p><MentionText text={text} /></p>
-      {long && <button className="cameo-toggle" aria-expanded={expanded} onClick={() => toggle(!expanded)}>
+      {reply && <p><MentionText text={expanded ? reply : shorten(reply, limit)} /></p>}
+      {reply.length > limit && <button className="cameo-toggle" aria-expanded={expanded} onClick={() => toggle(!expanded)}>
         {expanded ? "Show less" : "Show more"}
       </button>}
       {!!cameo.fileIds.length && <div className="actions wrap">
@@ -208,7 +222,7 @@ function CameoCard({ cameo, w }: { cameo: CameoArtifact; w: Workspace }) {
 }
 
 function PageCard({ page, open }: { page: PageArtifact; open: ((id: string) => void) | undefined }) {
-  return <button type="button" className="page-card" onClick={() => open?.(page.pageId)}>
+  return <button type="button" className="page-card" disabled={!open} onClick={() => open?.(page.pageId)}>
     <PageIcon name={page.icon} />
     <span><strong>{page.title}</strong><small>{page.summary}</small>
       <small>{page.blockCount} {page.blockCount === 1 ? "block" : "blocks"}
@@ -221,14 +235,15 @@ function PageCard({ page, open }: { page: PageArtifact; open: ((id: string) => v
 
 type Artifact = PageArtifact | UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
 
-export function ArtifactCard({ artifact, workspace, settled, disabled, reply, openPage }: {
+export function ArtifactCard({ artifact, workspace, settled, disabled, reply, openPage, compact = false }: {
   openPage?: ((id: string) => void) | undefined;
+  compact?: boolean;
   artifact: Artifact; workspace: Workspace; settled: boolean; disabled: boolean; reply: (text: string) => void;
 }) {
   switch (artifact.kind) {
     case "page": return <PageCard page={artifact} open={openPage} />;
     case "file": return <FileCard file={artifact.file} preview={artifact.preview} w={workspace} />;
-    case "cameo": return <CameoCard cameo={artifact} w={workspace} />;
+    case "cameo": return <CameoCard cameo={artifact} w={workspace} compact={compact} />;
     case "plan": return <PlanCard plan={artifact} workspace={workspace} />;
     case "choice": return <ChoiceCard choice={artifact} settled={settled} disabled={disabled} reply={reply} />;
     case "mermaid": return <MermaidViewer code={artifact.code} title={artifact.title}
@@ -361,7 +376,7 @@ function generatedArtifact(message: Message) {
   return cameo?.mode === (actionKind === "ask_bot" ? "ask" : "delegate") ? cameo : null;
 }
 
-function artifactFor(message: Message) {
+export function artifactFor(message: Message) {
   if (message.role !== "tool") return null;
   if (isGeneratedAction(message.actionKind) || isGeneratedAction(message.result?.kind))
     return generatedArtifact(message);
@@ -375,6 +390,91 @@ function artifactFor(message: Message) {
   } else if (title !== "ui." + kind || status !== "completed") return null;
   const artifact = parseUiToolArtifact(content);
   return artifact?.kind === kind ? artifact : null;
+}
+
+function humanize(name: string) {
+  return name.replace(/[._-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
+}
+
+function toolPresentation(title: string) {
+  const key = title.replace(" · ", ".");
+  if (/^google(?:-direct-|\.)gmail[._]/.test(key)) return { label: "Gmail", Icon: Mail };
+  if (/^google(?:-direct-|\.)calendar[._]/.test(key)) return { label: "Calendar", Icon: CalendarDays };
+  if (key.startsWith("sandbox.")) return { label: "Computer", Icon: Monitor };
+  if (key.startsWith("files.")) return { label: "Files", Icon: Files };
+  if (key.startsWith("pages.")) return { label: "Panel", Icon: PanelsTopLeft };
+  if (key.startsWith("ui.")) return { label: humanize(key.slice(3)), Icon: PanelsTopLeft };
+  const [server = "", ...tool] = key.split(".");
+  const label = [server, tool.join(".")].filter(Boolean).map(humanize).join(" · ");
+  return { label: shorten(label, 80), Icon: Wrench };
+}
+
+export function activitySummary(message: Message, bots: Workspace["bots"]) {
+  if (message.role === "handoff") {
+    const name = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
+    const { handoff } = message;
+    return handoff ? name(handoff.fromBotId) + " → " + name(handoff.toBotId) : shorten(message.content, 80);
+  }
+  const artifact = artifactFor(message);
+  switch (artifact?.kind) {
+    case "cameo": return cameoLabel(artifact);
+    case "choice": return "Choice prompt";
+    case "plan": return shorten(artifact.title || "Updated plan", 80);
+    case "page": return shorten(artifact.title || "Panel", 80);
+    case "file": return shorten(artifact.file.filename, 80);
+    case "mermaid": return shorten(artifact.title || "Diagram", 80);
+    default: return toolPresentation(toolInfo(message).title).label;
+  }
+}
+
+function plainText(value: unknown) {
+  if (typeof value !== "string") return "";
+  return value.split(/(?:^|\n)\s*(?:```json\b|\[|\{)|\{\s*"[^"]+"\s*:/i, 1)[0]?.trim() ?? "";
+}
+
+function readableOutput(output: string) {
+  const text = output.trim();
+  if (!text.startsWith("{") && !text.startsWith("[") && !text.startsWith('"')) return plainText(text);
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return plainText(text);
+  }
+  if (!data || typeof data !== "object") return plainText(data);
+  const fields = new Map<string, unknown>(Object.entries(data));
+  for (const key of ["summary", "message", "reply", "title", "error"]) {
+    const value = plainText(fields.get(key));
+    if (value) return value;
+  }
+  for (const key of ["messages", "events", "files"]) {
+    const items = fields.get(key);
+    if (Array.isArray(items)) return items.length + " " + (items.length === 1 ? key.slice(0, -1) : key);
+  }
+  for (const [name, value] of fields) {
+    if (/^(kind|status|mode|prompt|type|id|nextPageToken)$|Id$/.test(name)) continue;
+    const field = plainText(value);
+    if (field) return field;
+  }
+  return "";
+}
+
+export function CallActivityItem({ message, bots }: { message: Message; bots: Workspace["bots"] }) {
+  if (message.role === "handoff") return <small>Handoff · {activitySummary(message, bots)}</small>;
+  const { title, status, output } = toolInfo(message);
+  const { label, Icon } = toolPresentation(title);
+  const summary = readableOutput(output);
+  return (
+    <article className="card call-tool">
+      <header>
+        <Icon aria-hidden="true" />
+        <strong>{label}</strong>
+        {status && <span className={"badge " + (status === "completed" ? "good" : "warn")}>{status}</span>}
+      </header>
+      {summary && <p>{shorten(summary, 220)}</p>}
+      {output && <details><summary>Technical details</summary><pre>{output}</pre></details>}
+    </article>
+  );
 }
 
 export function transcriptRows(messages: Message[], bots: Workspace["bots"], group: boolean) {
@@ -451,7 +551,8 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
     rows.push(row);
   }
   finishChain();
-  return rows.filter(({ message, planKey, handoffs }) =>
+  return rows.filter(({ message, parts, turn, planKey, handoffs }) =>
+    (message.role !== "assistant" || parts.length || (turn.reply === message && (turn.tools.length || turn.actions.length))) &&
     (message.role !== "handoff" || handoffs) &&
     (planKey === undefined || latestPlans.get(planKey) === message)
   );

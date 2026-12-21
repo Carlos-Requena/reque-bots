@@ -2071,8 +2071,27 @@ dialog:has(.connection-settings) {
   margin-bottom: 8px;
   font-size: 14px;
 }
-.call-captions [lang="ja"] {
+.call-japanese {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
   margin-top: 6px;
+}
+.call-japanese button {
+  flex: none;
+  min-width: 40px;
+  min-height: 32px;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.call-japanese button[aria-pressed="true"] { background: var(--selected); color: var(--ink); }
+.call-captions [lang="ja"] {
   font-size: 14px;
   max-height: 2.9em;
   overflow: auto;
@@ -2102,7 +2121,7 @@ dialog:has(.connection-settings) {
 }
 .call-activity svg { width: 17px; }
 .call-activity .attention { color: var(--amber); }
-.call-activity button small {
+.call-activity > button small {
   flex: 1;
   text-align: left;
   white-space: nowrap;
@@ -2121,6 +2140,23 @@ dialog:has(.connection-settings) {
 }
 #call-events .card { width: 100%; box-shadow: none; border-radius: 14px; }
 #call-events .choices button { min-height: 42px; }
+#call-events > :is(.call-tool, .cameo-card, .file-card, .page-card, .choice-card, .plan-card, .mermaid-card) {
+  flex: none;
+  padding: 12px;
+  border-radius: 14px;
+  font-size: 14px;
+}
+#call-events .cameo-card .mark { width: 28px; height: 28px; }
+#call-events .cameo-card strong { min-width: 0; }
+#call-events .page-card:disabled { opacity: 1; }
+#call-events .page-card:disabled > span:last-child { display: none; }
+.call-tool header { display: flex; align-items: center; gap: 8px; }
+.call-tool header svg { color: var(--muted); flex: none; }
+.call-tool strong { flex: 1; font-weight: 600; }
+.call-tool p { margin-top: 7px; line-height: 1.45; white-space: pre-wrap; }
+.call-tool details { margin-top: 8px; border-top: 1px solid var(--line); }
+.call-tool summary { padding-top: 9px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.call-tool pre { max-height: 12em; overflow: auto; white-space: pre-wrap; font-size: 12px; }
 .call-type {
   display: flex;
   align-items: center;
@@ -2197,10 +2233,11 @@ dialog:has(.connection-settings) {
   .call-controls span { width: 44px; }
   .call-controls button { gap: 2px; }
   .call-captions p { font-size: 17px; max-height: 2.5em; }
-  .call-captions [lang="ja"] { max-height: 1.45em; margin-top: 2px; }
+  .call-japanese { margin-top: 2px; }
+  .call-captions [lang="ja"] { max-height: 1.45em; }
   .call-captions .call-user { margin-bottom: 2px; font-size: 13px; }
   .call-activity > button { height: 42px; }
-  .call-surface:has(.call-type) .call-captions small { display: none; }
+  .call-surface:has(.call-type) .call-captions :is(small, .call-japanese) { display: none; }
   .call-surface { overflow-y: auto; }
   #call-events { max-height: 26cqh; }
 }

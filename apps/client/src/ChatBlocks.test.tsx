@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BotActionSchema, MessageRecordSchema, splitFencedBlocks, type UiToolArtifact } from "@requena-bots/shared";
 import { Chat } from "./Chat.js";
 import { splitAssistantText, transcriptRows } from "./ChatBlocks.js";
-import { conversation, localMessage, previewGroup, sampleConversation, type Conversation } from "./conversation.js";
+import { applyEvent, conversation, localMessage, previewGroup, sampleConversation, type Conversation } from "./conversation.js";
 import { localDaemon } from "./daemonClient.js";
 import { fleet } from "./preview.js";
 import { useWorkspace } from "./useWorkspace.js";
@@ -34,6 +34,34 @@ const action = (name: string) =>
   '```requena-action\n{"kind":"mcp","serverId":"tasks","toolName":"' + name + '"}\n```';
 
 describe("interactive chat transcript", () => {
+  it("renders only the Spanish subtitle of a legacy assistant reply", () => {
+    const { session } = sampleConversation().thread;
+    const raw = "[EMOTION]: happy\n[JP]: はい！\n[ES]: ¡Sí!";
+    const reply = localMessage(session.id, raw, "azusa");
+    const parts = [{ kind: "text", content: "¡Sí!" }];
+    expect(splitAssistantText(raw)).toEqual(parts);
+    expect(transcriptRows([reply], fleet, false)[0]?.parts).toEqual(parts);
+    const html = render({ ...conversation(session), messages: [reply] });
+    expect(html).toContain("¡Sí!");
+    expect(html).not.toMatch(/\[EMOTION\]|\[JP\]|\[ES\]|はい/);
+    expect(transcriptRows([{ ...reply, content: "" }], fleet, false)).toEqual([]);
+  });
+  it("cleans hydrated and completed replies while keeping user text and streaming deltas intact", () => {
+    const { session } = sampleConversation().thread;
+    const raw = "[EMOTION]: neutral\n[JP]: こんにちは。\n[ES]: Hola.";
+    const message = localMessage(session.id, raw, "azusa");
+    const initial = conversation(session, [localMessage(session.id, raw), message]);
+    expect(initial.messages.map((m) => m.content)).toEqual([raw, "Hola."]);
+    const stream = applyEvent(initial, { type: "text_delta", turnId: message.turnId, text: raw });
+    expect(stream.delta).toBe(raw);
+    const completed = applyEvent(stream, {
+      type: "turn_completed", turnId: message.turnId, sessionId: session.id, message,
+      activeTokens: 50, providerInputTokens: 20, providerOutputTokens: 30
+    });
+    expect(completed.delta).toBe("");
+    expect(completed.messages.at(-1)?.content).toBe("Hola.");
+    expect(message.content).toBe(raw);
+  });
   it.each(["choice", "plan", "mermaid"] as const)("omits the raw footer for a %s-only action", (kind) => {
     const { thread } = sampleConversation();
     const card = thread.messages.find((item) => item.actionKind === kind);
