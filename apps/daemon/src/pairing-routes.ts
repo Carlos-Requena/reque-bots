@@ -1,6 +1,7 @@
 import { parseInput, type DurableControlPlane } from "@requena-bots/control-plane";
-import { PairingStartRequestSchema } from "@requena-bots/shared";
+import { PairingStartRequestSchema, TailscaleActionRequestSchema } from "@requena-bots/shared";
 import { json, route, type Route } from "./routing.js";
+import type { TailscaleServe } from "./tailscale.js";
 
 const OWNER_ONLY_GROUPS: ReadonlySet<string> = new Set(["pairing", "google"]);
 const EXCHANGE_PATHS: ReadonlySet<string> = new Set(["/api/pairing/claim", "/api/pairing/poll"]);
@@ -36,9 +37,12 @@ export function isMcpDefinitionChange(method: string, segments: readonly string[
   );
 }
 
+/** `getPort` returns the bound loopback port, and throws when Tailscale Serve cannot front the daemon. */
 export function createPairingRoutes(
   controlPlane: DurableControlPlane,
-  onRevoke: () => void
+  onRevoke: () => void,
+  tailscale: TailscaleServe,
+  getPort: () => number
 ): readonly Route[] {
   const { pairing } = controlPlane;
   return [
@@ -63,6 +67,15 @@ export function createPairingRoutes(
       const state = pairing.revoke(await context.readBody());
       onRevoke();
       return json(state);
+    }),
+    route("GET", "/api/pairing/tailscale", async () => json(await tailscale.getStatus(getPort()))),
+    route("POST", "/api/pairing/tailscale/enable", async (context) => {
+      parseInput(TailscaleActionRequestSchema, await context.readOptionalBody());
+      return json(await tailscale.enableServe(getPort()));
+    }),
+    route("POST", "/api/pairing/tailscale/disable", async (context) => {
+      parseInput(TailscaleActionRequestSchema, await context.readOptionalBody());
+      return json(await tailscale.disableServe(getPort()));
     })
   ];
 }

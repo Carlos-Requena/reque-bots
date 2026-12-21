@@ -8,6 +8,7 @@ import {
   type ServerResponse
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
+import type { AddressInfo } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import {
   ControlPlaneError,
@@ -108,6 +109,7 @@ import { createVoiceRoutes, MAX_VOICE_BODY_BYTES, VOICE_TRANSCRIBE_PATH } from "
 import { SandboxEgressProxy } from "./sandbox-egress-proxy.js";
 import { DaemonScheduler } from "./scheduler.js";
 import { SseWriter } from "./sse.js";
+import { createTailscaleRunner, createTailscaleServe, type TailscaleRunner } from "./tailscale.js";
 
 /**
  * Any bind host other than 127.0.0.1 requires a non-empty `bearerToken` and TLS credentials, from
@@ -132,7 +134,7 @@ import { SseWriter } from "./sse.js";
  *
  * `sandboxTransport`, `mcpTransport`, `egressTransport`, and `egressResolver` replace the real
  * Docker, MCP, network, and DNS access, and `allowLoopbackEgressForTests` permits plain HTTP egress
- * to 127.0.0.1. All five are for tests.
+ * to 127.0.0.1. All five are for tests, and so is `runTailscale`, which replaces the Tailscale CLI.
  */
 export interface DaemonServerOptions {
   readonly databasePath: string;
@@ -156,6 +158,7 @@ export interface DaemonServerOptions {
   readonly mcpTransport?: McpTransport;
   readonly allowLoopbackEgressForTests?: boolean;
   readonly voice?: VoiceEngines;
+  readonly runTailscale?: TailscaleRunner;
 }
 
 export interface DaemonAddress {
@@ -602,6 +605,22 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
       }
     }
   };
+  const boundAddress = (): AddressInfo => {
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("The daemon did not bind to a TCP port.");
+    }
+    return address;
+  };
+  const getServePort = (): number => {
+    if (!isLoopbackBind(config) || tls !== undefined) {
+      throw new ControlPlaneError(
+        "conflict",
+        "Automatic Tailscale setup needs the daemon on 127.0.0.1 without its own TLS certificate."
+      );
+    }
+    return boundAddress().port;
+  };
   const routes = [
     ...createRoutes(controlPlane, createProviderHealthCache(providers), () =>
       scheduler.getSchedulerStatus()
@@ -625,7 +644,12 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     ...createProactivityRoutes(controlPlane),
     ...createPageRoutes(controlPlane),
     ...createDailyRoutes(controlPlane),
-    ...createPairingRoutes(controlPlane, disconnectRevokedDevices),
+    ...createPairingRoutes(
+      controlPlane,
+      disconnectRevokedDevices,
+      createTailscaleServe(options.runTailscale ?? createTailscaleRunner()),
+      getServePort
+    ),
     ...createInboxRoutes(controlPlane),
     ...createFileRoutes(controlPlane)
   ];
@@ -931,10 +955,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     async listen() {
       server.listen(config.port, config.bindHost);
       await once(server, "listening");
-      const address = server.address();
-      if (address === null || typeof address === "string") {
-        throw new Error("The daemon did not bind to a TCP port.");
-      }
+      const address = boundAddress();
       scheduler.start();
       return {
         host: address.address,
