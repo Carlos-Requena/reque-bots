@@ -54,11 +54,14 @@ function useChartFocus() {
   const [hover, point] = useState<number>();
   const [focus, select] = useState<number>();
   const active = hover ?? focus;
+  const pointer = (i: number) => ({
+    "data-active": active === undefined ? undefined : active === i,
+    onMouseEnter: () => point(i), onMouseLeave: () => point(undefined)
+  });
   return {
-    active,
+    active, pointer,
     target: (i: number) => ({
-      tabIndex: 0, "data-active": active === undefined ? undefined : active === i,
-      onMouseEnter: () => point(i), onMouseLeave: () => point(undefined),
+      ...pointer(i), tabIndex: 0,
       onFocus: () => { point(undefined); select(i); }, onBlur: () => select(undefined)
     })
   };
@@ -66,7 +69,7 @@ function useChartFocus() {
 
 function Donut({ block }: { block: Chart }) {
   const { series, unit } = block;
-  const { active, target } = useChartFocus();
+  const { active, pointer, target } = useChartFocus();
   const scale = Math.max(...series.map((p) => Math.abs(p.value))) || 1;
   const parts = series.map((p) => Math.abs(p.value / scale));
   const total = parts.reduce((a, b) => a + b, 0);
@@ -91,12 +94,11 @@ function Donut({ block }: { block: Chart }) {
   return <>
     <div className="ring-layout">
       <div className="ring">
-        <svg viewBox="0 0 120 120" fill="none" strokeWidth="18" role="group">
+        <svg viewBox="0 0 120 120" fill="none" strokeWidth="18" aria-hidden="true">
           <title>{(block.title ?? "Series") + " · donut chart"}</title>
           <g transform="rotate(-90 60 60)">
             {!total && <circle cx="60" cy="60" r="45" stroke="var(--line)" />}
-            {slices.map((p, i) => p.length > 0 && <circle key={i} {...target(i)} cx="60" cy="60" r="45"
-              role="img" aria-label={p.label + ", " + p.display + ", " + p.percent}
+            {slices.map((p, i) => p.length > 0 && <circle key={i} {...pointer(i)} cx="60" cy="60" r="45"
               pathLength="100" stroke={p.color} strokeDasharray={p.length + " 100"} strokeDashoffset={p.offset}
               style={{ transform: active === i ? "translate(" + Math.cos(p.angle) * 3 + "px," +
                 Math.sin(p.angle) * 3 + "px)" : undefined }} />)}
@@ -109,7 +111,8 @@ function Donut({ block }: { block: Chart }) {
         </div>
       </div>
       <div className="ring-key">
-        {slices.map((p, i) => <div className="row" key={i} {...target(i)}>
+        {slices.map((p, i) => <div className="row" key={i} {...target(i)}
+          role="img" aria-label={p.label + ", " + p.display + ", " + p.percent}>
           <i style={{ color: p.color }} /><span>{p.label}</span><b>{p.display}</b>
         </div>)}
       </div>

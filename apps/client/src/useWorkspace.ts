@@ -658,7 +658,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       }
     });
   }
-  async function decide(record: PendingApprovalRecord, action: ApprovalUserAction) {
+  async function decide(record: PendingApprovalRecord, action: ApprovalUserAction): Promise<"decided" | "stopped"> {
     if (busy || deciding || connecting || !canDecide(record, action))
       throw new Error("This approval action is unavailable.");
     setDeciding(record.id);
@@ -679,17 +679,17 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
           }, controller.signal, { turnId: record.turnId, botId: record.botId, ...(members && { members }) });
           if (compacted && record.sessionId === session?.id)
             await refreshCompacted(api, record.sessionId, controller.signal);
-          return;
+          return controller.signal.aborted ? "stopped" : "decided";
         } catch (failure) {
-          const stopped = controller.signal.aborted;
           if (!resumed) await refreshApprovals(api);
+          const stopped = controller.signal.aborted;
           if (stopped || resumed) {
             setData((d) => d.current?.session.id === record.sessionId ? {
               ...d,
               current: { ...d.current, mood: "idle", delta: "", status: "",
                 error: stopped ? "Stopped. Reload this session to check the result." : "" }
             } : d);
-            if (stopped) return;
+            if (stopped) return "stopped";
             throw new Error("Stream interrupted. Reload this session to check the result.", { cause: failure });
           }
           if (!(failure instanceof DaemonError) || failure.status !== 409 ||
@@ -712,6 +712,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
             }
           : d.current
       }));
+      return "decided";
     } finally {
       setDeciding(null);
     }

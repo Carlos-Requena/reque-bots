@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Bell, BookOpen, Pin, ShieldCheck, ChevronRight, Moon, Radar, RefreshCw, Repeat, Sparkles } from "lucide-react";
-import type { ApprovalUserAction, NotificationKind, TodaySnapshot } from "@requena-bots/shared";
+import type { ApprovalUserAction, NotificationKind, PendingApprovalRecord, TodaySnapshot } from "@requena-bots/shared";
 import { BatchActionBar, useSelection } from "./BatchActionBar.js";
 import { canDecide } from "./daemonClient.js";
 import { Approval, approvalLabels } from "./Chat.js";
@@ -32,22 +32,34 @@ function Alerts({ w }: { w: Workspace }) {
   return <Toggle label="Device alerts this session" checked={!!w.notify} change={change} />;
 }
 
+function compact(value: string) {
+  return value.trim().replace(/\s+/gu, " ").replace(/^(.{30}).{2,}(.{29})$/u, "$1…$2");
+}
+
+const targetKey = /^(target|path|host|url|destination|to|recipient|pageId|blockId)$/i;
+
+function approvalSummary(record: PendingApprovalRecord, action: ApprovalUserAction) {
+  const { target } = record.parameters;
+  const fields: [string, unknown][] = target && typeof target === "object" && !Array.isArray(target)
+    ? Object.entries(target) : Object.entries(record.parameters);
+  const hints = fields.filter(([, value]) =>
+    typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+  ).sort(([a], [b]) => Number(targetKey.test(b)) - Number(targetKey.test(a)))
+    .slice(0, 2).map(([key, value]) => compact(key) + "=" + compact(String(value)));
+  return [approvalLabels[action], record.botId, record.actionKey, compact(record.reason), ...hints].join(" · ");
+}
+
 function Decisions({ w }: { w: Workspace }) {
   const { selected, toggle, clear } = useSelection<ApprovalUserAction>();
   const items = w.approvals.flatMap((record) => {
     const action = selected.get(record.id);
     if (!action || !canDecide(record, action)) return [];
     return [{
-      id: record.id, label: approvalLabels[action] + " · " + record.botId + " · " + record.actionKey,
-      send: async () => {
-        try {
-          await w.decide(record, action);
-          return true;
-        } catch (error) {
-          w.setError(describe(error));
-          return false;
-        }
-      }
+      id: record.id, label: approvalSummary(record, action),
+      send: () => w.decide(record, action).catch((error: unknown) => {
+        w.setError(describe(error));
+        return false;
+      })
     }];
   });
   return <section className="dash-card action-queue half" aria-label="Pending approvals">
@@ -55,7 +67,7 @@ function Decisions({ w }: { w: Workspace }) {
     {!w.approvals.length && <small className="quiet-state"><ShieldCheck />All clear. Requests for your approval will appear here.</small>}
     {w.approvals.map((record) => <Approval key={record.id} record={record} workspace={w}
       queue={{ action: selected.get(record.id), toggle: (action) => toggle(record.id, action) }} />)}
-    {!!items.length && <BatchActionBar items={items} clear={clear} disabled={w.busy || w.deciding} />}
+    {!!selected.size && <BatchActionBar items={items} clear={clear} disabled={w.busy || w.deciding} />}
   </section>;
 }
 

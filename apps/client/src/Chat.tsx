@@ -42,7 +42,7 @@ export function Approval({ record, workspace: w, queue }: {
           {name} · {w.api ? record.reason : "Launch brief · launch.md"}
         </p>
         {w.api && (
-          <details open={!queue}>
+          <details open={!queue || !!queue.action}>
             <summary>Request details</summary>
             <small>
               {record.originatingUser} · {record.isGroupChat ? "Group chat" : "Direct chat"} ·{" "}
@@ -65,7 +65,9 @@ export function Approval({ record, workspace: w, queue }: {
               key={action}
               className={action === "allow_once" ? "primary" : "pill"}
               disabled={w.deciding || w.busy || !canDecide(record, action)}
-              onClick={() => w.decide(record, action).catch((error: unknown) => w.setError(describe(error)))}
+              onClick={() => {
+                void w.decide(record, action).catch((error: unknown) => w.setError(describe(error)));
+              }}
             >
               {approvalLabels[action]}
             </button>

@@ -33,7 +33,7 @@ export function useSelection<T>() {
 interface QueuedItem {
   id: string;
   label: string;
-  send: () => Promise<boolean>;
+  send: () => Promise<boolean | "decided" | "stopped">;
 }
 
 export function BatchActionBar({ items, clear, disabled = false }: {
@@ -41,39 +41,56 @@ export function BatchActionBar({ items, clear, disabled = false }: {
 }) {
   const [options, show] = useState(false);
   const [running, wait] = useState(false);
+  const [alert, setAlert] = useState("");
+  const locked = useRef(false);
   const latest = useRef(items);
   useLayoutEffect(() => {
     latest.current = items;
     return () => { latest.current = []; };
   }, [items]);
 
+  function pause(message: string) {
+    setAlert(message);
+    show(true);
+  }
+
   async function send() {
-    if (running || disabled) return;
+    if (locked.current || disabled) return;
+    locked.current = true;
     wait(true);
+    setAlert("");
     show(false);
     try {
       for (const item of items) {
-        if (!latest.current.some((row) => row.id === item.id && row.label === item.label)) break;
-        if (!await item.send()) break;
+        if (!latest.current.some((row) => row.id === item.id && row.label === item.label))
+          return pause("One selected item is no longer available. Review the remaining selection.");
+        const result = await item.send();
+        if (result === "stopped") return pause("Stopped — remaining approvals were not sent.");
+        if (result !== true && result !== "decided") return;
         clear(item.id);
       }
     } finally {
+      locked.current = false;
       wait(false);
     }
   }
 
+  if (!items.length) return alert ? <small role="alert">{alert}</small> : null;
+  const showIds = new Set(items.map((item) => item.label)).size < items.length;
   return <aside className="batch-bar" aria-label="Selected actions">
     <button type="button" className="icon" disabled={running} aria-label="Clear selection" onClick={() => clear()}><X /></button>
     <b aria-live="polite">{items.length} selected</b>
-    <small>Add details or send as-is</small>
+    <small>Review selections before sending</small>
     <button type="button" className="pill" disabled={running} aria-expanded={options}
       onClick={() => show(!options)}>Options <ChevronUp /></button>
     <div className="batch-options" hidden={!options} onKeyDown={(e) => {
       if (e.key === "Escape") { e.preventDefault(); show(false); }
     }}>
-      <ul>{items.map((item) => <li key={item.id}>{item.label}</li>)}</ul>
-      <label>Private note<textarea rows={2} maxLength={500} placeholder="For this review only" /></label>
-      <small>Notes stay here and clear after sending or dismissing.</small>
+      {alert && <p role="alert">{alert}</p>}
+      <ul aria-label="Selections to send">{items.map((item) => <li key={item.id}>
+        {item.label}{showIds && " · " + item.id}
+      </li>)}</ul>
+      <label>Local scratch note (not sent)<textarea rows={2} maxLength={500} placeholder="For this review only" /></label>
     </div>
     <button type="button" className="primary" disabled={running || disabled} onClick={send}>
       {running ? "Sending…" : "Send"}

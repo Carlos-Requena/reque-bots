@@ -6,6 +6,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "./App.js";
+import { BatchActionBar } from "./BatchActionBar.js";
+import { ChartView } from "./PageBlocks.js";
 import { localMessage, previewGroup, sampleConversation } from "./conversation.js";
 import { fleet, primary as azusa } from "./preview.js";
 import { previewControls, previewToday } from "./previewControls.js";
@@ -125,12 +127,13 @@ function mount(
     if (!node) throw new Error("Missing " + tag + " " + (label ?? ""));
     return node;
   }
+  function fire(target: ElementStub, type: string) {
+    const event = Object.defineProperty(new Event(type), "target", { value: target });
+    if (type === "focusout") Object.defineProperty(event, "relatedTarget", { value: null });
+    container.dispatchEvent(event);
+  }
   async function dispatch(target: ElementStub, type: string) {
-    await act(async () => {
-      const event = Object.defineProperty(new Event(type), "target", { value: target });
-      if (type === "focusout") Object.defineProperty(event, "relatedTarget", { value: null });
-      container.dispatchEvent(event);
-    });
+    await act(async () => fire(target, type));
   }
   function named(label: string) {
     const element = container.find((node) =>
@@ -138,7 +141,7 @@ function mount(
     if (!element) throw new Error("Missing control " + label);
     return element;
   }
-  return { root, get, named, click: (label: string) => dispatch(get("button", label), "click"), dispatch };
+  return { root, get, named, click: (label: string) => dispatch(get("button", label), "click"), dispatch, fire };
 }
 
 it("keeps the mounted Hooks drawer and its one-time secret through a live group handoff", async () => {
@@ -1562,6 +1565,25 @@ it("only sends system alerts for new findings after permission and stops on opt-
   }
 });
 
+it("gives a 60-point donut one tab stop per legend row and keeps slice hover", async () => {
+  const { root, get, dispatch } = mount(new Map());
+  const series = Array.from({ length: 60 }, (_, i) => ({ label: "Item " + i, value: 1 }));
+  try {
+    await act(async () => root.render(<ChartView block={{ kind: "chart", id: "ring", chartType: "donut", series }} />));
+    const chart = get("figure");
+    const legend = chart.find((n) => n.attributes.get("class") === "ring-key");
+    expect(legend?.children.filter((n) => n.attributes.get("tabindex") === "0")).toHaveLength(60);
+    expect(get("svg").find((n) => n.attributes.has("tabindex"))).toBeUndefined();
+    await dispatch(get("circle"), "mouseover");
+    expect(chart.text).toContain("12%Item 0");
+    await dispatch(get("circle"), "mouseout");
+    expect(chart.text).toContain("60Total");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it("queues panel actions, renders a governed pause and exposes chart values on focus", async () => {
   const demo = previewControls();
   const page = await demo.page("needs-you");
@@ -1590,6 +1612,8 @@ it("queues panel actions, renders a governed pause and exposes chart values on f
     await dispatch(monday, "focusout");
     expect(dialog.countRole("tooltip")).toBe(0);
     const slice = named("Shipping, 39, 44%");
+    expect(slice.tagName).toBe("div");
+    expect(slice.attributes.get("tabindex")).toBe("0");
     await dispatch(slice, "focusin");
     expect(dialog.text).toContain("3944%Shipping");
     await dispatch(slice, "focusout");
@@ -1601,7 +1625,7 @@ it("queues panel actions, renders a governed pause and exposes chart values on f
     };
     await choose("Check headlines");
     await click("Options");
-    expect(get("aside", "1 selected").text).toContain("Private note");
+    expect(get("aside", "1 selected").text).toContain("Local scratch note (not sent)");
     await dispatch(named("Clear selection"), "click");
     await choose("Prepare digest");
     await choose("Check headlines");
@@ -1611,6 +1635,114 @@ it("queues panel actions, renders a governed pause and exposes chart values on f
     expect(sent).toEqual(["pages/needs-you/blocks/digest/trigger", "pages/needs-you/blocks/news/trigger"]);
     expect(dialog.text).toMatch(/Started.*Approval required.*Allow once/s);
     expect(dialog.text).not.toContain("2 selected");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("stops a Today batch before the next approval and keeps both pending decisions selected", async () => {
+  const today = await previewToday(previewControls());
+  const { approval } = sampleConversation();
+  today.pendingApprovals = [approval, { ...approval, id: "second", parameters: { path: "./release.md" } }];
+  const posts: string[] = [];
+  const { root, click, get, dispatch } = mount(new Map([["today", today]]), (path, method) => {
+    if (path === "approvals?status=pending") return Response.json({ approvals: today.pendingApprovals });
+    if (method !== "POST") return;
+    posts.push(path);
+    if (path.endsWith("/sample/resume"))
+      return new Response(new ReadableStream(), { headers: { "Content-Type": "text/event-stream" } });
+    return Response.json({ ...today.pendingApprovals[1], status: "deny" });
+  }, true);
+  try {
+    await act(async () => root.render(<App />));
+    await click("Today");
+    await click("Allow once");
+    const deny = get("article", "./release.md").find((n) => n.tagName === "button" && n.text === "Deny");
+    if (!deny) throw new Error("Missing second decision");
+    await dispatch(deny, "click");
+    expect(get("main").text).toContain("2 selected");
+    await click("Send");
+    await click("Stop");
+    expect(posts).toEqual(["sessions/" + approval.sessionId + "/approvals/sample/resume"]);
+    const bar = get("aside", "2 selected");
+    expect(bar.text).toContain("Stopped — remaining approvals were not sent.");
+    expect(deny.attributes.get("aria-pressed")).toBe("true");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("distinguishes matching approval summaries and keeps nested payloads in the full details", async () => {
+  const today = await previewToday(previewControls());
+  const { approval } = sampleConversation();
+  const path = "/" + "deep/".repeat(20) + "report.md";
+  today.pendingApprovals = ["first", "second"].map((id) => ({
+    ...approval, id, parameters: { target: { host: "example.org", path }, arguments: { message: "Full payload " + id } }
+  }));
+  const { root, click, get, dispatch } = mount(new Map([["today", today]]));
+  try {
+    await act(async () => root.render(<App />));
+    await click("Today");
+    for (const id of ["first", "second"]) {
+      const row = get("article", "Full payload " + id);
+      const deny = row.find((n) => n.tagName === "button" && n.text === "Deny");
+      if (!deny) throw new Error("Missing decision");
+      await dispatch(deny, "click");
+    }
+    await click("Options");
+    const list = get("ul", "host=example.org");
+    expect(list.text).not.toContain("Full payload");
+    expect(list.text).not.toContain(path);
+    expect(list.children.map((n) => n.text)).toEqual([
+      expect.stringMatching(/….*report\.md · first$/), expect.stringMatching(/….*report\.md · second$/)
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("locks Send before the next render and releases it after completion", async () => {
+  const { root, get, fire, click } = mount(new Map());
+  const send = vi.fn(async () => false);
+  try {
+    await act(async () => root.render(<BatchActionBar items={[{ id: "one", label: "First", send }]} clear={vi.fn()} />));
+    const button = get("button", "Send");
+    await act(async () => {
+      fire(button, "click");
+      fire(button, "click");
+    });
+    expect(send).toHaveBeenCalledOnce();
+    await click("Send");
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reports a vanished batch item and stops before sending later selections", async () => {
+  const { root, get, click } = mount(new Map());
+  let finish!: (success: boolean) => void;
+  const first = new Promise<boolean>((resolve) => { finish = resolve; });
+  const later = vi.fn(async () => true);
+  const clear = vi.fn();
+  const items = [
+    { id: "first", label: "First", send: () => first },
+    { id: "missing", label: "Missing", send: later },
+    { id: "last", label: "Last", send: later }
+  ];
+  try {
+    await act(async () => root.render(<BatchActionBar items={items} clear={clear} />));
+    await click("Send");
+    await act(async () => root.render(<BatchActionBar items={items.filter((i) => i.id !== "missing")} clear={clear} />));
+    await act(async () => finish(true));
+    expect(clear.mock.calls).toEqual([["first"]]);
+    expect(later).not.toHaveBeenCalled();
+    expect(get("aside").find((n) => n.attributes.get("role") === "alert")?.text)
+      .toBe("One selected item is no longer available. Review the remaining selection.");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
@@ -1627,7 +1759,10 @@ it("fills a sparse UTC week and sends only the final allowed decision per Today 
   today.openChecklistCount = 8;
   today.doneChecklistCount = 2;
   const { approval } = sampleConversation();
-  today.pendingApprovals = [{ ...approval, isGroupChat: true }, { ...approval, id: "second", isGroupChat: true }];
+  today.pendingApprovals = [
+    { ...approval, isGroupChat: true },
+    { ...approval, id: "second", isGroupChat: true, parameters: { path: "./release.md" } }
+  ];
   const sent: string[] = [];
   const { root, click, get, named, dispatch } = mount(new Map([["today", today]]), (path, method, body) => {
     if (method !== "POST") return;
@@ -1645,12 +1780,22 @@ it("fills a sparse UTC week and sends only the final allowed decision per Today 
     expect(activity.countRole("img")).toBe(7);
     expect(named("Sun, Agent messages 12, Your messages 7")).toBeDefined();
     expect(named("Mon, Agent messages 0, Your messages 0")).toBeDefined();
+    const first = get("details", "./launch.md");
+    expect(first.attributes.has("open")).toBe(false);
     await click("Allow once");
+    expect(first.attributes.has("open")).toBe(true);
     await click("Deny");
     expect(main.text).toContain("1 selected");
     const other = main.find((n) => n.tagName === "button" && n.text === "Deny" && n.attributes.get("aria-pressed") === "false");
     if (!other) throw new Error("Missing second decision");
     await dispatch(other, "click");
+    expect(get("details", "./release.md").attributes.has("open")).toBe(true);
+    await click("Options");
+    const bar = get("aside", "2 selected");
+    expect(bar.text).toContain("Review selections before sending");
+    expect(get("li", "./launch.md").text).toContain("Save the launch brief");
+    expect(get("li", "./launch.md").text).toContain("path=./launch.md");
+    expect(get("li", "./release.md").text).toContain("path=./release.md");
     expect(main.text).toContain("2 selected");
     expect(sent).toEqual([]);
     await click("Send");

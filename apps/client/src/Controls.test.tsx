@@ -108,7 +108,8 @@ describe("native dashboard", () => {
     );
     expect(html).toContain("<li>");
     expect(html).toContain("<table>");
-    expect(html.match(/&lt;script&gt;/g)).toHaveLength(8);
+    expect(html).toMatch(/aria-label="[^"]*&lt;script&gt;[^"]*, 0, 0%"/);
+    expect(html.match(/&lt;script&gt;/g)).toHaveLength(9);
     expect(html).not.toMatch(/NaN|Infinity/);
     expect(html).not.toMatch(/<(img|script|iframe|a)\b/);
   });
