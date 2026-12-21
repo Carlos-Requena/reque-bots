@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { FileText, MessageSquare, Pin, Plus, RefreshCw, X } from "lucide-react";
 import {
   PageBlockSchema,
@@ -9,6 +9,7 @@ import {
   type CommentOnPageBlockRequest,
   type TriggerPageActionRequest
 } from "@requena-bots/shared";
+import { FileCard } from "./ChatFiles.js";
 import { toolOptions } from "./Computer.js";
 import {
   args,
@@ -16,6 +17,7 @@ import {
   Editor,
   Outcome,
   Resource,
+  Tabs,
   stamp,
   text,
   type Actions,
@@ -481,6 +483,35 @@ function PanelDialog({ title, close, children }: { title: string; close: () => v
         {children}
       </div>
     </dialog>
+  );
+}
+
+function Files({ w }: ToolProps) {
+  useEffect(() => {
+    void w.refreshFiles();
+  }, [w.refreshFiles]);
+  if (!w.api) return <small>Connect a daemon in Settings to see generated files.</small>;
+  return (
+    <section aria-label="Generated files" className="stack gallery">
+      <div className="row">
+        <small role="status">{w.loadingFiles ? "Loading files…" : w.files.length === 1 ? "1 file" : w.files.length + " files"}</small>
+        <button className="icon" aria-label="Refresh files" disabled={w.loadingFiles}
+          onClick={() => void w.refreshFiles()}><RefreshCw /></button>
+      </div>
+      {w.filesError && <small role="alert">{w.filesError}</small>}
+      {!w.loadingFiles && !w.filesError && !w.files.length && <small>Files your agents create will appear here.</small>}
+      {w.files.map((file) => <FileCard key={file.id} file={file} w={w} />)}
+    </section>
+  );
+}
+
+export function Panels(props: ToolProps) {
+  const [tab, select] = useState<"Panels" | "Files">("Panels");
+  return (
+    <>
+      <Tabs items={["Panels", "Files"]} active={tab} select={select} />
+      {tab === "Files" ? <Files {...props} /> : <Pages {...props} />}
+    </>
   );
 }
 

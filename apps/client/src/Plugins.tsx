@@ -31,6 +31,10 @@ export { PasswordField, takePassword } from "./Credentials.js";
 
 const tabs = ["Catalog", "MCP Servers", "Vault", "Hooks"] as const;
 export function Plugins(props: ToolProps) {
+  return <Catalog {...props} />;
+}
+
+export function AdvancedPlugins(props: ToolProps) {
   const [tab, select] = useState<(typeof tabs)[number]>("Catalog");
   return (
     <div className="stack plugins-view">

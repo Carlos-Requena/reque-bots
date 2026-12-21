@@ -13,7 +13,7 @@ const services = [
 
 export function GoogleConnect({ api }: { api: Daemon }) {
   const [status, set] = useState<GoogleStatus>();
-  const [selected, select] = useState<GoogleService[]>([]);
+  const [selected, select] = useState<GoogleService[]>(services.map(([id]) => id));
   const [error, fail] = useState("");
   const [busy, lock] = useState(false);
   const [expanded, expand] = useState(false);
@@ -57,28 +57,36 @@ export function GoogleConnect({ api }: { api: Daemon }) {
     }
   }
 
+  function signIn() {
+    if (!status || !selected.length) return;
+    void run(() => openGoogle(async () => {
+      const url = await api.access.startGoogle(selected);
+      remember(url);
+      set({ ...status, pending: true });
+      return url;
+    }));
+  }
+
   return (
-    <article className="card stack access-card">
-      <div className="row wrap">
-        <div className="connector-title">
-          <span className="connector-icon blue">
-            <KeyRound />
+    <article className="plugin stack access-card">
+      <div className="catalog-row">
+        <button className="connector-title" aria-expanded={expanded} disabled={!status || busy || status.pending}
+          onClick={() => expand(!expanded)}>
+          <span className="connector-icon blue"><KeyRound /></span>
+          <span>
+            <strong>Google Workspace</strong>
+            <small>{status?.connected ? status.email || "Google account connected" : "Read Gmail, Calendar and Drive"}</small>
           </span>
-          <div>
-            <h3>Google Workspace</h3>
-            <small>
-              {status?.connected
-                ? status.email || "Google account connected"
-                : "One account · Read-only access"}
-            </small>
-          </div>
-        </div>
-        {status?.connected && (
-          <span className="badge good">
-            <Check /> Connected
-          </span>
-        )}
+        </button>
+        <button type="button" className={"connect-pill" + (status?.connected ? " connected" : "")}
+          aria-label={status?.connected ? "Connected Google account" : "Connect Google"}
+          disabled={!status || busy || status.pending || (status.configured && !status.connected && !selected.length)}
+          onClick={() => status?.configured && !status.connected ? signIn() : expand(!expanded)}>
+          {status?.connected ? <><Check /> Connected</> : status?.pending ? "Pending" : "Connect"}
+        </button>
       </div>
+      {status?.configured && !status.connected && !status.pending && !expanded &&
+        <button className="choose-services" onClick={() => expand(true)}>Choose services</button>}
       {status?.pending ? (
         <>
           <small role="status">Finish signing in through your Mac browser, then return here.</small>
@@ -101,7 +109,7 @@ export function GoogleConnect({ api }: { api: Daemon }) {
             Cancel sign-in
           </button>
         </>
-      ) : status?.connected ? (
+      ) : status?.connected ? expanded && (
         <>
           <div className="actions wrap">
             {services
@@ -120,90 +128,68 @@ export function GoogleConnect({ api }: { api: Daemon }) {
             onConfirm={() =>
               void run(async () => {
                 set(await api.access.disconnectGoogle());
-                select([]);
+                select(services.map(([id]) => id));
               })
             }
           />
         </>
       ) : (
-        status && (
+        status && expanded && (
           <>
+            {!status.configured && (
+              <small>
+                One-time setup on your Mac. Enable the Google APIs you need in Google Cloud, then import
+                the OAuth client JSON for a Desktop app. Keep this file private.
+              </small>
+            )}
+            <input
+              ref={input}
+              hidden
+              type="file"
+              accept=".json,application/json"
+              aria-label="Google Desktop client JSON"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void run(async () => set(await api.access.configureGoogle(file)));
+              }}
+            />
             <button
               type="button"
-              className="pill"
-              aria-expanded={expanded}
+              className={status.configured ? "pill" : "primary"}
               disabled={busy}
-              onClick={() => expand(!expanded)}
+              onClick={() => input.current?.click()}
             >
-              {expanded ? "Close setup" : "Connect Google"}
+              <Upload /> {status.configured ? "Replace Google client JSON" : "Import Google client JSON"}
             </button>
-            {expanded && (
+            {status.configured && (
               <>
-                {!status.configured && (
-                  <small>
-                    One-time setup on your Mac. Enable the Google APIs you need in Google Cloud, then import
-                    the OAuth client JSON for a Desktop app. Keep this file private.
-                  </small>
-                )}
-                <input
-                  ref={input}
-                  hidden
-                  type="file"
-                  accept=".json,application/json"
-                  aria-label="Google Desktop client JSON"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = "";
-                    if (file) void run(async () => set(await api.access.configureGoogle(file)));
-                  }}
-                />
-                <button
-                  type="button"
-                  className={status.configured ? "pill" : "primary"}
-                  disabled={busy}
-                  onClick={() => input.current?.click()}
-                >
-                  <Upload /> {status.configured ? "Replace Google client JSON" : "Import Google client JSON"}
-                </button>
-                {status.configured && (
-                  <>
-                    {services.map(([id, label, hint]) => (
-                      <label key={id} className="switch">
-                        <span>
-                          {label}
-                          <small>{hint}</small>
-                        </span>
-                        <input
-                          type="checkbox"
-                          checked={selected.includes(id)}
-                          disabled={busy}
-                          onChange={(e) =>
-                            select(
-                              e.target.checked ? [...selected, id] : selected.filter((item) => item !== id)
-                            )
-                          }
-                        />
-                      </label>
-                    ))}
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={busy || !selected.length}
-                      onClick={() =>
-                        void run(() =>
-                          openGoogle(async () => {
-                            const url = await api.access.startGoogle(selected);
-                            remember(url);
-                            set({ ...status, pending: true });
-                            return url;
-                          })
+                {services.map(([id, label, hint]) => (
+                  <label key={id} className="switch">
+                    <span>
+                      {label}
+                      <small>{hint}</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(id)}
+                      disabled={busy}
+                      onChange={(e) =>
+                        select(
+                          e.target.checked ? [...selected, id] : selected.filter((item) => item !== id)
                         )
                       }
-                    >
-                      <ExternalLink /> Sign in with Google
-                    </button>
-                  </>
-                )}
+                    />
+                  </label>
+                ))}
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy || !selected.length}
+                  onClick={signIn}
+                >
+                  <ExternalLink /> Sign in with Google
+                </button>
               </>
             )}
           </>

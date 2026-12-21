@@ -22,7 +22,7 @@
 
 ## Finding pages
 
-Open **Panels** from the [sidebar or phone tabs](client-and-avatars.md). Select a tile to open the full-screen editor. **Pin to Today** saves the page ID on this device for the current daemon. Preview uses a separate set of pins.
+Open **Panels** from the [sidebar or phone tabs](client-and-avatars.md). Choose **Panels** for the page grid or **Files** for generated downloads across chats. Select a panel tile to open the full-screen editor. **Pin to Today** saves the page ID on this device for the current daemon. Preview uses a separate set of pins.
 
 ## Verification
 - Unit/integration suites: `packages/shared/src/automation.test.ts`, `packages/control-plane/src/automation.test.ts`, `packages/control-plane/src/code-mode.test.ts`, `apps/daemon/src/scheduler.test.ts`, `apps/daemon/src/automation-routes.test.ts`.

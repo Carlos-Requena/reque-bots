@@ -840,3 +840,44 @@ describe("daily chat transport", () => {
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + connection.token);
   });
 });
+
+describe("generated files", () => {
+  const file = {
+    id: "report", sessionId: session.id, turnId: "turn", botId: "azusa",
+    title: "Report", filename: "report.csv", format: "csv", mimeType: "text/csv",
+    sizeBytes: 4, createdAtIso: session.createdAtIso
+  };
+
+  it("lists, filters, downloads and deletes with credentials only in the authorization header", async () => {
+    const { client, transport } = mock(
+      Response.json({ files: [file] }), Response.json({ files: [] }),
+      new Response("A,B\n"), Response.json({ deleted: true, id: file.id })
+    );
+    expect(await client.files()).toEqual([file]);
+    expect(await client.files("a&b/c")).toEqual([]);
+    expect(await (await client.downloadFile("a/b")).text()).toBe("A,B\n");
+    await client.deleteFile(file.id);
+    const base = connection.url + "api/files";
+    expect(transport.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      [base, "GET"], [base + "?sessionId=a%26b%2Fc", "GET"],
+      [base + "/a%2Fb", "GET"], [base + "/report", "DELETE"]
+    ]);
+    for (const [url, init] of transport.mock.calls) {
+      expect(String(url)).not.toContain(connection.token);
+      expect(init).toMatchObject({ credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" });
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + connection.token);
+    }
+  });
+
+  it("rejects invalid records, traversal, expired access and a mismatched delete receipt", async () => {
+    const { client, transport } = mock(
+      Response.json({ files: [{ ...file, format: "html" }] }),
+      new Response(null, { status: 401 }), Response.json({ deleted: true, id: "other" })
+    );
+    expect(() => client.downloadFile("..")).toThrow();
+    expect(transport).not.toHaveBeenCalled();
+    await expect(client.files()).rejects.toThrow();
+    await expect(client.downloadFile(file.id)).rejects.toMatchObject({ status: 401 });
+    await expect(client.deleteFile(file.id)).rejects.toThrow("confirm file deletion");
+  });
+});

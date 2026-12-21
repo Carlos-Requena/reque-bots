@@ -2,8 +2,10 @@ import { useState } from "react";
 import { Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed } from "lucide-react";
 import {
   BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
+  CameoArtifactSchema, GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
   type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
+import { FileCard, GeneratedChip } from "./ChatFiles.js";
 import { BotMark } from "./Avatar.js";
 import { Faces } from "./Groups.js";
 import { MermaidViewer } from "./MermaidViewer.js";
@@ -179,10 +181,39 @@ export function ChoiceCard({ choice, settled, disabled, reply }: {
   );
 }
 
+function CameoCard({ cameo, w }: { cameo: CameoArtifact; w: Workspace }) {
+  const [expanded, toggle] = useState(false);
+  const guest = w.bots.find((bot) => bot.id === cameo.targetBotId);
+  const long = cameo.reply.length > 500;
+  const text = long && !expanded ? cameo.reply.slice(0, 500).replace(/[\uD800-\uDBFF]$/, "") + "…" : cameo.reply;
+  return (
+    <article className="cameo-card">
+      <header>
+        <BotMark botId={cameo.targetBotId} character={w.videoCharacter(cameo.targetBotId)}
+          appearance={w.markAppearance(guest ?? w.bot)} />
+        <strong>{cameo.targetBotName}</strong>
+        <span className="badge">{cameo.mode === "ask" ? "Consulted" : "Delegated"}</span>
+        <span className="badge">{(cameo.durationMs / 1000).toFixed(1)}s</span>
+      </header>
+      <p><MentionText text={text} /></p>
+      {long && <button className="cameo-toggle" aria-expanded={expanded} onClick={() => toggle(!expanded)}>
+        {expanded ? "Show less" : "Show more"}
+      </button>}
+      {!!cameo.fileIds.length && <div className="actions wrap">
+        {cameo.fileIds.map((id) => <GeneratedChip key={id} id={id} w={w} />)}
+      </div>}
+    </article>
+  );
+}
+
+type Artifact = UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
+
 export function ArtifactCard({ artifact, workspace, settled, disabled, reply }: {
-  artifact: UiToolArtifact; workspace: Workspace; settled: boolean; disabled: boolean; reply: (text: string) => void;
+  artifact: Artifact; workspace: Workspace; settled: boolean; disabled: boolean; reply: (text: string) => void;
 }) {
   switch (artifact.kind) {
+    case "file": return <FileCard file={artifact.file} preview={artifact.preview} w={workspace} />;
+    case "cameo": return <CameoCard cameo={artifact} w={workspace} />;
     case "plan": return <PlanCard plan={artifact} workspace={workspace} />;
     case "choice": return <ChoiceCard choice={artifact} settled={settled} disabled={disabled} reply={reply} />;
     case "mermaid": return <MermaidViewer code={artifact.code} title={artifact.title}
@@ -277,15 +308,45 @@ interface Row {
   message: Message;
   parts: Segment[];
   turn: Turn;
-  artifact: UiToolArtifact | null;
+  artifact: Artifact | null;
   planKey?: string;
   tools?: Message[];
   handoffs?: Handoff[];
   strip?: { ids: string[]; count: number; date: string };
 }
 
+function isGeneratedAction(kind: Message["actionKind"]) {
+  return kind === "file_create" || kind === "ask_bot" || kind === "delegate_to_bot";
+}
+
+function generatedArtifact(message: Message) {
+  const { result, actionKind, content } = message;
+  if (!isGeneratedAction(actionKind)) return null;
+  const server = actionKind === "file_create" ? "files" : "bots";
+  const tool = actionKind === "file_create" ? "create" : actionKind;
+  const { title, status, output } = toolInfo({ content });
+  if (status !== "completed" || title !== server + "." + tool) return null;
+  if (result && (result.status !== "completed" || result.kind !== actionKind ||
+    result.serverId !== server || result.toolName !== tool || result.message.actionKind !== actionKind ||
+    result.message.id !== message.id || result.message.content !== content)) return null;
+  let body: unknown;
+  try {
+    body = JSON.parse(output);
+  } catch {
+    return null;
+  }
+  if (actionKind === "file_create") {
+    const artifact = GeneratedFileArtifactSchema.safeParse(body).data;
+    return artifact?.file.sessionId === message.sessionId && artifact.file.turnId === message.turnId ? artifact : null;
+  }
+  const cameo = CameoArtifactSchema.safeParse(body).data;
+  return cameo?.mode === (actionKind === "ask_bot" ? "ask" : "delegate") ? cameo : null;
+}
+
 function artifactFor(message: Message) {
   if (message.role !== "tool") return null;
+  if (isGeneratedAction(message.actionKind) || isGeneratedAction(message.result?.kind))
+    return generatedArtifact(message);
   const kind = message.result?.kind ?? message.actionKind;
   if (!UI_TOOL_KINDS.some((uiKind) => uiKind === kind)) return null;
   const { result, content } = message;
@@ -358,7 +419,7 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
       for (const part of parts) {
         const action = parseAction(part);
         if (!action) continue;
-        if (!isUiToolAction(action)) turn.actions.push(part.content);
+        if (!isUiToolAction(action) && !isGeneratedAction(action.kind)) turn.actions.push(part.content);
         break;
       }
       const handoff = handoffs.at(-1);

@@ -14,6 +14,7 @@ import {
   describePerActionApproval,
   isApprovalActionAllowed,
   IsoTimestampSchema,
+  GeneratedFileRecordSchema,
   McpApprovalParametersSchema,
   PendingApprovalRecordSchema,
   PutAccountMemoryRequestSchema,
@@ -546,6 +547,16 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
         signal,
         true
       );
+    },
+    files: async (sessionId?: string) => {
+      const path = sessionId === undefined ? "files" : "files?sessionId=" + encodeURIComponent(sessionId);
+      return GeneratedFileRecordSchema.array().parse(field(await json(path), "files"));
+    },
+    downloadFile: (id: string) => request("files/" + segment(id), (response) => response.blob()),
+    deleteFile: async (id: string) => {
+      const result = await json("files/" + segment(id), "DELETE");
+      if (field(result, "deleted") !== true || field(result, "id") !== id)
+        throw new Error("Could not confirm file deletion. Refresh Files.");
     },
     attachment: (id: string) => request("attachments/" + segment(id), (response) => response.blob()),
     shortcutTemplate: async () => shortcutTemplate.parse(await json("inbox/shortcut-template")),

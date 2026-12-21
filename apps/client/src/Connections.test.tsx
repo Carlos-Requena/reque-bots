@@ -87,7 +87,7 @@ describe("Connection credentials", () => {
     expect(changed).toContain("Anthropic");
     expect(render("x-api-key", valid.id)).not.toContain('type="password"');
   });
-  it.each(["google_gmail", "google_calendar", "google_drive"] as const)(
+  it.each(["google_gmail", "google_calendar", "google_drive", "google_sheets"] as const)(
     "sends explicit authentication for new %s keys and only an ID for existing keys",
     async (integrationId) => {
       const transport = vi.fn(

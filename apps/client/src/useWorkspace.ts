@@ -1,9 +1,10 @@
 import { defaultCharacterSelection, useResolvedCharacter, type CharacterSelection } from "./avatar/characterSchedule.js";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type ApprovalUserAction,
   type BotProfile,
   type Effort,
+  type GeneratedFileRecord,
   type BotPatch,
   type BotVisualMood,
   type PendingApprovalRecord,
@@ -87,6 +88,9 @@ interface WorkspaceData {
   sessions: SessionRecord[];
   providers: ProviderHealthStatus[];
   approvals: PendingApprovalRecord[];
+  files: GeneratedFileRecord[];
+  filesError: string;
+  loadingFiles: boolean;
   selected: string;
   current: Conversation | null;
   sampleGroup?: Conversation;
@@ -120,6 +124,9 @@ function preview(): WorkspaceData {
     ...avatarPreferences(fleet, true),
     sessions: [thread.session, sampleGroup.session],
     sampleGroup,
+    files: [],
+    filesError: "",
+    loadingFiles: false,
     activity: new Map(),
     providers: [],
     approvals: [approval],
@@ -137,6 +144,9 @@ async function live(api: Daemon, previous: string): Promise<WorkspaceData> {
   const detail = session && (await api.session(session.id));
   return {
     api,
+    files: [],
+    filesError: "",
+    loadingFiles: false,
     activity: new Map(),
     providers,
     scheduler,
@@ -221,6 +231,44 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       });
     return () => controller.abort();
   }, [connection]);
+
+  const filesRevision = useRef(0);
+  const refreshFiles = useCallback(async () => {
+    if (!api) return;
+    const version = ++filesRevision.current;
+    setData((d) => d.api === api ? { ...d, loadingFiles: true, filesError: "" } : d);
+    try {
+      const files = await api.files();
+      if (version === filesRevision.current)
+        setData((d) => d.api === api ? { ...d, files, loadingFiles: false } : d);
+    } catch (failure) {
+      if (version !== filesRevision.current) return;
+      const expired = failure instanceof DaemonError && failure.status === 401;
+      setData((d) => d.api === api ? {
+        ...d, files: expired ? [] : d.files, filesError: describe(failure), loadingFiles: false
+      } : d);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    void refreshFiles();
+  }, [refreshFiles]);
+
+  async function downloadFile(id: string) {
+    if (!api) throw new Error("Connect a daemon to download generated files.");
+    return api.downloadFile(id);
+  }
+
+  async function deleteFile(id: string) {
+    if (!api) return;
+    try {
+      await api.deleteFile(id);
+      setData((d) => d.api === api ? { ...d, files: d.files.filter((file) => file.id !== id) } : d);
+      void refreshFiles();
+    } catch (failure) {
+      setError(describe(failure));
+    }
+  }
 
   async function refreshApprovals(client: Daemon, pollActive?: () => boolean) {
     const version = ++revision.current;
@@ -390,6 +438,9 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     const approval = event.type === "approval_required" || event.type === "tool_approval_required"
       ? event.approval : undefined;
     if (resumed || approval) revision.current++;
+    if (event.type === "tool_result" && event.status === "completed" &&
+      (event.kind === "file_create" || event.kind === "delegate_to_bot" || event.kind === "ask_bot") &&
+      event.message.actionKind === event.kind) void refreshFiles();
     if (event.type === "turn_completed")
       setSnippets((old) => new Map(old).set(event.sessionId, event.message.content.slice(0, 200)));
     if (event.type === "error" && id !== session?.id) setError(event.message);
@@ -719,6 +770,9 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     stop: turn ? () => turn.abort() : null,
     decide,
     attachment,
+    refreshFiles,
+    downloadFile,
+    deleteFile,
     saveBot,
     chooseAvatar,
     videoCharacter,

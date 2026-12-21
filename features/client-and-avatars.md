@@ -15,9 +15,12 @@ Chat opens first. On a phone, tap the name in the header to switch agents or roo
 
 On a phone, tap the floating companion to collapse it to a portrait. Tap again to expand it. This device remembers the choice. If storage reads fail, the companion starts expanded and the app follows the system theme. The video pauses when a drawer covers chat or the document is hidden. Wide desktop windows show a companion dock with a Customize button.
 
-Open Settings → General for pairing, the iPhone Share Sheet and appearance. Expand Advanced for Studio, Context window, Memory, Approvals, Audit log and management tools.
+Open Settings → General for pairing, the iPhone Share Sheet and appearance. Use Settings → Plugins for [guided connections](sandboxes-mcp-vault-and-hooks.md). Expand General → Advanced for Studio, Context window, Memory, Approvals, Audit log and management tools.
 
 ## Files and approvals
+
+- Open a generated file card in Chat to read its saved text preview. Use **Panels → Files** to browse downloads across sessions, preview the first 600 characters, refresh the list or confirm a deletion. The gallery reads text on demand. For PDFs it extracts only the text lines produced by the daemon’s PDF writer. It never embeds a PDF or executes file content.
+- A generated file download uses the bearer header, omits cookies, rejects redirects and sends no referrer. The client revokes its temporary blob URL after the browser starts the download. Deletion removes the download. The saved text preview stays in the chat transcript.
 
 - Use **Add to chat** to attach images, PDFs, plain text or Markdown. Remove a file by tapping its preview. Send with or without text. Each draft holds up to four files of at most 10 MiB each and 16 MiB combined. Validation runs before base64 encoding. The [daemon](runtime-core.md) checks the bytes.
 - The Shortcut card shows the decoded file limits and the 24 MiB limit for the encoded JSON request. Copy the endpoint and payload separately. Supply the paired credential in the Authorization header. Downloads use the same header and a temporary blob URL.

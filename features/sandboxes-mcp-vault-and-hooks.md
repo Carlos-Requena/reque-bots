@@ -30,6 +30,10 @@
 
 ## MCP integrations in v1.2-B
 
+Open **Settings → Plugins** to connect Google Workspace, Sheets, Composio, GitHub, Linear or Notion. Enter a new key inline or choose a Vault credential matching the host, header and prefix. For Google Sheets, use a Composio Tool Router with Sheets tools enabled and its project key. Sheets is separate from direct Google sign-in. On paired devices, the other Google templates also use Tool Router setup.
+
+**Settings → General → Advanced → Plugins & Security** keeps custom endpoints, stdio, discovery, tool tests, Vault and Hooks. The daily list marks a template connected when its default server is registered. Check connectivity in MCP Servers.
+
 The daemon exposes three routes that require a verified bearer token even on loopback.
 
 | Route | Behavior |
@@ -44,7 +48,7 @@ Newly discovered tools enter as `write` or `destructive`. A server's `readOnlyHi
 
 ## Direct Google connection
 
-On the Mac, open Plugins & Security → Catalog → Connect Google. Import the OAuth JSON for a Desktop app once, select the services you need and sign in through the system browser. The daemon encrypts the client and account credentials. Keep the downloaded JSON private. A warning after an account switch or disconnect means the previous grant may still need removal in [Google Account connections](https://myaccount.google.com/connections). Every `/api/google` route needs the owner token of the daemon itself.
+On the Mac, open Settings → Plugins → Google Workspace. Import the OAuth JSON for a Desktop app once. Connect opens the system browser for read access to Gmail, Calendar and Drive. Use **Choose services** first to narrow that selection. The daemon encrypts the client and account credentials. Keep the downloaded JSON private. A warning after an account switch or disconnect means the previous grant may still need removal in [Google Account connections](https://myaccount.google.com/connections). Every `/api/google` route needs the owner token of the daemon itself.
 
 | Route | Behavior |
 | --- | --- |
@@ -60,6 +64,6 @@ On the Mac, open Plugins & Security → Catalog → Connect Google. Import the O
 
 ## Verification
 - Google suites: `packages/control-plane/src/google.test.ts` and `apps/daemon/src/google-routes.test.ts`. They simulate Google; no real account has been tested.
-- Catalog and discovery suites: `packages/control-plane/src/integrations.test.ts` and `apps/daemon/src/integrations-routes.test.ts`.
+- Catalog and discovery suites: `apps/client/src/Connections.test.tsx`, `apps/client/src/handoff.test.tsx`, `packages/control-plane/src/integrations.test.ts` and `apps/daemon/src/integrations-routes.test.ts`.
 - Unit/integration suites: `packages/shared/src/tool-bridge.test.ts`, `packages/sandbox/src/zone-driver.test.ts`, `packages/control-plane/src/egress.test.ts`, `packages/control-plane/src/governed-egress.test.ts`, `packages/control-plane/src/chat-bridge.test.ts`, `packages/control-plane/src/native-tools.test.ts`, `packages/control-plane/src/collaboration.test.ts`, `apps/daemon/src/governed-routes.test.ts`, `apps/daemon/src/docker-transport.test.ts`, `apps/daemon/src/sandbox-egress-proxy.test.ts`, `apps/daemon/src/tls-client-hello.test.ts`.
 - End-to-end verification: `pnpm verify:e2e -- --json`.

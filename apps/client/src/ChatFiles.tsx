@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, FileText, MessageCirclePlus, Paperclip, Plus, X } from "lucide-react";
-import type { MessageAttachment } from "@requena-bots/shared";
+import { MAX_GENERATED_FILE_PREVIEW_CHARS, type GeneratedFileRecord, type MessageAttachment } from "@requena-bots/shared";
+import { Confirm } from "./Controls.js";
 import { fileTypes, validateFiles } from "./attachments.js";
 import { describe, type Workspace } from "./useWorkspace.js";
 
@@ -9,17 +10,23 @@ function size(bytes: number) {
   return bytes < 1048576 ? Math.ceil(bytes / 1024) + " KiB" : (bytes / 1048576).toFixed(1) + " MiB";
 }
 
-export function ChatFile({ file, w }: { file: MessageAttachment; w: Workspace }) {
+function DownloadButton({ w, id, name, attachment, chip, label }: {
+  w: Workspace; id: string; name: string; attachment?: boolean; chip?: number | undefined; label?: boolean;
+}) {
   const [loading, setLoading] = useState(false);
   async function download() {
     setLoading(true);
     try {
-      const blob = await w.attachment(file.id);
+      const blob = await (attachment ? w.attachment(id) : w.downloadFile(id));
       const link = document.createElement("a");
-      link.download = file.name;
-      link.href = URL.createObjectURL(blob);
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      link.download = name;
+      const url = URL.createObjectURL(blob);
+      try {
+        link.href = url;
+        link.click();
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      }
     } catch (error) {
       w.setError(describe(error));
     } finally {
@@ -27,9 +34,77 @@ export function ChatFile({ file, w }: { file: MessageAttachment; w: Workspace })
     }
   }
   return (
-    <button className="file-chip" aria-label={"Download " + file.name} onClick={download} disabled={loading}>
-      <FileText /><span>{file.name}<small>{size(file.sizeBytes)}</small></span><Download />
+    <button type="button" className={chip !== undefined ? "file-chip" : label ? "pill" : "icon"}
+      aria-label={"Download " + name} title={"Download " + name} onClick={download} disabled={loading}>
+      {chip !== undefined && <><FileText /><span>{name}{chip > 0 && <small>{size(chip)}</small>}</span></>}
+      <Download />{label && "Download"}
     </button>
+  );
+}
+
+export function ChatFile({ file, w }: { file: MessageAttachment; w: Workspace }) {
+  return <DownloadButton w={w} id={file.id} name={file.name} attachment chip={file.sizeBytes} />;
+}
+
+export function GeneratedChip({ id, w }: { id: string; w: Workspace }) {
+  const file = w.files.find((item) => item.id === id);
+  return <DownloadButton w={w} id={id} name={file?.filename ?? id} chip={file?.sizeBytes ?? 0} />;
+}
+
+async function galleryPreview(blob: Blob, format: GeneratedFileRecord["format"]) {
+  const text = await blob.text();
+  if (format !== "pdf") return text.slice(0, MAX_GENERATED_FILE_PREVIEW_CHARS);
+  let preview = "";
+  for (const [, line] of text.matchAll(/^\/F1 [^\n(]+ Tm \(([^\n()]*)\) Tj$/gm)) {
+    if (!line) continue;
+    preview += line.replace(/\\([0-7]{3})/g, (_, code: string) => String.fromCharCode(parseInt(code, 8))) + "\n";
+    if (preview.length >= MAX_GENERATED_FILE_PREVIEW_CHARS) break;
+  }
+  return preview.slice(0, MAX_GENERATED_FILE_PREVIEW_CHARS);
+}
+
+export function FileCard({ file, w, preview }: { file: GeneratedFileRecord; w: Workspace; preview?: string }) {
+  const [open, toggle] = useState(false);
+  const [excerpt, setExcerpt] = useState<string>();
+  const [error, fail] = useState("");
+  const gallery = preview === undefined;
+  const content = preview ?? excerpt;
+  useEffect(() => {
+    if (!open || content !== undefined) return;
+    let active = true;
+    fail("");
+    void w.downloadFile(file.id)
+      .then((blob) => galleryPreview(blob, file.format))
+      .then((text) => { if (active) setExcerpt(text); })
+      .catch((failure: unknown) => { if (active) fail(describe(failure)); });
+    return () => { active = false; };
+  }, [open, content, file.id, file.format]);
+  const author = w.bots.find((bot) => bot.id === file.botId)?.name ?? file.botId;
+  return (
+    <article className="file-card">
+      <div className="file-summary">
+        <button type="button" className="file-open" aria-label={"Preview " + file.filename}
+          aria-expanded={open} onClick={() => toggle(!open)}>
+          <span className="file-format">{file.format.toUpperCase()}</span>
+          <span><strong>{file.title}</strong><small>{file.filename} · {size(file.sizeBytes)}</small>
+            {gallery && <time dateTime={file.createdAtIso}>{new Date(file.createdAtIso).toLocaleString()}</time>}
+          </span>
+          {gallery && <span className="file-toggle">{open ? "Close" : "Preview"}</span>}
+        </button>
+        <DownloadButton id={file.id} name={file.filename} w={w} />
+        {gallery && <Confirm onConfirm={() => void w.deleteFile(file.id)} />}
+      </div>
+      {open && <section className="file-excerpt">
+        <small>{author} · {file.mimeType} · {file.sizeBytes.toLocaleString()} bytes</small>
+        {error ? <small role="alert">{error}</small> : content === undefined ?
+          <small role="status">Loading preview…</small> :
+          <pre>{content || "No text preview available."}</pre>}
+        <div className="row">
+          <button className="pill" onClick={() => toggle(false)}>Close preview</button>
+          <DownloadButton id={file.id} name={file.filename} w={w} label />
+        </div>
+      </section>}
+    </article>
   );
 }
 

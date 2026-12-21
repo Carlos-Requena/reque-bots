@@ -11,9 +11,9 @@ import { Approval, Chat, type Panel } from "./Chat.js";
 import { Audit, Context, Memory, Online, Settings } from "./Inspectors.js";
 import { Faces, NewGroup } from "./Groups.js";
 import { Computer, Proactivity } from "./Computer.js";
-import { Plugins, Hooks, Vault } from "./Plugins.js";
+import { AdvancedPlugins, Hooks, Vault } from "./Plugins.js";
 import { Library, TeamSkills } from "./Library.js";
-import { Pages } from "./Pages.js";
+import { Pages, Panels } from "./Pages.js";
 import { TokenNotice } from "./Controls.js";
 import { Studio } from "./Studio.js";
 import { VoiceCall } from "./VoiceCall.js";
@@ -23,7 +23,7 @@ import { tokenPrompt, type Connection } from "./daemonClient.js";
 
 const management = [
   ["Computer", Monitor, Computer],
-  ["Plugins & Security", Plug, Plugins],
+  ["Plugins & Security", Plug, AdvancedPlugins],
   ["Skills & Routines", LibraryBig, Library],
   ["Hooks", Webhook, Hooks],
   ["Vault", LockKeyhole, Vault],
@@ -242,7 +242,8 @@ function Daily(props: Navigation) {
             <button className="browse" onClick={() => go("Panels")}>All panels <ChevronRight /></button>
           </div>
         </>}
-        <Pages w={w} settings={() => open("Settings")} pinnedOnly={today} />
+        {today ? <Pages w={w} settings={() => open("Settings")} pinnedOnly /> :
+          <Panels w={w} settings={() => open("Settings")} />}
       </div>
     </main>
   );
@@ -286,11 +287,20 @@ export function App() {
       ?.setAttribute("content", activeTheme === "Dark" ? "#111113" : "#ffffff");
   }, [activeTheme]);
   function changeTheme(value: Theme) {
-    localStorage.setItem("requena.theme", value);
     setTheme(value);
+    try {
+      localStorage.setItem("requena.theme", value);
+    } catch {
+      w.setError("Theme changed for this session. Device storage is unavailable.");
+    }
   }
   function connect(value: Connection, remember: boolean) {
-    saveConnection(localStorage, value, remember);
+    try {
+      saveConnection(localStorage, value, remember);
+    } catch {
+      w.setError("Could not save the connection. Check device storage and retry.");
+      return;
+    }
     rememberToken(remember);
     advance((n) => n + 1);
     setConnection(value);

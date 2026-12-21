@@ -457,7 +457,7 @@ time:first-child {
   position: relative;
   line-height: 1.42;
 }
-.transcript > * + :is(.bubble, .card, .plan-card, .choice-card, .mermaid-card, .activity-bar, .agent-strip) {
+.transcript > * + :is(.bubble, .card, .plan-card, .choice-card, .mermaid-card, .file-card, .cameo-card, .activity-bar, .agent-strip) {
   margin-top: 16px;
 }
 .transcript > time + .bubble { margin-top: 0; }
@@ -2683,4 +2683,115 @@ dialog:has(.connection-settings) {
   .daily-content { padding-top: calc(var(--top) + 24px); }
   .roster-title:first-child { margin-top: 0; border-top: 0; padding-top: 0; }
   .roster-title button { min-height: 44px; }
+}
+
+.connection-settings > .segment:first-child button {
+  padding-inline: 3px;
+  min-width: 0;
+}
+.plugin + .plugin, .plugin-list { border-top: 1px solid var(--line); }
+.plugin .connector-title { justify-content: start; min-width: 0; }
+.plugin .connector-title > span:last-child { min-width: 0; }
+.plugin .connector-title small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.plugin .connector-title strong { font-weight: 570; font-size: 16px; }
+.plugin > form, .plugin > small { padding: 0 4px 16px; }
+.plugin [role="alert"], .gallery [role="alert"] { color: var(--alert); }
+.connect-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: none;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--selected);
+  border-radius: 24px;
+  padding: 7px 13px;
+}
+.connect-pill.connected { background: var(--bubble); color: var(--ink); }
+.controls .connect-pill svg { width: 14px; height: 14px; stroke-width: 2.4; }
+.plugin button.connect-pill { min-height: 38px; }
+.plugin .choose-services {
+  align-self: flex-start;
+  color: var(--blue);
+  font-size: 13px;
+  margin: -16px 0 0 55px;
+  min-height: 32px;
+}
+.file-card, .cameo-card {
+  width: min(100%, 490px);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+  overflow-wrap: anywhere;
+  padding: 12px;
+}
+.file-summary, .file-open, .cameo-card header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.file-summary { flex-wrap: wrap; }
+.file-open {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  justify-content: start;
+  padding: 3px;
+}
+.file-open > span:nth-child(2) { min-width: 0; flex: 1; }
+.file-open strong, .cameo-card strong { font-weight: 600; }
+.file-format {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 49px;
+  border-radius: 7px;
+  clip-path: polygon(0 0, 73% 0, 100% 23%, 100% 100%, 0 100%);
+  background: var(--selected);
+  font: 600 11px ui-monospace, monospace;
+  padding-top: 6px;
+}
+.file-card .icon { width: 42px; height: 42px; background: var(--bubble); }
+.file-toggle, .cameo-toggle { font-size: 13px; font-weight: 550; color: var(--muted); }
+.file-excerpt { margin-top: 12px; padding: 12px 2px 0; border-top: 1px solid var(--line); }
+.file-excerpt pre {
+  max-height: 40dvh;
+  overflow: auto;
+  font: 13px/1.55 ui-monospace, monospace;
+  white-space: pre-wrap;
+  padding: 12px;
+  background: var(--side);
+  border-radius: 10px;
+  margin: 10px 0;
+}
+.file-excerpt .row { flex-wrap: wrap; }
+.file-card .pill { font-size: 13px; padding: 8px 11px; }
+.gallery { gap: 10px; }
+.gallery .file-card { width: 100%; }
+.gallery .file-open { flex-basis: 270px; }
+.gallery time { text-align: left; margin: 1px 0 0; font-size: 12px; }
+.gallery .file-summary > .icon { margin-left: auto; }
+.daily-content > .segment { width: min(100%, 320px); }
+.cameo-card { width: min(100%, 560px); padding: 16px; }
+.cameo-card header { flex-wrap: wrap; gap: 7px; }
+.cameo-card .mark { width: 34px; height: 34px; }
+.cameo-card strong { flex: 1; min-width: fit-content; max-width: 100%; }
+.cameo-card p { white-space: pre-wrap; margin-top: 10px; line-height: 1.55; }
+.cameo-toggle { min-height: 36px; }
+.cameo-card .actions { margin-top: 10px; }
+@media (hover: hover) {
+  .file-open:hover, .file-card .icon:hover, .cameo-toggle:hover { background: var(--hover); }
+}
+@media (max-width: 440px) {
+  .connect-pill { font-size: 12px; padding-inline: 9px; }
+  .connection-settings > .segment:first-child button { font-size: 12px; }
+  .gallery .file-open { flex-basis: 100%; }
+  .file-card .pill, .cameo-toggle { min-height: 42px; }
 }

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleDashed,
+  FileSpreadsheet,
   FileText,
   Folder,
   GitBranch,
@@ -30,8 +31,9 @@ const cards = {
   google_gmail: [Mail, "coral", "Gmail", "Search threads and prepare replies"],
   google_calendar: [CalendarDays, "blue", "Google Calendar", "Check availability and plan events"],
   google_drive: [HardDrive, "teal", "Google Drive", "Find files and update documents"],
+  google_sheets: [FileSpreadsheet, "teal", "Google Sheets", "Read ranges and update spreadsheets"],
   github: [GitBranch, "ink", "GitHub", "Explore code, issues and pull requests"],
-  composio: [Network, "amber", "Composio", "Link apps through one MCP hub"],
+  composio: [Network, "amber", "Composio", "Connect your apps in one place"],
   linear: [CircleDashed, "violet", "Linear", "Track and update issues"],
   notion: [FileText, "ink", "Notion", "Search and edit workspace pages"],
   filesystem_stdio: [Folder, "blue", "Local files", "Limit access to selected folders"]
@@ -206,18 +208,87 @@ function Install({
   );
 }
 
-function Browse({
-  entries,
-  manage,
-  ...props
-}: {
+const guided = {
+  google_gmail: "Gmail", google_calendar: "Calendar", google_drive: "Drive", google_sheets: "Sheets",
+  composio: "Paste your Composio consumer key. Choose the apps to share in your Composio account.",
+  github: "Paste a fine-grained personal access token for the repositories you want to share.",
+  linear: "Paste your Linear API token to connect your team’s issues.",
+  notion: "Paste your Notion token and share the pages you want your agents to access."
+};
+
+interface CatalogProps {
   entries: IntegrationCatalogView[];
   api: Daemon | null;
   actions?: Actions;
   secrets: VaultSecretMetadata[];
   stdio: boolean;
-  manage: () => void;
+  manage?: (() => void) | undefined;
+}
+
+function PluginRow({ entry, api, actions, secrets }: Pick<CatalogProps, "api" | "actions" | "secrets"> & {
+  entry: IntegrationCatalogView;
 }) {
+  const [open, toggle] = useState(false);
+  const [router, change] = useState("");
+  if (entry.id === "filesystem_stdio") return null;
+  const name = cards[entry.id][2];
+  const hint = guided[entry.id];
+  const connected = entry.installedServerIds.includes(entry.defaultServerId);
+  const url = entry.defaultEndpointUrl ?? router.trim();
+  const host = httpsHost(url);
+  const valid = entry.defaultEndpointUrl || (host === "backend.composio.dev" &&
+    /^https:\/\/backend\.composio\.dev\/tool_router\/[a-zA-Z0-9_-]+\/mcp\/?$/.test(url));
+  const header = entry.vaultHeader ?? "authorization";
+  return (
+    <article className="plugin">
+      <button className="catalog-row" aria-expanded={open} onClick={() => toggle(!open)}>
+        <CardTitle entry={entry} />
+        <span className={"connect-pill" + (connected ? " connected" : "")}>
+          {connected ? <><Check /> Connected</> : "Connect"}
+        </span>
+      </button>
+      {open && (connected ? (
+        <small>Manage this connection in Settings → Advanced → Plugins &amp; Security.</small>
+      ) : !api || !actions ? (
+        <small>Connect a daemon in Settings to set up {name}.</small>
+      ) : (
+        <form className="stack" autoComplete="off" onSubmit={async (event) => {
+          event.preventDefault();
+          if (!valid) return;
+          const form = event.currentTarget;
+          const ok = await actions.run(async () => {
+            await api.install({
+              integrationId: entry.id,
+              ...(entry.defaultEndpointUrl ? {} : { endpointUrl: url }),
+              ...integrationCredential(readCredential(form), header),
+              discoverTools: false
+            });
+            actions.note(name + " connected.");
+          });
+          if (ok) toggle(false);
+        }}>
+          {entry.defaultEndpointUrl ? <small>{hint}</small> : <>
+            <small>Connect {hint} in Composio. Copy the Tool Router URL with {hint} tools enabled, then enter your project API key.</small>
+            <label>Composio Tool Router URL
+              <input type="url" value={router} onChange={(event) => change(event.target.value)}
+                autoCapitalize="none" spellCheck={false} required maxLength={2048}
+                placeholder="https://backend.composio.dev/tool_router/…/mcp" />
+            </label>
+            {router && !valid && <small role="alert">Use the Tool Router link from backend.composio.dev.</small>}
+          </>}
+          {valid && <Credential key={host} host={host} secrets={secrets} header={header} />}
+          <button className="primary" disabled={!valid}>Connect {name}</button>
+        </form>
+      ))}
+    </article>
+  );
+}
+
+function Browse({
+  entries,
+  manage,
+  ...props
+}: CatalogProps) {
   const [selected, select] = useState<string>();
   const focus = useReturnFocus();
   const [query, search] = useState("");
@@ -225,13 +296,15 @@ function Browse({
   const google =
     props.api?.localOwner && "google workspace gmail calendar drive".includes(query.trim().toLowerCase());
   const order = Object.keys(cards);
-  const items = entries
+  const visible = entries.filter((item) => manage || (!item.requiresStdioOptIn &&
+    (!props.api?.localOwner || item.category !== "google_workspace" || item.id === "google_sheets")));
+  const items = visible
     .filter((item) => {
       const [, , name, description] = cards[item.id];
       return [item.name, name, description].join(" ").toLowerCase().includes(query.trim().toLowerCase());
     })
     .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-  if (entry)
+  if (entry && manage)
     return (
       <Install
         {...props}
@@ -256,7 +329,10 @@ function Browse({
         />
       </label>
       {google && props.api && <GoogleConnect api={props.api} />}
-      {(["Google Workspace", "More integrations"] as const).map((group) => {
+      {!manage && <section className="plugin-list">
+        {items.map((item) => <PluginRow key={item.id} {...props} entry={item} />)}
+      </section>}
+      {manage && (["Google Workspace", "More integrations"] as const).map((group) => {
         const groupItems = items.filter(
           (item) => (group === "Google Workspace") === (item.category === "google_workspace")
         );
@@ -295,7 +371,7 @@ function Browse({
   );
 }
 
-export function Catalog({ manage, ...props }: ToolProps & { manage: () => void }) {
+export function Catalog({ manage, ...props }: ToolProps & { manage?: () => void }) {
   const api = props.w.api;
   if (!api)
     return (
