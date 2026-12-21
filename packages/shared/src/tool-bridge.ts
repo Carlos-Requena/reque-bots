@@ -16,6 +16,7 @@ import {
 } from "./pages.js";
 import { SandboxExecCommandSchema } from "./sandbox.js";
 import { EffortSchema } from "./subscription.js";
+import { VoiceReplyRequestSchema } from "./voice.js";
 
 /** How many actions one bot turn may run. Each one is followed by another reply of the bot. */
 export const MAX_TOOL_ROUNDS = 6;
@@ -362,7 +363,8 @@ export type BotAction = z.output<typeof BotActionSchema>;
 
 /**
  * The checkpoint state of a chat turn that stopped for an approval: the action to run once it is
- * allowed, the round it was asked in, and what the turn needs to continue. In a group chat it also
+ * allowed, the round it was asked in, and what the turn needs to continue, such as the voice of a
+ * call. In a group chat it also
  * keeps the handoff chain: the bots that spoke since the user message, in order, the handoff depth
  * of the paused turn, and the mentions of the user message.
  */
@@ -375,6 +377,7 @@ export const SuspendedChatTurnStateSchema = z
     effort: EffortSchema.optional(),
     replyMessageId: IdSchema,
     allowVaultEndpoints: z.boolean(),
+    voice: VoiceReplyRequestSchema.optional(),
     handoffSpokenBotIds: z.array(IdSchema).max(MAX_HANDOFF_DEPTH + 1).optional(),
     handoffDepth: z.number().int().min(1).max(MAX_HANDOFF_DEPTH + 1).optional(),
     originalMentions: z

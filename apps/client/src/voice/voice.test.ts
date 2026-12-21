@@ -177,6 +177,82 @@ describe("voice call", () => {
     expect(call.state.phase).toBe("ended");
   });
 
+  it("speaks and subtitles the reply that follows a tool result", async () => {
+    const { call, log } = setup({
+      async events(onEvent) {
+        const say = (text: string) => onEvent({ type: "text_delta", text } as ChatStreamEvent);
+        say("[EMOTION]: neutral\n[JP]: 見てみるね。\n[ES]: Voy a mirar.\n```requena-action\n{}\n```");
+        onEvent({ type: "tool_result" } as ChatStreamEvent);
+        say("[EMOTION]: happy\n[JP]: 三通あるよ。\n[ES]: Tienes tres correos.");
+        onEvent({ type: "turn_completed" } as ChatStreamEvent);
+      }
+    });
+    await call.start();
+    await call.ask("¿Tengo correos?");
+    await settle();
+    expect(log.filter((entry) => entry.startsWith("speak:"))).toEqual([
+      "speak:neutral:見てみるね。", "speak:happy:三通あるよ。"
+    ]);
+    expect(call.state.lines.at(-1)?.text).toBe("Voy a mirar.\nTienes tres correos.");
+    expect(call.state).toMatchObject({ phase: "listening", emotion: "happy" });
+  });
+
+  it("speaks a turn that resumes after an approval, without a new user line", async () => {
+    const { call, log } = setup();
+    await call.start();
+    await call.ask("manda el correo");
+    await settle();
+    await call.resume(async (onEvent) => {
+      onEvent({ type: "tool_result" } as ChatStreamEvent);
+      onEvent({ type: "text_delta", text: "[EMOTION]: happy\n[JP]: 送ったよ。\n[ES]: Enviado." } as ChatStreamEvent);
+      onEvent({ type: "turn_completed" } as ChatStreamEvent);
+    });
+    await settle();
+    expect(log).toContain("play:送ったよ。");
+    expect(call.state.lines.map(({ role }) => role)).toEqual(["user", "bot", "bot"]);
+    expect(call.state.lines.at(-1)).toMatchObject({ text: "Enviado.", done: true });
+    expect(call.state.phase).toBe("listening");
+  });
+
+  it("starts a resumed turn at once, even if the call ends right after", async () => {
+    const { call } = setup();
+    await call.start();
+    await call.ask("manda el correo");
+    await settle();
+    const send = vi.fn(async () => {});
+    const resumed = call.resume(send);
+    expect(send).toHaveBeenCalledOnce();
+    call.end();
+    await resumed;
+    expect(send).toHaveBeenCalledOnce();
+    expect(call.state.phase).toBe("ended");
+  });
+
+  it("keeps the last subtitle when an approval cannot be sent", async () => {
+    const { call } = setup();
+    await call.start();
+    await call.ask("manda el correo");
+    await settle();
+    await call.resume(() => Promise.reject(new Error("Conflict")));
+    expect(call.state).toMatchObject({ phase: "listening", error: "Conflict" });
+    expect(call.state.lines.at(-1)?.text).toBe("¡Sí! Entendido.");
+  });
+
+  it("separates the subtitles of two bots in a handoff", async () => {
+    const { call } = setup({
+      async events(onEvent) {
+        for (const text of ["[ES]: Te paso con Mihari.", "[ES]: ¡Claro!"]) {
+          onEvent({ type: "turn_started" } as ChatStreamEvent);
+          onEvent({ type: "text_delta", text } as ChatStreamEvent);
+          onEvent({ type: "turn_completed" } as ChatStreamEvent);
+        }
+      }
+    });
+    await call.start();
+    await call.ask("hola");
+    expect(call.state.lines.at(-1)?.text).toBe("Te paso con Mihari.\n¡Claro!");
+  });
+
   it("keeps the 33-tag emotion for the companion, speaks its VOICEVOX style and resets it on the next turn", async () => {
     let tag = "celebrate";
     const { call, log, states } = setup({

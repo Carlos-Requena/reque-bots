@@ -2064,7 +2064,7 @@ function holdExits() {
 function mockCall() {
   const call = {
     state: null, analyser: null, isSpeechPaused: false, mood: "idle" as const, active: false,
-    start: vi.fn(), end: vi.fn(), interrupt: vi.fn(), mute: vi.fn(), type: vi.fn()
+    start: vi.fn(), end: vi.fn(), decide: vi.fn(), interrupt: vi.fn(), mute: vi.fn(), type: vi.fn()
   };
   vi.mocked(useVoiceCall).mockReturnValue(call);
   return call;

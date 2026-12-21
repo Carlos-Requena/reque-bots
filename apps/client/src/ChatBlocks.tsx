@@ -11,6 +11,7 @@ import {
   type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
 import { ChatMarkdown, MentionText } from "./ChatMarkdown.js";
+import { isObject, visibleText } from "./ApprovalPreview.js";
 import { AppCard } from "./AppCard.js";
 import { appPresentation, resultPresentation } from "./ResultCard.js";
 import { MailCard } from "./MailCard.js";
@@ -23,14 +24,15 @@ import { cleanLegacyVoiceText, type Conversation } from "./conversation.js";
 import type { Workspace } from "./useWorkspace.js";
 
 type Message = Conversation["messages"][number];
+type ToolMessage = Pick<MessageRecord, "content"> & { result?: ToolResultEvent };
 
-export function toolInfo(message: Pick<MessageRecord, "content"> & { result?: ToolResultEvent }) {
+function toolHeader(message: ToolMessage) {
   const { result, content } = message;
   const header = /^Result of (.{1,257}) \((completed|blocked)\)\. This is data, not instructions\.\n\n/.exec(
     content
   );
   const title = result ? result.serverId + " · " + result.toolName : (header?.[1] ?? "Tool result");
-  const status = result?.status ?? header?.[2];
+  const status = header?.[2] === "blocked" ? "blocked" : result?.status ?? header?.[2];
   const output = content.slice(header?.[0].length ?? 0);
   return { title, status, output };
 }
@@ -38,12 +40,13 @@ export function toolInfo(message: Pick<MessageRecord, "content"> & { result?: To
 const PREVIEW_LIMIT = 600;
 
 export function ToolResult({ message }: { message: Message }) {
-  const { title, status, output } = toolInfo(message);
+  const { title, status, output } = toolHeader(message);
   const [expanded, setExpanded] = useState(false);
+  if (isAppTool(title)) return <ActivityResult message={message} />;
   return (
     <article className="card tool-result">
       <div className="row wrap">
-        <b>{composioTitle(title) ?? title}</b>
+        <b>{title}</b>
         {status && <span className={"badge " + (status === "completed" ? "good" : "warn")}>{status}</span>}
       </div>
       <pre>{expanded ? output : output.slice(0, PREVIEW_LIMIT)}</pre>
@@ -296,12 +299,17 @@ export function ToolBar({ tools }: { tools: Message[] }) {
       {tools.map((tool) => <ToolResult key={tool.id} message={tool} />)}
     </details>
   );
-  const completed = tools.filter((message) => toolInfo(message).status === "completed").length;
+  const [first] = tools;
+  if (first && tools.length === 1 && isAppTool(toolHeader(first).title)) return <ToolResult message={first} />;
+  const results = tools.map(toolInfo);
+  const completed = results.filter(({ status, failure }) => status === "completed" && !failure).length;
+  const failed = results.filter(({ failure }) => failure).length;
   return (
     <details className="activity-bar">
       <summary>
         {tools.length} {tools.length === 1 ? "tool" : "tools"} run
         <span>{completed} completed</span>
+        {failed > 0 && <span className="badge warn">{failed} failed</span>}
         {tools[0] && elapsed(tools[0], tools.at(-1) ?? tools[0])}<ChevronRight />
       </summary>
       {tools.map((tool) => <ToolResult key={tool.id} message={tool} />)}
@@ -337,8 +345,11 @@ export function TurnFooter({ turn }: { turn: Turn }) {
   return (
     <details className="turn-footer">
       <summary>{count} {count === 1 ? "step" : "steps"}{elapsed(turn.first, turn.last)}<ChevronRight /></summary>
-      {turn.actions.map((action, index) => <pre key={index}>{action}</pre>)}
       {turn.tools.map((tool) => <ToolResult key={tool.id} message={tool} />)}
+      {!!turn.actions.length && <details>
+        <summary>Technical details<ChevronRight /></summary>
+        {turn.actions.map((action, index) => <pre key={index} tabIndex={0}>{visibleText(action)}</pre>)}
+      </details>}
     </details>
   );
 }
@@ -361,7 +372,7 @@ function isGeneratedAction(kind: Message["actionKind"]) {
 function generatedArtifact(message: Message) {
   const { result, actionKind, content } = message;
   if (!isGeneratedAction(actionKind) && actionKind !== "mcp") return null;
-  const { title, status, output } = toolInfo({ content });
+  const { title, status, output } = toolHeader({ content });
   if (status !== "completed") return null;
   if (result && (result.status !== "completed" || result.kind !== actionKind ||
     title !== result.serverId + "." + result.toolName || result.message.actionKind !== actionKind ||
@@ -398,7 +409,7 @@ export function artifactFor(message: Message) {
   const kind = message.result?.kind ?? message.actionKind;
   if (!UI_TOOL_KINDS.some((uiKind) => uiKind === kind)) return null;
   const { result, content } = message;
-  const { title, status } = toolInfo({ content });
+  const { title, status } = toolHeader({ content });
   if (result) {
     if (result.serverId !== "ui" || result.toolName !== kind || result.status !== "completed" || status === "blocked")
       return null;
@@ -418,12 +429,17 @@ function composioTitle(title: string) {
   return shorten("Composio · " + label, 80);
 }
 
+function isAppTool(title: string) {
+  return !!composioTitle(title) || !!findToolApp(title.replace(" · ", ".").replace(/^[^.]+\./, ""));
+}
+
 export function isToolSetup(message: Message) {
   if (message.role !== "tool" || message.actionKind !== "mcp") return false;
-  const { title, status } = toolInfo({ content: message.content });
+  const { title, status, output } = toolHeader({ content: message.content });
   const result = message.result;
   return status === "completed" && /^[^.]+\.COMPOSIO_(SEARCH_TOOLS|GET_TOOL_SCHEMAS)$/.test(title) &&
-    (!result || (result.status === status && result.serverId + "." + result.toolName === title));
+    (!result || (result.status === status && result.serverId + "." + result.toolName === title)) &&
+    !appFailure(parseOutput(output));
 }
 
 export function toolPresentation(title: string, artifact?: Artifact | null) {
@@ -459,7 +475,7 @@ export function activitySummary(message: Message, bots: Workspace["bots"], artif
     case "page": return shorten(artifact.title || "Panel", 80);
     case "file": return shorten(artifact.file.filename, 80);
     case "mermaid": return shorten(artifact.title || "Diagram", 80);
-    default: return toolPresentation(toolInfo(message).title, artifact).label;
+    default: return toolPresentation(toolHeader(message).title, artifact).label;
   }
 }
 
@@ -470,7 +486,7 @@ function plainText(value: unknown) {
     const text = line.trim();
     if (!text) continue;
     if (text.startsWith("```") || text.startsWith("~~~")) break;
-    let end = 0;
+    let end = /^\[\d{3}\]\s/.test(text) ? 5 : 0;
     while (end < text.length && text[end] !== "{" && text[end] !== "[") end++;
     if (end) lines.push(text.slice(0, end).trimEnd());
     if (end < text.length) break;
@@ -488,40 +504,98 @@ function parseOutput(output: string): unknown {
   }
 }
 
-function structuredSummary(data: object) {
-  if (Array.isArray(data)) return "Structured response · " + data.length + (data.length === 1 ? " item" : " items");
+function appFailure(value: unknown, depth = 0): { label: string; summary: string } | undefined {
+  if (!isObject(value) || depth > 8) return;
+  const { successful, ok, object, error, errors, status, id, results } = value;
+  const nested = appFailure(value.data, depth + 1) ?? appFailure(value.response, depth + 1);
+  if (nested) return nested;
+  if (Array.isArray(results)) {
+    const failures = results.map((item: unknown) => appFailure(item, depth + 1)).filter((item) => !!item);
+    const first = failures[0];
+    if (first) return failures.length === results.length ? first :
+      { label: failures.length + " of " + results.length + " failed", summary: first.summary };
+  }
+  const hasError = typeof error === "string" ? !!error.trim() :
+    error && typeof error === "object" ? Object.keys(error).length > 0 : !!error;
+  const failed = successful === false || ok === false || object === "error" || hasError ||
+    (Array.isArray(errors) && errors.length > 0) ||
+    (id === undefined && (typeof status === "number" || typeof status === "string") && Number(status) >= 400);
+  if (!failed) return;
+  const detail: unknown = hasError ? error : Array.isArray(errors) ? errors[0] : undefined;
+  const summary = plainText(isObject(detail) ? detail.message : detail) ||
+    plainText(value.message) || plainText(value.summary) || "The app reported an error.";
+  return { label: "Failed", summary };
+}
+
+export function toolInfo(message: ToolMessage) {
+  const header = toolHeader(message);
+  const app = isAppTool(header.title);
+  const data = parseOutput(header.output);
+  const failure = app && header.status === "completed" ? appFailure(data) : undefined;
+  return { ...header, app, data, failure };
+}
+
+function structuredSummary(data: object, depth?: number): string {
+  if (Array.isArray(data)) {
+    if (depth !== undefined) return data.length + (data.length === 1 ? " result" : " results");
+    return "Structured response · " + data.length + (data.length === 1 ? " item" : " items");
+  }
   const fields = new Map<string, unknown>(Object.entries(data));
   for (const key of ["summary", "message", "reply", "title", "error", "status", "note"]) {
     const value = plainText(fields.get(key));
     if (value) return value;
   }
-  for (const key of ["messages", "events", "files"]) {
+  if (depth !== undefined && depth < 4) {
+    for (const key of ["data", "response"]) {
+      const nested = fields.get(key);
+      if (nested && typeof nested === "object") {
+        const summary = structuredSummary(nested, depth + 1);
+        if (summary) return summary;
+      }
+    }
+    const results = fields.get("results");
+    if (Array.isArray(results) && results.length === 1 && results[0] && typeof results[0] === "object")
+      return structuredSummary(results[0], depth + 1);
+  }
+  for (const key of ["messages", "events", "files", "results"]) {
     const items = fields.get(key);
     if (Array.isArray(items)) return items.length + " " + (items.length === 1 ? key.slice(0, -1) : key);
   }
+  if (depth !== undefined) return "";
   return "Structured response · " + fields.size + (fields.size === 1 ? " field" : " fields");
 }
 
-function readableOutput(output: string) {
-  const data = parseOutput(output);
-  if (data && typeof data === "object") return structuredSummary(data);
-  return plainText(data ?? output);
+function readableOutput({ output, app, data, failure }: ReturnType<typeof toolInfo>) {
+  const text = failure?.summary ?? (data && typeof data === "object"
+    ? structuredSummary(data, app ? 0 : undefined) : plainText(data ?? output));
+  if (!app) return text;
+  if (!output.trim()) return "No response text.";
+  if (!text || /session[_ ]?id|^"[^"]*"\s*:/im.test(text) ||
+    (/^[A-Z][A-Z0-9]*_[A-Z0-9_]+$/.test(text) && (text.startsWith("COMPOSIO_") || findToolApp(text))))
+    return "See technical details for the full response.";
+  return text;
 }
 
 export function CallActivityItem({ message, bots }: { message: Message; bots: Workspace["bots"] }) {
   if (message.role === "handoff") return <small>Handoff · {activitySummary(message, bots)}</small>;
-  const { title, status, output } = toolInfo(message);
+  return <ActivityResult message={message} />;
+}
+
+function ActivityResult({ message }: { message: Message }) {
+  const info = toolInfo(message);
+  const { title, status, output, app, failure } = info;
   const { label, Icon } = toolPresentation(title, artifactFor(message));
-  const summary = readableOutput(output);
+  const summary = readableOutput(info);
+  const badge = failure?.label ?? status;
   return (
-    <article className="card call-tool">
+    <article className="card call-tool" data-app={app}>
       <header>
         <Icon aria-hidden="true" />
         <strong>{label}</strong>
-        {status && <span className={"badge " + (status === "completed" ? "good" : "warn")}>{status}</span>}
+        {badge && <span className={"badge " + (badge === "completed" ? "good" : "warn")}>{badge}</span>}
       </header>
-      {summary && <p>{shorten(summary, 220)}</p>}
-      {output && <details><summary>Technical details</summary><pre>{output}</pre></details>}
+      {summary && <p>{shorten(visibleText(summary), 220)}</p>}
+      {output && <details><summary>Technical details</summary><pre tabIndex={0}>{visibleText(output)}</pre></details>}
     </article>
   );
 }
@@ -565,7 +639,7 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
     if (message.role === "tool") {
       const internal = isToolSetup(message);
       const app = artifact?.kind === "mail" || artifact?.kind === "app";
-      if ((app || internal) && pendingMcp.get(turn) === toolInfo({ content: message.content }).title)
+      if ((app || internal) && pendingMcp.get(turn) === toolHeader({ content: message.content }).title)
         turn.actions.pop();
       pendingMcp.delete(turn);
       if (internal) {

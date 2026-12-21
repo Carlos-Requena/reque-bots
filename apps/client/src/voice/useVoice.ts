@@ -128,6 +128,13 @@ export function useVoiceCall(
     },
     mute: (muted: boolean) => call.current?.mute(muted),
     interrupt: () => call.current?.interrupt(),
+    decide(...[record, action]: Parameters<Workspace["decide"]>): ReturnType<Workspace["decide"]> {
+      const active = call.current;
+      if (!active || action === "deny") return latest.current.decide(record, action);
+      let decision: ReturnType<Workspace["decide"]> | undefined;
+      void active.resume((onEvent) => (decision = latest.current.decide(record, action, onEvent)));
+      return decision ?? latest.current.decide(record, action);
+    },
     type: (text: string) => call.current?.ask(text)
   };
 }

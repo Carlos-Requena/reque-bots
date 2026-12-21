@@ -659,7 +659,11 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       }
     });
   }
-  async function decide(record: PendingApprovalRecord, action: ApprovalUserAction): Promise<"decided" | "stopped"> {
+  async function decide(
+    record: PendingApprovalRecord,
+    action: ApprovalUserAction,
+    onEvent?: (event: ChatStreamEvent) => void
+  ): Promise<"decided" | "stopped"> {
     if (busy || deciding || connecting || !canDecide(record, action))
       throw new Error("This approval action is unavailable.");
     setDeciding(record.id);
@@ -674,6 +678,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
         try {
           const members = sessions.find((item) => item.id === record.sessionId)?.botIds;
           await api.resumeApproval(record.sessionId, record.id, action, (event) => {
+            onEvent?.(event);
             if (event.type === "compaction_triggered") compacted = true;
             receive(record.sessionId, event, resumed ? undefined : record);
             resumed = true;

@@ -1967,6 +1967,7 @@ export class DurableControlPlane {
         allowVaultEndpoints: allowVaultEndpoints && state.allowVaultEndpoints,
         allowAttachments,
         collaborationDepth: 0,
+        ...(state.voice === undefined ? {} : { voice: state.voice }),
         events: new AsyncEventQueue(),
         controller: new AbortController()
       }
@@ -2849,6 +2850,7 @@ export class DurableControlPlane {
         ...(turn.effort === undefined ? {} : { effort: turn.effort }),
         replyMessageId: asked.reply.id,
         allowVaultEndpoints: turn.allowVaultEndpoints,
+        ...(turn.voice === undefined ? {} : { voice: turn.voice }),
         ...suspendedHandoff(turn.handoff)
       });
     }

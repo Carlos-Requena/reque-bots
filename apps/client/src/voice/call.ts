@@ -138,6 +138,10 @@ export function createCall(deps: CallDeps) {
   }
 
   async function ask(text: string) {
+    await run((onEvent, signal) => deps.send(text, onEvent, signal), text);
+  }
+
+  async function run(send: (onEvent: (event: ChatStreamEvent) => void, signal: AbortSignal) => Promise<unknown>, text?: string) {
     const before = previous;
     let finished: () => void = () => {};
     previous = new Promise((resolve) => (finished = resolve));
@@ -150,23 +154,27 @@ export function createCall(deps: CallDeps) {
       error: "",
       lines: [
         ...state.lines,
-        { id: user, role: "user", text, spoken: "", done: true },
+        ...(text === undefined ? [] : [{ id: user, role: "user" as const, text, spoken: "", done: true }]),
         { id: bot, role: "bot", text: "", spoken: "", done: false }
       ]
     });
-    const parser = createVoiceReplyParser();
+    let parser = createVoiceReplyParser();
     turn = new AbortController();
     streaming = true;
     try {
-      await before;
+      if (text !== undefined) await before;
       if (mine !== generation || state.phase === "ended") return;
-      await deps.send(
-        text,
+      await send(
         (event) => {
           if (mine !== generation) return;
           if (event.type === "text_delta") for (const e of parser.feed(event.text)) say(e, bot, mine);
-          else if (event.type === "turn_completed") for (const e of parser.end()) say(e, bot, mine);
-          else if (event.type === "error") set({ error: event.message });
+          else if (event.type === "tool_result" || event.type === "turn_completed") {
+            for (const e of parser.end()) say(e, bot, mine);
+            parser = createVoiceReplyParser();
+          }
+          if (event.type === "tool_result" || event.type === "turn_started")
+            updateLine(bot, (l) => (l.text && !l.text.endsWith("\n") ? { ...l, text: l.text + "\n" } : l));
+          if (event.type === "error") set({ error: event.message });
         },
         turn.signal
       );
@@ -176,6 +184,7 @@ export function createCall(deps: CallDeps) {
       finished();
       if (mine === generation) {
         streaming = false;
+        if (text === undefined) set({ lines: state.lines.filter((l) => l.id !== bot || l.text || l.spoken) });
         updateLine(bot, (l) => ({ ...l, done: true }));
         settle();
       }
@@ -222,6 +231,10 @@ export function createCall(deps: CallDeps) {
       set({ muted, phase: muted && state.phase === "hearing" ? "listening" : state.phase });
     },
     ask,
+    async resume(send: (onEvent: (event: ChatStreamEvent) => void) => Promise<unknown>) {
+      interrupt();
+      await run(send);
+    },
     interrupt,
     end() {
       interrupt();

@@ -7,7 +7,7 @@ import {
   type MessageRecord,
   type PendingApprovalRecord
 } from "@requena-bots/shared";
-import { ApprovalPreview, composioApproval, executionTarget, isExecution, requestJson, RequestScroll, visibleText } from "./ApprovalPreview.js";
+import { ApprovalPreview, composioApproval, executionTarget, isExecution, requestJson, RequestHeading, RequestScroll, visibleText } from "./ApprovalPreview.js";
 import { MentionText } from "./ChatMarkdown.js";
 import { Selection } from "./BatchActionBar.js";
 import { AddMenu, ChatFile, FilePreview } from "./ChatFiles.js";
@@ -39,20 +39,22 @@ export function Approval({ record, workspace: w, queue, inCall }: {
   const name = w.bots.find((b) => b.id === record.botId)?.name ?? record.botId;
   const saving = w.decidingId === record.id;
   const preview = useMemo(() => composioApproval(record), [record]);
+  const single = preview?.tools.length === 1 ? preview.tools[0] : undefined;
   const execution = isExecution(record);
   const showRecord = w.api || execution;
   const source = execution ? executionTarget(record) : visibleText(request ? request.serverId + " · " + request.toolName : name);
   const content = <>
     {preview ? <ApprovalPreview preview={preview} /> : <h3>{visibleText(showRecord ? record.actionKey : record.reason)}</h3>}
-    <p>{visibleText(name)} · {showRecord ? visibleText(record.reason) : "Launch brief · launch.md"}</p>
+    <p>{visibleText(name)} · {preview ? source : showRecord ? visibleText(record.reason) : "Launch brief · launch.md"}</p>
     {showRecord && (
-      <details open={!preview && (execution || !queue || !!queue.action)}>
-        <summary>Request details</summary>
+      <details open={preview ? preview.warning : execution || !queue || !!queue.action}>
+        <summary>{preview ? "Technical details" : "Request details"}</summary>
+        {preview && <small>{visibleText(record.reason)}</small>}
         <small>
           {visibleText(record.originatingUser)} · {record.isGroupChat ? "Group chat" : "Direct chat"} ·{" "}
           {visibleText(record.sessionId)}
         </small>
-        {preview && <small>{record.actionKey}</small>}
+        {preview && <small>{visibleText(record.actionKey)}</small>}
         <pre>{requestJson(record.parameters)}</pre>
         {record.expiresAtIso && <small>Expires {new Date(record.expiresAtIso).toLocaleString()}</small>}
       </details>
@@ -63,8 +65,8 @@ export function Approval({ record, workspace: w, queue, inCall }: {
     <article className={queue ? "queue-row" : "card approval"} data-state={saving ? "saving" : "pending"}>
       <div>
         {(!queue || execution) && <div className="row wrap">
-          <small>{execution && !preview && "Unverified target · "}{source}</small>
-          {preview && preview.tools.length > 1 && <small>{preview.tools.length} tools</small>}
+          {single ? <RequestHeading tool={single} /> : preview ? <b>{preview.tools.length} tools</b> :
+            <small>{execution && "Unverified target · "}{source}</small>}
           {!queue && (!inCall || saving) && <span className="badge warn" role="status">
             {saving ? "Saving decision…" : "Needs your OK"}
           </span>}

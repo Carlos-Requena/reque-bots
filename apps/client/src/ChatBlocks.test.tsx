@@ -523,6 +523,9 @@ describe("Gmail in chat and calls", () => {
   });
 
   it("keeps truncated, mismatched and blocked output generic and readable", () => {
+    const storedBlock = { ...message, content: message.content.replace("(completed)", "(blocked)"), result };
+    expect(renderToStaticMarkup(<CallActivityItem message={storedBlock} bots={fleet} />))
+      .toContain('class="badge warn">blocked');
     for (const tool of [
       { ...message, content: message.content.slice(0, -2) }, { ...message, actionKind: undefined },
       { ...message, content: message.content.replace("(completed)", "(blocked)") },
@@ -532,14 +535,14 @@ describe("Gmail in chat and calls", () => {
     ]) {
       const current = conversation(session, [source, tool, reply]);
       const html = render(current);
-      expect(html).toContain("1 tool run");
+      expect(html).toContain('class="card call-tool"');
       expect(html).toContain('class="turn-footer"');
       expect(html).not.toContain("mail-card");
       expect(activitySummary(tool, fleet)).toBe("Composio · Run tools");
     }
     const search = { ...message, content: header.replace(name, "COMPOSIO_SEARCH_TOOLS") + "{}" };
     expect(activitySummary(search, fleet)).toBe("Composio · Search tools");
-    expect(render(conversation(session, [search]))).toContain("<b>Composio · Search tools</b>");
+    expect(render(conversation(session, [search]))).toContain("<strong>Composio · Search tools</strong>");
     const other = { ...source, id: "search", content: action("COMPOSIO_SEARCH_TOOLS") };
     const rows = transcriptRows([other, search, source, message, reply], fleet, false);
     expect(rows.at(-1)?.turn).toMatchObject({ actions: [], tools: [] });
@@ -638,10 +641,72 @@ describe("app results", () => {
       { data: { results: [{ response: { data: { issues: [item] } } }, { response: { data: { files: [item] } } }] } }
     ]) {
       const html = chat(data);
-      expect(html).toContain("1 tool run");
+      expect(html).toContain('class="card call-tool"');
       expect(html).toContain("turn-footer");
       expect(html).not.toMatch(/mail-card|href="https:\/\/github/);
     }
+  });
+
+  it("shares a readable generic result across chat, open steps and call activity", () => {
+    const message = tool({ data: { results: [{ response: { data: { message: "Draft saved", id: "internal-id" } } }] } });
+    const chat = render(conversation(session, [source, message, reply]));
+    const call = renderToStaticMarkup(<CallActivityItem message={message} bots={fleet} />);
+    for (const html of [chat, call]) {
+      const visible = html.replace(/<details><summary>Technical details.*?<\/details>/gs, "");
+      expect(visible).toContain("lucide-wrench");
+      expect(visible).toContain("Composio · Run tools");
+      expect(visible).toContain("Draft saved");
+      expect(visible).toContain('class="badge good">completed');
+      expect(visible).not.toMatch(/internal-id|<pre|requena-action|COMPOSIO_|&quot;data&quot;/);
+      expect(html).toContain("internal-id");
+    }
+    expect(chat).toContain("1 step");
+    expect(chat).toContain("requena-action");
+    const direct = tool({ error: "No access" }, "GITHUB_CREATE_AN_ISSUE");
+    const html = render(conversation(session, [direct]));
+    expect(html).toContain("lucide-git-branch");
+    expect(html).toContain("GitHub");
+    expect(html).toContain("No access");
+  });
+
+  const failure = { successful: false, error: "Invalid recipient" };
+  const success = { successful: true, message: "Sent", error: null };
+  it.each([
+    [failure, "Failed", "Invalid recipient"],
+    [{ ok: false, message: "Request processed", error: "channel_not_found" }, "Failed", "channel_not_found"],
+    [{ error: "ACCESS_DENIED" }, "Failed", "ACCESS_DENIED"],
+    [{ error: { code: 403, message: "Access denied" } }, "Failed", "Access denied"],
+    [{ data: { results: [{ response: success }, { response: { data: failure } }] } }, "1 of 2 failed", "Invalid recipient"],
+    [{ data: { results: [failure, { response: failure }] } }, "Failed", "Invalid recipient"],
+    [{ errors: [{ message: "Missing file" }] }, "Failed", "Missing file"],
+    [{ status: 403, message: "Forbidden" }, "Failed", "Forbidden"],
+    [{ object: "error", message: "Invalid ID" }, "Failed", "Invalid ID"]
+  ] as const)("warns about app failures in completed results %j", (output, badge, summary) => {
+    const html = chat(output);
+    expect(html).toContain('class="badge warn">' + badge + '</span>');
+    expect(html).toContain("<p>" + summary + "</p>");
+    expect(html).not.toContain('class="badge good">completed');
+  });
+
+  it("counts failed calls separately from completed and blocked tools", () => {
+    const blocked = tool(failure);
+    const html = render(conversation(session, [
+      tool(success), tool({ ...success, error: "" }), tool(failure, "GITHUB_CREATE_AN_ISSUE"),
+      { ...blocked, content: blocked.content.replace("(completed)", "(blocked)") }
+    ]));
+    expect(html).toContain("2 completed");
+    expect(html).toContain("1 failed");
+    expect(html).toContain('class="badge warn">blocked');
+  });
+
+  it.each([
+    [{ message: "Uploaded launch_brief.pdf" }, "Uploaded launch_brief.pdf"],
+    ["Cannot run GMAIL_SEND_EMAIL without approval", "Cannot run GMAIL_SEND_EMAIL without approval"],
+    ["[403] Access denied", "[403] Access denied"],
+    [{ data: {}, response: { message: "Draft saved" } }, "Draft saved"],
+    [{ data: {}, results: [{ response: { message: "Draft saved" } }] }, "Draft saved"]
+  ] as const)("preserves useful text from %j", (output, summary) => {
+    expect(chat(output)).toContain("<p>" + summary + "</p>");
   });
 
   it("keeps completed setup in technical details, with blocked setup visible", () => {
@@ -655,7 +720,9 @@ describe("app results", () => {
     expect(transcriptRows(messages, fleet, false).at(-1)?.turn).toMatchObject({ tools: [], actions: [] });
     const blocked = tool({}, "COMPOSIO_SEARCH_TOOLS");
     const denied = { ...blocked, content: blocked.content.replace("(completed)", "(blocked)") };
-    expect(render(conversation(session, [denied, ...messages]))).toContain("1 tool run");
+    expect(render(conversation(session, [denied, ...messages]))).toContain('class="badge warn">blocked');
+    const failed = tool(failure, "COMPOSIO_SEARCH_TOOLS");
+    expect(render(conversation(session, [failed, ...messages]))).toContain('class="badge warn">Failed');
   });
 
   const target = {
@@ -708,25 +775,64 @@ describe("app results", () => {
     ];
     for (const queue of [true, false]) {
       const html = request({ tools, memory: { key: "Remember" }, session_id: "news", sync_response_to_workbench: false }, target, queue);
-      expect(html).toContain("<details><summary>Request details</summary>");
-      const visible = html.split("<details>")[0] ?? "";
-      for (const text of ["Gmail · Send email", "Recipient email", "sam@example.test", "also@example.test",
-        "Subject", "Plans", body, "Extra tool options", "connected_account_id", "work", "OneDrive · Delete file",
-        "report", "&quot;ids&quot;", "null", "Slack · Send message", "Extra request options", "memory", "Remember",
-        "session_id", "news", "sync_response_to_workbench", "false"]) expect(visible).toContain(text);
+      expect(html.match(/<details>/g)).toHaveLength(1);
+      const [visible = "", details] = html.split("<details><summary>Technical details</summary>");
+      for (const text of ["lucide-mail", "Gmail · Send email", ">To<", "sam@example.test", "also@example.test",
+        "Subject", "Plans", body, "Extra tool options", "Connected account id", "work", "OneDrive · Delete file",
+        "report", "Ids", "null", "Slack · Send message", "Extra request options", "Memory", "Remember",
+        "Session", "Included in technical details", "Sync response to workbench", "false"]) expect(visible).toContain(text);
+      for (const text of [execute, "GMAIL_SEND_EMAIL", "ONE_DRIVE_DELETE_FILE", "session_id", "news", approval.sessionId]) {
+        expect(visible).not.toContain(text);
+        expect(details).toContain(text);
+      }
+      expect(visible).not.toMatch(/<pre|&quot;ids&quot;|\[|\{/);
       expect(visible.indexOf(body)).toBeLessThan(visible.indexOf("OneDrive"));
       expect(visible.indexOf("OneDrive")).toBeLessThan(visible.indexOf("Slack"));
     }
+  });
+
+  it("moves only the top-level Composio session_id to technical details", () => {
+    const html = request({
+      session_id: "composio-session", sessionId: "request-option",
+      tools: [{ tool_slug: "GMAIL_SEND_EMAIL", session_id: "tool-option", arguments: {
+        session_id: "argument-value", sessionId: "camel-case", nested: [{ session_id: "nested-value" }]
+      } }]
+    });
+    const [visible, details] = html.split("<details>");
+    for (const value of ["request-option", "tool-option", "argument-value", "camel-case", "nested-value"])
+      expect(visible).toContain(value);
+    expect(visible).not.toContain("composio-session");
+    expect(details).toContain("composio-session");
+  });
+
+  it("orders the mail fields and keeps every recipient, message line and option accessible", () => {
+    const html = request({ tools: [{ tool_slug: "GMAIL_SEND_EMAIL", arguments: {
+      body: "Line 1\n\nLine 3\n", subject: "Weekend", bcc: ["a@example.test", "b@example.test"],
+      recipient_email: "sam@example.test", is_html: false, attachment: { file: "agenda.pdf" }
+    } }], session_id: "hidden-session" });
+    const visible = html.split("<details>")[0] ?? "";
+    expect(visible).toContain("<h3>Gmail · Send email</h3>");
+    expect(visible).toMatch(/sam@example.test.*Bcc.*a@example.test.*b@example.test.*Weekend.*Line 1\n\nLine 3\n/s);
+    expect(visible).toContain("agenda.pdf");
+    expect(visible).toContain("false");
+    expect(visible).toContain("Session ID included in technical details");
+    expect(visible).not.toMatch(/hidden-session|GMAIL_|COMPOSIO_|<pre/);
+    expect(html).toContain("hidden-session");
+    expect(html).toContain("Allow once");
+    expect(html).toContain("Deny");
   });
 
   it("marks unknown tools and malformed entries, preserving their data", () => {
     const html = request({ tools: [
       { tool_slug: "ORBIT_SYNC", arguments: { file: "draft" } },
       { tool_slug: "<img>", arguments: "raw payload", account: "personal" }, null, ["broken"]
-    ] }).split("<details>")[0];
+    ] });
+    expect(html).toContain('<details open=""><summary>Technical details</summary>');
     for (const text of ["Unknown tool", "ORBIT_SYNC", "draft", "&lt;img&gt;", "Malformed arguments",
-      "raw payload", "personal", "Malformed tool", "null", "broken"]) expect(html).toContain(text);
-    expect(request({ tools: { invalid: true } }).split("<details>")[0]).toContain("Missing or malformed tools");
+      "raw payload", "personal", "Malformed tool", "null", "broken"]) expect(html.split("<details")[0]).toContain(text);
+    const malformed = request({ tools: { invalid: true } });
+    expect(malformed.split("<details")[0]).toContain("Missing or malformed tools");
+    expect(malformed).toContain('<details open=""><summary>Technical details</summary>');
   });
 
   it("renders untrusted keys and values literally and exposes invisible controls even in JSON", () => {

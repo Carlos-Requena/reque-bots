@@ -1,5 +1,6 @@
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { APP_CATALOG, findToolApp, McpApprovalParametersSchema, type PendingApprovalRecord } from "@requena-bots/shared";
+import { appPresentation } from "./ResultCard.js";
 
 const execute = "COMPOSIO_MULTI_EXECUTE_TOOL";
 
@@ -7,7 +8,7 @@ export function isExecution(record: PendingApprovalRecord) {
   return record.actionKey.endsWith("." + execute) && record.actionKey.startsWith("mcp.");
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
+export function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -19,15 +20,14 @@ export function executionTarget(record: PendingApprovalRecord) {
 
 function toolInfo(entry: unknown) {
   const slug = isObject(entry) && entry.tool_slug;
-  if (typeof slug !== "string" || !/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(slug))
-    return { app: "Unknown tool", label: "Unknown tool", entry };
-  const id = findToolApp(slug);
-  if (!id) return { app: "Unknown tool", label: "Unknown tool · " + readable(slug.toLowerCase()), entry };
+  const name = typeof slug === "string" ? slug : "";
+  const id = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(name) && findToolApp(name);
+  if (!id) return { ...appPresentation("", "Unknown tool"), entry, warning: true };
   const app = APP_CATALOG[id];
-  const prefix = app.toolkits.find((name) => slug.startsWith(name + "_")) + "_";
-  const name = slug.slice(prefix.length);
-  const action = name.startsWith(prefix) ? name.slice(prefix.length) : name;
-  return { app: app.name, label: app.name + " · " + readable(action.toLowerCase()), entry };
+  const prefix = app.toolkits.find((prefix) => name.startsWith(prefix + "_")) + "_";
+  const action = name.slice(name.startsWith(prefix + prefix) ? prefix.length * 2 : prefix.length);
+  return { ...appPresentation(id, app.name), action: readable(action.toLowerCase()), entry,
+    warning: isObject(entry) && entry.arguments !== undefined && !isObject(entry.arguments) };
 }
 
 export function composioApproval(record: PendingApprovalRecord) {
@@ -41,8 +41,9 @@ export function composioApproval(record: PendingApprovalRecord) {
   const args = record.parameters.arguments;
   if (!isObject(args)) return;
   const tools = Array.isArray(args.tools) ? args.tools.map(toolInfo) : [];
-  const apps = [...new Set(tools.map((tool) => tool.app))];
-  return { tools, args, summary: apps.length > 2 ? apps.length + " apps" : apps.join(" + ") || "Composio" };
+  const apps = [...new Set(tools.map((tool) => tool.label))];
+  const warning = !tools.length || tools.some((tool) => tool.warning);
+  return { tools, args, warning, summary: apps.length > 2 ? apps.length + " apps" : apps.join(" + ") || "Composio" };
 }
 
 function escapeCharacter(char: string) {
@@ -62,22 +63,54 @@ function readable(key: string) {
   return key.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
 }
 
-function Fields({ data, extra }: { data: Record<string, unknown>; extra?: string }) {
+const mailFields = new Map([
+  ["recipient_email", "To"], ["to", "To"], ["to_recipients", "To"], ["cc", "Cc"], ["cc_recipients", "Cc"],
+  ["bcc", "Bcc"], ["bcc_recipients", "Bcc"],
+  ["subject", "Subject"], ["body", "Body"]
+]);
+
+function FieldValue({ value, depth }: { value: unknown; depth: number }) {
+  if (Array.isArray(value) || isObject(value)) {
+    if (!Object.keys(value).length) return <small>{Array.isArray(value) ? "Empty list" : "Empty object"}</small>;
+    if (depth >= 4) return <small>Nested values in technical details</small>;
+    if (Array.isArray(value)) return <ul>{value.map((item, index) =>
+      <li key={index}><FieldValue value={item} depth={depth + 1} /></li>)}</ul>;
+    return <Fields data={value} depth={depth + 1} />;
+  }
+  const plain = typeof value === "string" && value && value === value.trim() &&
+    !/^(?:true|false|null|-?\d+(?:\.\d+)?)$/.test(value) && !/\\u[0-9a-f]{4}/i.test(value);
+  return plain ? visibleText(value) : requestJson(value);
+}
+
+function Fields({ data, extra, mail, requestOptions, depth = 0 }: {
+  data: Record<string, unknown>; extra?: string; mail?: boolean; requestOptions?: boolean; depth?: number;
+}) {
   const entries = Object.entries(data);
   if (!entries.length) return extra ? null : <small>No arguments</small>;
+  if (requestOptions && entries.length === 1 && entries[0]?.[0] === "session_id")
+    return <small>Session ID included in technical details</small>;
+  if (mail) {
+    const order = [...mailFields.keys()];
+    const rank = (key: string) => mailFields.has(key) ? order.indexOf(key) : order.length;
+    entries.sort(([a], [b]) => rank(a) - rank(b));
+  }
   return <>
     {extra && <b className="extra-options">{extra}</b>}
     <dl className="request-fields">
       {entries.map(([key, value]) => {
-        const label = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/.test(key)
-          ? extra ? key : readable(key)
-          : requestJson(key);
-        const plain = typeof value === "string" && value && value === value.trim() &&
-          !/^(?:true|false|null|-?\d+(?:\.\d+)?)$/.test(value) && !/\\u[0-9a-f]{4}/i.test(value);
-        const text = plain ? visibleText(value) : requestJson(value);
+        const session = requestOptions && key === "session_id";
+        const label = session ? "Session" : (mail && mailFields.get(key)) ||
+          (/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/.test(key) ? readable(key) : requestJson(key));
+        const body = mail && key === "body";
+        const wide = body || label.length > 16 || isObject(value) ||
+          (typeof value === "string" && (value.length > 80 || value.includes("\n")));
         return <Fragment key={key}>
-          <dt title={visibleText(key)} data-wide={label.length > 16 || text.length > 80 || text.includes("\n")}>{label}</dt>
-          <dd dir="auto" data-json={!plain}>{text}</dd>
+          <dt title={session ? undefined : visibleText(key)} data-wide={wide}>{label}</dt>
+          <dd dir="auto" data-body={body}>
+            {session ? <small>Included in technical details</small> :
+              body && typeof value === "string" && value.trim() ? visibleText(value) :
+                <FieldValue value={value} depth={depth} />}
+          </dd>
         </Fragment>;
       })}
     </dl>
@@ -85,6 +118,14 @@ function Fields({ data, extra }: { data: Record<string, unknown>; extra?: string
 }
 
 type Preview = NonNullable<ReturnType<typeof composioApproval>>;
+
+export function RequestHeading({ tool, number }: { tool: Preview["tools"][number]; number?: number }) {
+  const { Icon, label } = tool;
+  return <div className="request-heading">
+    <Icon aria-hidden="true" />
+    <h3>{number && number + ". "}{label}{"action" in tool && " · " + tool.action}</h3>
+  </div>;
+}
 
 export function ApprovalPreview({ preview }: { preview: Preview }) {
   const { tools, args } = preview;
@@ -94,25 +135,25 @@ export function ApprovalPreview({ preview }: { preview: Preview }) {
       <h3>Missing or malformed tools</h3>
       {raw !== undefined && <div className="request-json">{requestJson(raw)}</div>}
     </section>}
-    {tools.map(({ label, entry }, index) => {
-      const number = tools.length > 1 ? (index + 1) + ". " : "";
+    {tools.map((tool, index) => {
+      const { entry } = tool;
       if (!isObject(entry)) return <section key={index}>
-        <h3>{number}Malformed tool</h3>
+        <h3>{index + 1}. Malformed tool</h3>
         <div className="request-json">{requestJson(entry)}</div>
       </section>;
       const { tool_slug: slug, arguments: args, ...extra } = entry;
       return <section key={index}>
-        <h3>{number}{label}</h3>
-        <div className="request-slug">{typeof slug === "string" && /^[A-Z0-9_]+$/.test(slug)
-          ? slug : slug === undefined ? "Missing tool_slug" : requestJson(slug)}</div>
-        {args === undefined ? <small>No arguments supplied</small> : isObject(args) ? <Fields data={args} /> : <>
-          <b className="extra-options">Malformed arguments</b>
-          <div className="request-json">{requestJson(args)}</div>
-        </>}
+        {tools.length > 1 && <RequestHeading tool={tool} number={index + 1} />}
+        {!tool.view && <div className="request-json">{slug === undefined ? "Missing tool_slug" : requestJson(slug)}</div>}
+        {args === undefined ? <small>No arguments supplied</small> : isObject(args) ?
+          <Fields data={args} mail={tool.view === "mail"} /> : <>
+            <b className="extra-options">Malformed arguments</b>
+            <div className="request-json">{requestJson(args)}</div>
+          </>}
         <Fields data={extra} extra="Extra tool options" />
       </section>;
     })}
-    {!!Object.keys(options).length && <section><Fields data={options} extra="Extra request options" /></section>}
+    {!!Object.keys(options).length && <section><Fields data={options} extra="Extra request options" requestOptions /></section>}
   </>;
 }
 

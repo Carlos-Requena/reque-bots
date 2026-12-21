@@ -104,7 +104,9 @@ export function callActivity(messages: Conversation["messages"], initial: Readon
   return { id, expanded, latest, recent, fresh, showHistory: !!manual };
 }
 
-type ActivityProps = { workspace: Workspace; canReply: boolean; reply: (text: string) => void };
+type ActivityProps = {
+  workspace: Workspace; decide: Workspace["decide"]; canReply: boolean; reply: (text: string) => void;
+};
 
 const Activity = memo(function Activity(props: ActivityProps) {
   const { current, pending } = props.workspace;
@@ -116,7 +118,7 @@ const Activity = memo(function Activity(props: ActivityProps) {
   return <ActivityPanel {...props} view={view} toggle={() => setToggle({ id: view.id, expanded: !view.expanded })} />;
 });
 
-export function ActivityPanel({ workspace: w, canReply, reply, view, toggle }: ActivityProps & {
+export function ActivityPanel({ workspace: w, decide, canReply, reply, view, toggle }: ActivityProps & {
   view: ReturnType<typeof callActivity>; toggle: () => void;
 }) {
   const { id, expanded, latest, recent, fresh, showHistory } = view;
@@ -130,23 +132,23 @@ export function ActivityPanel({ workspace: w, canReply, reply, view, toggle }: A
   const pending = w.pending[0];
   const status = w.current?.status === "Reviewing tool output" ? "" : w.current?.status ?? "";
   const working = workingOn(status);
-  const result = latest && toolInfo(latest);
-  const blocked = result?.status === "blocked";
+  const result = useMemo(() => latest && toolInfo(latest), [latest]);
+  const warning = result?.status === "blocked" ? "Blocked" : result?.failure?.label;
   const artifact = useMemo(() => latest && artifactFor(latest), [latest]);
   const app = !pending && !working && (artifact?.kind === "app" || artifact?.kind === "mail")
     ? resultPresentation(artifact) : undefined;
   const label = app?.label ?? (latest && activitySummary(latest, w.bots, artifact));
-  const state = pending ? "Needs your OK" : working ? "Working" : blocked ? "Blocked" :
-    result?.status === "completed" ? "Done" : latest?.role === "handoff" ? "Handoff" : "";
+  const state = pending ? "Needs your OK" : working ? "Working" : warning ??
+    (result?.status === "completed" ? "Done" : latest?.role === "handoff" ? "Handoff" : "");
   const highlight = !!(pending || working || (open && latest));
   const request = pending && w.current?.requests.get(pending.id);
   const title = pending ? isExecution(pending) ? composioApproval(pending)?.summary ?? executionTarget(pending)
     : request ? toolPresentation(request.serverId + "." + request.toolName).label : visibleText(pending.actionKey)
     : working?.label ?? label;
   const Icon = pending ? ShieldCheck : working ? working.Icon :
-    blocked ? CircleAlert : app?.Icon ?? (state === "Done" ? CircleCheck : Monitor);
+    warning ? CircleAlert : app?.Icon ?? (state === "Done" ? CircleCheck : Monitor);
   const summary = label || status || (recent[0] ? activitySummary(recent[0].message, w.bots) : "No recent activity");
-  const attention = pending || (blocked && !working);
+  const attention = pending || (warning && !working);
   const tone = attention ? "attention" : "active";
   useLayoutEffect(() => {
     if (events.current) events.current.scrollTop = 0;
@@ -174,7 +176,7 @@ export function ActivityPanel({ workspace: w, canReply, reply, view, toggle }: A
             if (!event.target.closest(".approval")) setReading(new Set(visible.map(({ message }) => message.id)));
           }}
           onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setReading(undefined); }}>
-          {w.pending.map((record) => <Approval inCall key={record.id} record={record} workspace={w} />)}
+          {w.pending.map((record) => <Approval inCall key={record.id} record={record} workspace={{ ...w, decide }} />)}
           {visible.map(({ message, settled }) => {
             const item = message === latest ? artifact : artifactFor(message);
             if (!item) return <CallActivityItem key={message.id} message={message} bots={w.bots} />;
@@ -228,6 +230,9 @@ export function VoiceCall({ workspace: w, close, paused }: {
   const canSend = canReply && !!text.trim();
   const type = useRef(call.type);
   type.current = call.type;
+  const decideInCall = useRef(call.decide);
+  decideInCall.current = call.decide;
+  const decide = useCallback<Workspace["decide"]>((...args) => decideInCall.current(...args), []);
   const reply = useCallback((answer: string) => {
     if (canReply) void type.current(answer);
   }, [canReply]);
@@ -295,7 +300,7 @@ export function VoiceCall({ workspace: w, close, paused }: {
           <button className="primary" onClick={finish}>Back to chat</button>
         ) : (
           <>
-            <Activity workspace={w} canReply={canReply} reply={reply} />
+            <Activity workspace={w} decide={decide} canReply={canReply} reply={reply} />
             {typing && (
               <form className="call-type" onSubmit={(event) => {
                 event.preventDefault();

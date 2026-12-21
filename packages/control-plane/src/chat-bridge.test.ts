@@ -1506,6 +1506,17 @@ describe("resuming a turn that waits for approval", () => {
     expect(toolCalls).toHaveLength(1);
   });
 
+  it("keeps the voice of a call after the approval", async () => {
+    const controlPlane = open();
+    controlPlane.registerMcpServer(LINEAR);
+    const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+    const approval = await pause(controlPlane, id, WRITE, { voice: { character: "azusa" } });
+    replies = ["[EMOTION]: happy\n[JP]: できたよ。\n[ES]: Listo."];
+    const resumed = await collect(controlPlane.resumeApproval(id, approval.id, { action: "allow_once" }));
+    expect(turns.at(-1)?.prompt).toContain("This turn is a voice call.");
+    expect(resumed.at(-1)).toMatchObject({ type: "turn_completed", message: { content: "Listo." } });
+  });
+
   it("resumes under always_allow and keeps acting for the rest of the turn", async () => {
     const controlPlane = open();
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });

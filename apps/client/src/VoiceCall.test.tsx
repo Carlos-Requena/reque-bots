@@ -62,7 +62,7 @@ function Surface({ chat, thread, busy = false, activity, listening, pending }: S
     ...preview, current, session: current?.session, pending: pending ?? (thread ? [] : preview.pending),
     connecting: false, busy
   };
-  if (activity) return <ActivityPanel workspace={workspace} view={activity} toggle={vi.fn()} reply={vi.fn()}
+  if (activity) return <ActivityPanel workspace={workspace} view={activity} decide={vi.fn()} toggle={vi.fn()} reply={vi.fn()}
     canReply={listening && !busy} />;
   if (chat) return <Chat workspace={workspace} mobile studio={false} open={vi.fn()} domain="localhost" />;
   return <VoiceCall workspace={workspace} paused={false} close={vi.fn()} />;
@@ -74,7 +74,7 @@ function render(state = speaking, { isSpeechPaused = false, ...options }: Surfac
   });
   vi.mocked(useVoiceCall).mockReturnValue({
     state, analyser: null, isSpeechPaused, mood: "idle", active: state.phase !== "failed",
-    start: vi.fn(), end: vi.fn(), interrupt: vi.fn(), mute: vi.fn(), type: vi.fn()
+    start: vi.fn(), end: vi.fn(), decide: vi.fn(), interrupt: vi.fn(), mute: vi.fn(), type: vi.fn()
   });
   return renderToStaticMarkup(<Surface {...options} listening={state.phase === "listening"} />);
 }
@@ -338,6 +338,20 @@ describe("voice call UI", () => {
     expect(callActivity(thread.messages, new Set(), "approval", { id: blocked.id, expanded: false }))
       .toMatchObject({ expanded: true, id: "approval" });
   });
+  it.each([
+    [{ successful: false, error: "Invalid recipient" }, "Failed"],
+    [{ data: { results: [{ ok: true }, { response: { error: { message: "Invalid recipient" } } }] } }, "1 of 2 failed"]
+  ] as const)("warns in the call header and result for %j", (output, state) => {
+    const thread = activityThread("tasks.COMPOSIO_MULTI_EXECUTE_TOOL", JSON.stringify(output), "mcp");
+    const activity = callActivity(thread.messages, new Set(), undefined);
+    const html = render(speaking, { thread, activity });
+    expect(html).toContain('data-highlight="attention"');
+    expect(html).toContain("lucide-circle-alert");
+    expect(html).toContain("<strong>" + state + "</strong>");
+    expect(html).toContain('class="badge warn">' + state + '</span>');
+    expect(html).toContain("<p>Invalid recipient</p>");
+    expect(html).not.toMatch(/lucide-circle-check|<strong>Done<\/strong>/);
+  });
   it("disables the page card in Activity when the call cannot open a panel", () => {
     const page = { kind: "page", pageId: "list", title: "Packing", summary: "Tents", pinnedToToday: true, blockCount: 2 };
     const thread = activityThread("pages.create", JSON.stringify(page), "page_create");
@@ -353,7 +367,7 @@ describe("voice call UI", () => {
     expect(html).toContain("Gmail");
     expect(html).toContain('class="badge good">completed');
     expect(html).toContain("<p>Two unread messages</p>");
-    const details = "<details><summary>Technical details</summary><pre>" +
+    const details = '<details><summary>Technical details</summary><pre tabindex="0">' +
       output.replaceAll('"', "&quot;") + "</pre></details>";
     expect(html).toContain(details);
     expect(html.replace(details, "")).not.toMatch(/internal-id|&quot;summary&quot;|<pre>/);
