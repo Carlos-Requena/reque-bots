@@ -43,6 +43,7 @@ import {
   CreateKnowledgeProposalRequestSchema,
   CreateSessionRequestSchema,
   DecideApprovalRequestSchema,
+  EditApprovalBodySchema,
   DEFAULT_OWNER_USER,
   PendingApprovalStatusSchema,
   PutAccountMemoryRequestSchema,
@@ -461,6 +462,14 @@ function createRoutes(
       const request = parseInput(DecideApprovalRequestSchema, await context.readBody());
       const user = resolveHttpUser(context, request.user) ?? request.user;
       return json(controlPlane.decideApproval(approvalId, request.action, user));
+    }),
+
+    route("POST", "/api/approvals/:id/edit", async (context) => {
+      context.requireGovernedAccess();
+      const { user, ...edit } = parseInput(EditApprovalBodySchema, await context.readBody());
+      return json(
+        controlPlane.editApproval(param(context, "id"), edit, resolveHttpUser(context, user) ?? user)
+      );
     }),
 
     route("GET", "/api/rules", () => json({ rules: controlPlane.listApprovalRules() })),

@@ -33,6 +33,7 @@ import {
   MAX_COLLABORATION_DEPTH,
   MAX_DELEGATED_TOOL_ROUNDS,
   MAX_HANDOFF_DEPTH,
+  MAX_ACTIONS_PER_REPLY,
   MAX_TOOL_ROUNDS,
   MAX_TOTAL_ATTACHMENT_BYTES,
   McpApprovalParametersSchema,
@@ -85,6 +86,8 @@ import {
   type CreateSkillRequest,
   type CreateVaultSecretRequest,
   type DiscoverMcpToolsRequest,
+  EditApprovalRequestSchema,
+  type EditApprovalRequest,
   type GeneratedFileRecord,
   type InboxCaptureRequest,
   type InboxCaptureResponse,
@@ -154,9 +157,10 @@ import { canonicalJson } from "./canonical.js";
 import {
   ChatActionBridge,
   formatActionReply,
-  parseBotAction,
+  parseBotActions,
   redactActionReply,
   ROUTINE_ACTION_PROPOSED,
+  editAction,
   withFixedTimeZone,
   type BotActionOutcome,
   type ParsedBotAction
@@ -239,6 +243,7 @@ import {
   type VaultEgressRequest,
   type VaultEgressResponse
 } from "./vault.js";
+import { WebReader } from "./web-reader.js";
 import { WebWatchEngine } from "./web-watch.js";
 import {
   WorkflowEngine,
@@ -284,7 +289,8 @@ export interface DurableControlPlaneOptions {
  * refused so ungoverned callers cannot spend stored API keys. With `allowAttachments: false`, no
  * provider sees the names, excerpts, or bytes of files that the session received or that its bots
  * created. All are on by default. `routine` marks a turn that runs on its own: it reads within its
- * scope, leaves the rest as an approval for the owner, and cannot search the web.
+ * scope, leaves the rest as an approval for the owner, and cannot search the web. `isShared` marks a message
+ * that holds something from another app, which may quote anyone.
  * `signal` cancels a resumed turn, its provider call, and its running action as soon as it aborts.
  */
 export interface SendMessageOptions {
@@ -292,6 +298,7 @@ export interface SendMessageOptions {
   readonly allowVaultEndpoints?: boolean;
   readonly allowAttachments?: boolean;
   readonly routine?: RoutineScope | undefined;
+  readonly isShared?: boolean;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -334,6 +341,7 @@ interface ActiveTurn {
   readonly allowAttachments: boolean;
   readonly collaborationDepth: number;
   readonly routine?: RoutineScope | undefined;
+  readonly isShared?: boolean;
   readonly voice?: SendMessageRequest["voice"];
   readonly events: AsyncEventQueue<ChatStreamEvent>;
   readonly controller: AbortController;
@@ -420,7 +428,7 @@ const CHAT_TURN_STEP_INDEX = 0;
 const TODAY_NOTIFICATIONS = 20;
 const MAX_COMPACTION_ATTEMPTS = 3;
 const GATEWAY_ACTION_RE = /^\s*mcp\./i;
-const CHAT_ACTION_RE = /^\s*(?:sandbox|page|routine)\./i;
+const CHAT_ACTION_RE = /^\s*(?:sandbox|page|routine|web|watch)\./i;
 const CODE_BOT_ID = "mihari";
 const LEGACY_CODE_BOT_ID = "code";
 const INVALID_NATIVE_CALL = "The bot asked for an action that did not run: its tool call is not valid.";
@@ -471,6 +479,10 @@ function replayedEvaluation(approval: PendingApprovalRecord): PolicyEvaluationRe
 
 function canSearchWeb({ allowActions, routine }: ActiveTurn): boolean {
   return allowActions && routine === undefined;
+}
+
+function isDirectRequest({ routine, isShared = false, handoff }: ActiveTurn): boolean {
+  return routine === undefined && !isShared && (handoff?.depth ?? 1) === 1;
 }
 
 function describeUploads(count: number): string {
@@ -600,7 +612,10 @@ function summaryTokens(summary: string | null): number {
  * - `tickRoutines` starts the due routines and then the due web watches, all in the background. Results
  *   that hold something reach `listNotifications`, and `getToday` puts the daily view together.
  * - `captureInbox` stores a quick capture in the newest 1:1 chat of its bot, or in its session, and
- *   opens a chat if there is none. With `runTurn`, the bot answers in the background, without actions.
+ *   opens a chat if there is none. With `runTurn`, the bot answers in the background and may act like in
+ *   any chat. An action that needs the owner waits in Today.
+ * - `editApproval` replaces a pending approval with one for the same action and target with the data that
+ *   the owner wrote. The paused turn, or the proposal of a routine, goes on with the new one.
  * - `isGovernedApproval` tells whether an approval lets a tool, a sandbox command, or a page update run.
  * - `google` holds the direct Google connection. Its tools run through the MCP gateway like any other.
  * - `compileRoutineCode` lets the `code` bot draft a script for a routine, and changes nothing. Its
@@ -765,6 +780,7 @@ export class DurableControlPlane {
       readToday: () => this.getToday()
     });
     this.generatedFiles = new GeneratedFileLibrary(context, options.databasePath);
+    const webReader = new WebReader(context);
     this.actions = new ChatActionBridge({
       context,
       files: this.generatedFiles,
@@ -781,6 +797,18 @@ export class DurableControlPlane {
       createPage: (page) => this.pages.create(page),
       createRoutine: (botId, { schedule, ...routine }) =>
         this.routines.createAtClock({ ...routine, botId }, schedule),
+      remember: ({ botId, sessionId, isAsked }, { scope, key, category, content }) => {
+        const owner = scope === "account" ? { key: key ?? "" } : { botId };
+        if (!isAsked) {
+          this.memory.propose({ scope, ...owner, category, content, sourceSessionId: sessionId });
+        } else if (scope === "account") {
+          this.memory.putAccountFact(key ?? "", { value: content });
+        } else if (!this.isRemembered(botId, content)) {
+          this.memory.addBotMemory(botId, { category, content });
+        }
+      },
+      createWatch: (watch) => this.watches.create(watch),
+      readWeb: (url, part, signal) => webReader.read(url, part, signal),
       changeRoutine: (routineId, change) =>
         change === "delete"
           ? this.routines.delete(routineId)
@@ -1152,9 +1180,10 @@ export class DurableControlPlane {
       {
         content,
         botId,
+        acceptToolEvents: true,
         ...(request.attachments === undefined ? {} : { attachments: request.attachments })
       },
-      { allowActions: false, allowVaultEndpoints }
+      { allowVaultEndpoints, isShared: true }
     );
     const first = await events.next();
     if (first.done === true || first.value.type !== "turn_started") {
@@ -1457,7 +1486,7 @@ export class DurableControlPlane {
     if (CHAT_ACTION_RE.test(input.actionKey)) {
       throw new ControlPlaneError(
         "invalid",
-        "Only a bot in a chat requests approvals for 'sandbox.*', 'page.*', and 'routine.*'."
+        "Only a bot in a chat requests approvals for its own actions."
       );
     }
     return this.openApproval(input);
@@ -1924,6 +1953,75 @@ export class DurableControlPlane {
       }
       return { ...approval, status: action, resolvedAtIso };
     });
+  }
+
+  editApproval(id: string, input: EditApprovalRequest, actingUser: string): PendingApprovalRecord {
+    const { data } = parseInput(EditApprovalRequestSchema, input);
+    this.expireStaleApprovals();
+    return this.store.transaction(() => {
+      const approval = this.getApproval(id);
+      const isAllowed = isApprovalActionAllowed("allow_once", {
+        isGroupChat: approval.isGroupChat,
+        isOriginatingUser: approval.originatingUser === actingUser
+      });
+      if (!isAllowed) {
+        throw new ControlPlaneError("forbidden", "Only the user who started this turn can edit it.");
+      }
+      const checkpoint = this.store.getCheckpoint(approval.turnId, CHAT_TURN_STEP_INDEX);
+      const suspended = parseSuspendedState(checkpoint);
+      const paused = suspended?.approvalId === id ? suspended : undefined;
+      const proposed = this.store.takeProposedAction(id);
+      const current = paused?.action ?? proposed?.action;
+      if (current === undefined) {
+        throw new ControlPlaneError("conflict", "Nothing is waiting for this approval.");
+      }
+      const { action, parameters } = editAction(current, approval.parameters, data);
+      const nowIso = this.nowIso();
+      if (!this.store.resolvePendingApproval(id, "expired", nowIso)) {
+        throw new ControlPlaneError("conflict", `Approval is already resolved: ${approval.status}.`);
+      }
+      const edited: PendingApprovalRecord = {
+        ...approval,
+        id: newId("approval"),
+        decisionId: newId("decision"),
+        toolCallId: newId("call"),
+        parameters,
+        createdAtIso: nowIso
+      };
+      this.store.insertApproval(edited);
+      if (proposed !== undefined) {
+        this.store.insertProposedAction(edited.id, { ...proposed, action });
+      }
+      if (paused !== undefined && checkpoint !== undefined) {
+        const state: SuspendedChatTurnState = { ...paused, approvalId: edited.id, action };
+        this.store.saveCheckpoint({ ...checkpoint, stateJson: JSON.stringify(state), updatedAtIso: nowIso });
+        this.rewriteRequest(paused.replyMessageId, current, action);
+      }
+      this.audit(
+        "approval_decision",
+        this.approvalCorrelation(edited),
+        `User '${actingUser}' edited '${approval.actionKey}' before deciding.`
+      );
+      return edited;
+    });
+  }
+
+  private rewriteRequest(messageId: string, before: BotAction, after: BotAction): void {
+    const message = this.store.getMessage(messageId);
+    const written = message === undefined ? undefined : parseBotActions(message.content);
+    if (message === undefined || written?.kind !== "action") {
+      return;
+    }
+    const target = canonicalJson(before);
+    const actions = written.actions.map((action) =>
+      canonicalJson(withFixedTimeZone(action)) === target ? after : action
+    );
+    const prose = redactActionReply(message.content, { omitActions: true });
+    this.store.updateMessageContent(messageId, redactActionReply(formatActionReply(actions, prose)));
+  }
+
+  private isRemembered(botId: string, content: string): boolean {
+    return this.listBotMemory(botId).some((entry) => entry.content === content);
   }
 
   private closeSuspendedTurn(
@@ -2614,7 +2712,8 @@ export class DurableControlPlane {
       allowActions = true,
       allowVaultEndpoints = true,
       allowAttachments = true,
-      routine
+      routine,
+      isShared = false
     }: SendMessageOptions = {}
   ): AsyncGenerator<ChatStreamEvent, void, undefined> {
     const request = parseInput(SendMessageRequestSchema, input);
@@ -2636,6 +2735,7 @@ export class DurableControlPlane {
       allowAttachments,
       collaborationDepth: 0,
       routine,
+      isShared,
       ...(request.voice ? { voice: request.voice } : {}),
       events: new AsyncEventQueue(),
       controller: new AbortController()
@@ -2873,7 +2973,7 @@ export class DurableControlPlane {
         content: answer.text,
         authorBotId: turn.bot.id
       });
-      const written = parseBotAction(answer.text);
+      const written = parseBotActions(answer.text);
       const parsed = turn.allowActions ? written : { kind: "none" as const };
       const redacted = written.kind === "none" ? reply : withRedactedContent(reply);
       const stored =
@@ -2889,18 +2989,23 @@ export class DurableControlPlane {
       }
 
       this.appendMessage(stored, () =>
-        this.auditTurn(turn, `Bot '${turn.bot.id}' asked for an action (${parsed.action.kind}).`)
+        this.auditTurn(
+          turn,
+          `Bot '${turn.bot.id}' asked for an action (${parsed.actions.map(({ kind }) => kind).join(", ")}).`
+        )
       );
-      const result = await this.runAction(turn, withFixedTimeZone(parsed.action), {
-        reply: stored,
-        round,
-        usage,
-        auditTarget: answer.auditTarget
-      });
-      if (result === undefined) {
-        return undefined;
+      for (const action of parsed.actions) {
+        const result = await this.runAction(turn, withFixedTimeZone(action), {
+          reply: stored,
+          round,
+          usage,
+          auditTarget: answer.auditTarget
+        });
+        if (result === undefined) {
+          return undefined;
+        }
+        currentMessageId = result.id;
       }
-      currentMessageId = result.id;
     }
   }
 
@@ -2927,7 +3032,8 @@ export class DurableControlPlane {
         user: turn.user,
         collaborationDepth: turn.collaborationDepth,
         replyMessageId: asked.reply.id,
-        routine: turn.routine
+        routine: turn.routine,
+        isAsked: asked.round === 0 && isDirectRequest(turn)
       },
       action,
       {
@@ -3023,38 +3129,42 @@ export class DurableControlPlane {
       for (let round = 0; ; round += 1) {
         const canAct = turn.allowActions && round < MAX_DELEGATED_TOOL_ROUNDS;
         const reply = await this.askHelper(turn, messages, { canAct, uploads, responseHooks, usage });
-        const parsed = canAct ? parseBotAction(reply) : { kind: "none" as const };
+        const parsed = canAct ? parseBotActions(reply) : { kind: "none" as const };
         if (parsed.kind !== "action") {
           return { reply, fileIds };
-        }
-        const outcome = await this.actions.run(
-          {
-            bot,
-            sessionId: turn.session.id,
-            turnId: turn.id,
-            user: turn.user,
-            collaborationDepth: turn.collaborationDepth,
-            replyMessageId: askedReply.id
-          },
-          parsed.action,
-          { signal: turn.controller.signal }
-        );
-        const isDone = outcome.status !== "approval_required";
-        if (isDone && outcome.fileId !== undefined) {
-          fileIds.push(outcome.fileId);
         }
         messages.push(
           this.createMessage(turn, {
             role: "assistant",
             authorBotId: bot.id,
             content: redactActionReply(reply)
-          }),
-          this.createMessage(turn, {
-            role: "tool",
-            content: describeToolResult(outcome, isDone ? outcome.text : DELEGATED_ACTION_REFUSED),
-            actionKind: outcome.kind
           })
         );
+        for (const action of parsed.actions) {
+          const outcome = await this.actions.run(
+            {
+              bot,
+              sessionId: turn.session.id,
+              turnId: turn.id,
+              user: turn.user,
+              collaborationDepth: turn.collaborationDepth,
+              replyMessageId: askedReply.id
+            },
+            action,
+            { signal: turn.controller.signal }
+          );
+          const isDone = outcome.status !== "approval_required";
+          if (isDone && outcome.fileId !== undefined) {
+            fileIds.push(outcome.fileId);
+          }
+          messages.push(
+            this.createMessage(turn, {
+              role: "tool",
+              content: describeToolResult(outcome, isDone ? outcome.text : DELEGATED_ACTION_REFUSED),
+              actionKind: outcome.kind
+            })
+          );
+        }
       }
     } catch (error) {
       this.generatedFiles.discard(fileIds, {
@@ -3256,7 +3366,7 @@ export class DurableControlPlane {
   private reportIgnoredAction(turn: ActiveTurn, isInvalid: boolean): void {
     const reason = isInvalid
       ? "its block is not a valid action"
-      : `a turn runs at most ${MAX_TOOL_ROUNDS} actions`;
+      : `a turn acts at most ${MAX_TOOL_ROUNDS} times`;
     this.auditTurn(turn, `Ignored an action of bot '${turn.bot.id}': ${reason}.`);
     turn.events.push({
       type: "status",
@@ -3417,6 +3527,7 @@ export class DurableControlPlane {
       ...window,
       now: this.now(),
       canSearchWeb: canSearchWeb(turn),
+      isShared: turn.isShared === true,
       bot: turn.bot,
       accountFacts: this.store.listAccountFacts(),
       botMemory: this.listBotMemory(turn.bot.id),
@@ -3644,7 +3755,7 @@ export class DurableControlPlane {
     let auditTarget: string = target.kind === "subscription" ? target.provider : target.label;
     let text = "";
     let emittedText = false;
-    let nativeAction: BotAction | undefined;
+    const nativeActions: BotAction[] = [];
     let hasInvalidCall = false;
     let toolset: NativeToolset | undefined;
     try {
@@ -3710,7 +3821,9 @@ export class DurableControlPlane {
             break;
           case "tool_call": {
             const action = toolset?.resolve(chunk.name, chunk.arguments);
-            nativeAction ??= action;
+            if (action !== undefined && nativeActions.length < MAX_ACTIONS_PER_REPLY) {
+              nativeActions.push(action);
+            }
             hasInvalidCall ||= action === undefined;
             break;
           }
@@ -3728,8 +3841,8 @@ export class DurableControlPlane {
               }
             };
           case "completed":
-            if (nativeAction !== undefined) {
-              text = formatActionReply(nativeAction, text);
+            if (nativeActions.length > 0) {
+              text = formatActionReply(nativeActions, redactActionReply(text, { omitActions: true }));
             } else if (hasInvalidCall) {
               onProgress({ type: "status", message: INVALID_NATIVE_CALL });
             }
@@ -3749,7 +3862,7 @@ export class DurableControlPlane {
                   : {
                       ok: true,
                       text,
-                      isNativeAction: nativeAction !== undefined,
+                      isNativeAction: nativeActions.length > 0,
                       inputTokens: chunk.estimatedInputTokens,
                       outputTokens: chunk.estimatedOutputTokens,
                       providerName,

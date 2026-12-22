@@ -3,6 +3,7 @@ import { Download, TriangleAlert } from "lucide-react";
 import type { PendingApprovalRecord } from "@requena-bots/shared";
 import { composioApproval, directApproval, visibleText } from "./ApprovalPreview.js";
 import { reasonText } from "./labels.js";
+import { hostOf, linkApproval } from "./DailyCards.js";
 import { CHANGES, routineApproval, routineChange } from "./RoutineCard.js";
 import type { Place } from "./Home.js";
 import { Doll, dollOf, roleOf } from "./look/cast.js";
@@ -19,6 +20,8 @@ export function wishTitle(record: PendingApprovalRecord) {
   const routine = routineApproval(record);
   if (routine) return "Rutina nueva: " + visibleText(routine.name);
   const change = routineChange(record);
+  const link = linkApproval(record);
+  if (link) return link.title + ": " + visibleText(hostOf(link.url));
   if (change) return CHANGES[change.change].ask + ": " + visibleText(change.name);
   const direct = directApproval(record);
   if (direct) return visibleText(direct.label + ": " + direct.title);

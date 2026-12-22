@@ -1656,6 +1656,10 @@ export class SqliteStore {
     return row === undefined ? undefined : toMessage(row);
   }
 
+  updateMessageContent(id: string, content: string): void {
+    this.run("UPDATE messages SET content = ? WHERE id = ?", content, id);
+  }
+
   listMessages(sessionId: string): readonly MessageRecord[] {
     return this.rows("SELECT * FROM messages WHERE session_id = ? ORDER BY seq", sessionId).map(
       toMessage

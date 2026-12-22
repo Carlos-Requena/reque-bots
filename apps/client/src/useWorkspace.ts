@@ -821,6 +821,13 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       setDeciding(null);
     }
   }
+  async function editApproval(record: PendingApprovalRecord, changes: Record<string, unknown>) {
+    if (!api) throw new Error("Conecta tu Mac para cambiarlo.");
+    const edited = await api.editApproval(record, changes);
+    revision.current++;
+    setData((d) => ({ ...d, approvals: d.approvals.map((item) => item.id === record.id ? edited : item) }));
+    return edited;
+  }
   async function attachment(id: string) {
     if (api) return api.attachment(id);
     const file = localFiles.current.get(id);
@@ -957,6 +964,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     callTurn,
     stop: turn ? () => turn.abort() : null,
     decide,
+    editApproval,
     attachment,
     refreshToday,
     setNotify,

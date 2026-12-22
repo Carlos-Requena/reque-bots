@@ -46,7 +46,7 @@ function shortcutTemplate(): unknown {
       attachments: [
         { name: "photo.jpg", mimeType: "image/jpeg", dataBase64: "<Base64 Encode of the file>" }
       ],
-      runTurn: false
+      runTurn: true
     },
     limits: {
       maxAttachments: MAX_ATTACHMENTS_PER_MESSAGE,
@@ -60,7 +60,7 @@ function shortcutTemplate(): unknown {
       "Add 'Base64 Encode' for a shared file, with Line Breaks set to None.",
       "Add 'Get Contents of URL' with the daemon address followed by /api/inbox, Method POST, and the headers above. Use the token of a paired device or the daemon token.",
       "Set Request Body to JSON with the fields of 'body'. Leave out fields you do not share.",
-      "Set runTurn to true if the bot should answer right away; the reply appears in its chat."
+      "With runTurn, the bot works on it right away: it can read the link, answer in its chat, and leave anything that needs you in Today. Set it to false to only save it."
     ]
   };
 }

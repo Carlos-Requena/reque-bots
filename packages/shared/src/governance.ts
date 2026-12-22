@@ -107,6 +107,11 @@ const PER_ACTION_APPROVALS: readonly {
     reason: "Page buttons require explicit per-action approval (allow_once only)."
   },
   {
+    covers: /^(?:web|watch)\./,
+    isTargetedBy: /^(?:web|watch)[.*]/,
+    reason: "Links that the owner did not write require explicit per-action approval (allow_once only)."
+  },
+  {
     covers: /^routine\./,
     isTargetedBy: /^routine[.*]/,
     reason: "Routine changes require explicit per-action approval (allow_once only)."

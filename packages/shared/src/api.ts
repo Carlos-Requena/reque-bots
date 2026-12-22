@@ -96,7 +96,10 @@ export const ToolActionKindSchema = z.enum([
   "web_watch",
   "routine_create",
   "routine_list",
-  "routine_change"
+  "routine_change",
+  "memory_save",
+  "watch_create",
+  "web_fetch"
 ]);
 export type ToolActionKind = z.infer<typeof ToolActionKindSchema>;
 
@@ -415,9 +418,8 @@ const ToolActionFields = {
  * `message` is the stored `tool` message, whose text is scrubbed and bounded. If the turn goes on,
  * the bot answers again with that message in view. Actions outside MCP use the server ids `sandbox`,
  * `pages`, `watches`, `routines`, `ui`, `files`, and `bots`, and `kind` tells them apart from a real
- * server of that name. A completed `ui`, `files`, `bots`, `page_create`, or `routine_*` result holds
- * a `UiToolArtifact`, a `GeneratedFileArtifact`, a `CameoArtifact`, a `PageArtifact`, or one of the
- * routine artifacts as JSON after the first blank line of its message.
+ * server of that name. A completed `ui`, `files`, `bots`, `page_create`, `routine_*`, `memory_save`,
+ * `watch_create`, or `web_fetch` result holds the artifact of its kind as JSON after the first blank line of its message.
  */
 export const ToolResultEventSchema = z
   .object({
@@ -638,6 +640,18 @@ export const DecideApprovalRequestSchema = z
   .object({ action: ApprovalUserActionSchema, user: UserSchema.default(DEFAULT_OWNER_USER) })
   .strict();
 export type DecideApprovalRequest = z.infer<typeof DecideApprovalRequestSchema>;
+
+/**
+ * The data that the owner wrote for a pending action: the arguments of an MCP call, or the whole new
+ * routine. What it reaches never changes.
+ */
+export const EditApprovalRequestSchema = z.object({ data: z.record(z.unknown()) }).strict();
+export type EditApprovalRequest = z.infer<typeof EditApprovalRequestSchema>;
+
+export const EditApprovalBodySchema = EditApprovalRequestSchema.extend({
+  user: UserSchema.default(DEFAULT_OWNER_USER)
+}).strict();
+export type EditApprovalBody = z.input<typeof EditApprovalBodySchema>;
 
 export const CreateApprovalRuleRequestSchema = z
   .object({

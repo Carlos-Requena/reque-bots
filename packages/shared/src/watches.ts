@@ -12,15 +12,15 @@ export const MAX_WEB_WATCH_DIFF_CHARS = 2000;
 export const MAX_NOTIFICATION_TITLE_CHARS = 200;
 export const MAX_NOTIFICATION_BODY_CHARS = 2000;
 
-const WatchTitleSchema = z.string().trim().min(1).max(200);
-const WatchUrlSchema = z
+export const WatchTitleSchema = z.string().trim().min(1).max(200);
+export const WatchUrlSchema = z
   .string()
   .max(2048)
   .refine((url) => url.startsWith("https://") && isPlainHttpUrl(url), {
     message: "The URL must be an https:// URL without credentials."
   });
 const WatchHostsSchema = z.array(z.string().min(1).max(253)).min(1).max(20);
-const WatchIntervalSchema = z
+export const WatchIntervalSchema = z
   .number()
   .int()
   .min(MIN_WEB_WATCH_INTERVAL_MINUTES)

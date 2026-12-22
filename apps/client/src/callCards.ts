@@ -55,6 +55,8 @@ export function callOutcomes(cards: readonly CallCard[], waiting: readonly strin
     switch (artifact?.kind) {
       case "page": return [{ text: "Panel «" + artifact.title + "»", ok: true }];
       case "routine_change": return [{ text: "Rutina «" + artifact.name + "»: " + CHANGES[artifact.change].done.toLowerCase(), ok: true }];
+      case "memory": return [{ text: (artifact.isSaved ? "Recordará: " : "Propone recordar: ") + artifact.content, ok: true }];
+      case "watch": return [{ text: "Vigila «" + artifact.title + "»", ok: true }];
       case "routine": return [{ text: "Rutina «" + artifact.name + "»", ok: true }];
       case "file": return [{ text: "Archivo «" + artifact.file.title + "»", ok: true }];
       case "app": return shapeOf(artifact, undefined).kind === "change" ? [{ text: label + ": " + (artifact.items[0]?.title ?? "hecho"), ok: true }] : [];

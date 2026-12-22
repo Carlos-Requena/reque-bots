@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
   ChatStreamEventSchema,
+  MAX_ACTIONS_PER_REPLY,
+  MAX_TOOL_ROUNDS,
   parseMailResult,
   parseUiToolArtifact,
   type BotAction,
@@ -21,7 +23,7 @@ import {
   type ToolResultEvent
 } from "@requena-bots/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { MAX_UI_ARTIFACT_BYTES, parseBotAction } from "./chat-bridge.js";
+import { MAX_UI_ARTIFACT_BYTES, parseBotActions } from "./chat-bridge.js";
 import { DurableControlPlane, SqliteStore, type McpTransportRequest } from "./index.js";
 
 const LINEAR: CreateMcpServerRequest = {
@@ -150,12 +152,12 @@ afterEach(async () => {
   rmSync(directory, { recursive: true });
 });
 
-describe("parseBotAction", () => {
-  it("takes the first valid top-level block and nothing else", () => {
-    expect(parseBotAction("No block.")).toEqual({ kind: "none" });
-    expect(parseBotAction('{"kind":"sandbox_exec","argv":["id"]}')).toEqual({ kind: "none" });
-    expect(parseBotAction(`\`\`\`\`md\n${ask(COMMAND)}\n\`\`\`\``)).toEqual({ kind: "none" });
-    expect(parseBotAction("```json\n{}\n```")).toEqual({ kind: "none" });
+describe("parseBotActions", () => {
+  it("takes the valid top-level blocks in order and nothing else", () => {
+    expect(parseBotActions("No block.")).toEqual({ kind: "none" });
+    expect(parseBotActions('{"kind":"sandbox_exec","argv":["id"]}')).toEqual({ kind: "none" });
+    expect(parseBotActions(`\`\`\`\`md\n${ask(COMMAND)}\n\`\`\`\``)).toEqual({ kind: "none" });
+    expect(parseBotActions("```json\n{}\n```")).toEqual({ kind: "none" });
     for (const broken of [
       { kind: "shell", argv: ["id"] },
       { ...COMMAND, env: { A: "b" } },
@@ -163,11 +165,11 @@ describe("parseBotAction", () => {
       { ...COMMAND, argv: [] },
       { ...WRITE, originatingUser: "owner" }
     ]) {
-      expect(parseBotAction(ask(broken)), JSON.stringify(broken)).toEqual({ kind: "invalid" });
+      expect(parseBotActions(ask(broken)), JSON.stringify(broken)).toEqual({ kind: "invalid" });
     }
-    expect(parseBotAction(`${ask({ kind: "x" })}\n${ask(READ)}\n${ask(WRITE)}`)).toEqual({
+    expect(parseBotActions(`${ask({ kind: "x" })}\n${ask(READ)}\n${ask(WRITE)}`)).toEqual({
       kind: "action",
-      action: READ as BotAction
+      actions: [READ, WRITE] as BotAction[]
     });
   });
 });
@@ -447,22 +449,24 @@ describe("the reserved ui server id", () => {
 });
 
 describe("limits of a turn", () => {
-  it("runs at most six actions and one per reply", async () => {
+  it("acts a limited number of times, with several actions in order per reply", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });
-    replies = Array.from({ length: 9 }, () => `${ask(READ)}\n${ask(READ)}`);
+    replies = Array.from({ length: MAX_TOOL_ROUNDS + 1 }, () => ask(READ));
+    replies[0] = Array.from({ length: MAX_ACTIONS_PER_REPLY + 2 }, () => ask(READ)).join("\n");
     const events = await send(controlPlane, id);
-    expect(results(events)).toHaveLength(6);
-    expect(toolCalls).toHaveLength(6);
-    expect(turns).toHaveLength(7);
+    const total = MAX_TOOL_ROUNDS - 1 + MAX_ACTIONS_PER_REPLY;
+    expect(results(events)).toHaveLength(total);
+    expect(toolCalls).toHaveLength(total);
+    expect(turns).toHaveLength(MAX_TOOL_ROUNDS + 1);
     expect(turns.map(({ prompt }) => prompt.includes("<available_actions>"))).toEqual([
-      ...Array.from({ length: 6 }, () => true),
+      ...Array.from({ length: MAX_TOOL_ROUNDS }, () => true),
       false
     ]);
     expect(events.at(-2)).toMatchObject({
       type: "status",
-      message: expect.stringContaining("at most 6 actions")
+      message: expect.stringContaining("at most 16 times")
     });
     expect(events.at(-1)?.type).toBe("turn_completed");
   });
@@ -1013,7 +1017,7 @@ describe("available actions", () => {
     });
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     await send(controlPlane, id);
-    expect(turns[0]?.prompt.length).toBeLessThan(16_000);
+    expect(turns[0]?.prompt.length).toBeLessThan(18_500);
     expect(turns[0]?.prompt).toMatch(/\(\d+ more actions omitted\)/);
   });
 });
@@ -1319,12 +1323,7 @@ describe("UI actions in a chat", () => {
     const github = `ghp_${"z".repeat(36)}`;
     const token = "q".repeat(24);
     replies = [
-      ask(MERMAID),
-      ask(PLAN),
-      ask(CHOICE),
-      ask(MERMAID),
-      ask(PLAN),
-      ask(CHOICE),
+      ...Array.from({ length: MAX_TOOL_ROUNDS }, () => ask(PLAN)),
       ask({
         ...CHOICE,
         question: `Drop ${github}?`,
@@ -1335,10 +1334,10 @@ describe("UI actions in a chat", () => {
       })
     ];
     const events = await send(first, id);
-    expect(results(events)).toHaveLength(6);
+    expect(results(events)).toHaveLength(MAX_TOOL_ROUNDS);
     expect(events.at(-2)).toMatchObject({
       type: "status",
-      message: expect.stringContaining("at most 6 actions")
+      message: expect.stringContaining("at most 16 times")
     });
     replies = ["Next turn."];
     await send(first, id, { content: "Continue" });

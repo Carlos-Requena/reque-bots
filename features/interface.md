@@ -12,11 +12,12 @@ The look, the motion and the navigation of the client. The interface is in Spani
 - **Chat pieces**: `apps/client/src/Composer.tsx`, `apps/client/src/Permission.tsx` (approval card), `apps/client/src/starters.ts` (first questions)
 - **Results by kind of data**: `apps/client/src/resultShapes.ts` (picks the drawing), `apps/client/src/ResultArt.tsx` (draws it), `apps/client/src/MailPile.tsx` (mail one by one)
 - **Day**: `apps/client/src/Day.tsx` (day line and routine switches), `apps/client/src/useTea.ts` (**Hora del té**)
+- **Approvals**: `apps/client/src/ApprovalEditor.tsx` (rewrite a request before allowing it), `apps/client/src/DailyCards.tsx` (links, memory, watches and pages read)
 - **Routines**: `apps/client/src/RoutineCard.tsx` (approval of a new routine, its result and what it reads)
 - **Notices**: `apps/client/src/useNotices.tsx`, `apps/client/src/useUnseen.ts` (chats with something new on this device)
 - **Words**: `apps/client/src/labels.ts`, `apps/client/src/auditWords.ts`, `apps/client/src/steps.ts` and `apps/client/src/look/when.ts` turn daemon texts, statuses and dates into Spanish
 - **Screen size and saved folds**: `apps/client/src/useScreen.ts`
-- **Tests**: `apps/client/src/look/look.test.tsx`, `apps/client/src/handoff.test.tsx`, `apps/client/src/workspace.test.tsx`, `apps/client/src/routines.test.tsx`
+- **Tests**: `apps/client/src/look/look.test.tsx`, `apps/client/src/handoff.test.tsx`, `apps/client/src/workspace.test.tsx`, `apps/client/src/routines.test.tsx`, `apps/client/src/approvals.test.tsx`
 
 ## Look
 
@@ -40,7 +41,7 @@ The look, the motion and the navigation of the client. The interface is in Spani
 
 ## Controls
 
-- **Allow an approval**: hold the button for 0.65 s. A short press does nothing. Enter or Space held works too, and a screen reader activates it with one action. **Permitir siempre** asks again in the same place.
+- **Allow an approval**: hold the button for 0.65 s. A short press does nothing. Enter or Space held works too, and a screen reader activates it with one action. **Permitir siempre** asks again in the same place. **Cambiar antes** turns the request into a form, for app calls and new routines, and holding the button then allows exactly what is written.
 - **Delete and other delicate actions**: the button splits into **No** and the action. Focus goes to **No**.
 - **Heart**: double-tap a bubble or use its button. It lasts until the app closes and is not sent. Drafts and attached files last as long, one per bot or room.
 - **Notices**: the island shows one at a time and counts the rest. Errors stay until you close them. Replies and new approvals leave after 6.5 s and do not appear for the chat you are looking at. During **Hora del té** only errors appear. Approvals still wait in **Hoy**.

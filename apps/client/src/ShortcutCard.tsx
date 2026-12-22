@@ -20,7 +20,7 @@ const preview: Template = {
     botId: "azusa", source: "ios_shortcut", text: "<Shortcut Input as text>",
     url: "<Shortcut Input as URL, optional>",
     attachments: [{ name: "photo.jpg", mimeType: "image/jpeg", dataBase64: "<Base64 Encode of the file>" }],
-    runTurn: false
+    runTurn: true
   }
 };
 
@@ -68,7 +68,7 @@ export function ShortcutCard({ api, url }: { api: Daemon | null; url: string }) 
             <li>En Atajos, crea «{template.name}». Actívalo en la hoja de compartir para texto, enlaces, imágenes y PDF.</li>
             <li>Para los archivos, añade Codificar en Base64 sin saltos de línea. Todo junto no puede pasar de {template.limits.maxRequestBodyBytes / MiB} MiB.</li>
             <li>Añade Obtener contenido de URL. Haz un POST a la dirección de abajo con Content-Type application/json y Authorization Bearer &lt;clave&gt;. Usa la clave de un aparato emparejado y no la compartas.</li>
-            <li>Pon el cuerpo en JSON. Cambia los huecos por la entrada del atajo y los archivos codificados, con su nombre y su tipo MIME. Quita lo que no uses. Con runTurn en true, contesta.</li>
+            <li>Pon el cuerpo en JSON. Cambia los huecos por la entrada del atajo y los archivos codificados, con su nombre y su tipo MIME. Quita lo que no uses. Con runTurn en true, se pone con ello. Con false, solo lo guarda.</li>
           </ol>
           <code>{endpoint}</code>
           {!remote && <small>En el iPhone, cambia esa dirección por la HTTPS de tu Mac.</small>}

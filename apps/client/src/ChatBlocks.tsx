@@ -1,14 +1,15 @@
 import { useState } from "react";
 import {
   CalendarDays, Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed, CircleHelp,
-  Files, ListChecks, Monitor, PanelsTopLeft, Repeat, Users, Wrench
+  Bookmark, Files, Globe, ListChecks, Monitor, PanelsTopLeft, Radar, Repeat, Users, Wrench
 } from "lucide-react";
 import {
   BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
   APP_CATALOG, findToolApp, parseAppResult, type AppResult, parseMailResult, type MailResult,
   PageArtifactSchema, type PageArtifact, CameoArtifactSchema,
   RoutineArtifactSchema, type RoutineArtifact, RoutineChangeArtifactSchema, type RoutineChangeArtifact,
-  RoutineListArtifactSchema, type RoutineListArtifact, GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
+  RoutineListArtifactSchema, type RoutineListArtifact, MemoryArtifactSchema, type MemoryArtifact, WatchArtifactSchema,
+  type WatchArtifact, WebPageArtifactSchema, type WebPageArtifact, GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
   type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
 import { ChatMarkdown, MentionText } from "./ChatMarkdown.js";
@@ -20,6 +21,7 @@ import { PageIcon } from "./PageBlocks.js";
 import { FileCard, GeneratedChip } from "./ChatFiles.js";
 import { Face, Faces } from "./look/Face.js";
 import { countOf } from "./look/when.js";
+import { MemoryCard, WatchCard, WebPageCard } from "./DailyCards.js";
 import { CHANGES, RoutineCard, RoutineChangeCard, RoutineListCard } from "./RoutineCard.js";
 import { MermaidViewer } from "./MermaidViewer.js";
 import { cleanLegacyVoiceText, type Conversation } from "./conversation.js";
@@ -239,7 +241,7 @@ function PageCard({ page, open }: { page: PageArtifact; open: ((id: string) => v
   </button>;
 }
 
-type Artifact = ((MailResult | AppResult) & { output: string }) | PageArtifact | RoutineArtifact | RoutineChangeArtifact | RoutineListArtifact | UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
+type Artifact = ((MailResult | AppResult) & { output: string }) | PageArtifact | RoutineArtifact | RoutineChangeArtifact | RoutineListArtifact | MemoryArtifact | WatchArtifact | WebPageArtifact | UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
 
 export function ArtifactCard({ artifact, workspace, settled, disabled, reply, openPage, compact = false }: {
   openPage?: ((id: string) => void) | undefined;
@@ -254,6 +256,9 @@ export function ArtifactCard({ artifact, workspace, settled, disabled, reply, op
     case "routine": return <RoutineCard routine={artifact} />;
     case "routine_change": return <RoutineChangeCard change={artifact} />;
     case "routine_list": return <RoutineListCard list={artifact} />;
+    case "memory": return <MemoryCard memory={artifact} />;
+    case "watch": return <WatchCard watch={artifact} />;
+    case "web_page": return <WebPageCard page={artifact} />;
     case "file": return <FileCard file={artifact.file} preview={artifact.preview} w={workspace} />;
     case "cameo": return <CameoCard cameo={artifact} w={workspace} compact={compact} />;
     case "plan": return <PlanCard plan={artifact} workspace={workspace} />;
@@ -371,8 +376,14 @@ interface Row {
   strip?: { ids: string[]; count: number; date: string };
 }
 
-function isGeneratedAction(kind: Message["actionKind"]) {
-  return kind === "page_create" || kind === "routine_create" || kind === "routine_change" || kind === "routine_list" || kind === "file_create" || kind === "ask_bot" || kind === "delegate_to_bot";
+const GENERATED = {
+  page_create: "pages.create", file_create: "files.create", ask_bot: "bots.ask_bot", delegate_to_bot: "bots.delegate_to_bot",
+  routine_create: "routines.create", routine_change: "routines.change", routine_list: "routines.list",
+  memory_save: "memory.save", watch_create: "watches.create", web_fetch: "web.fetch"
+} as const;
+
+function isGeneratedAction(kind: Message["actionKind"]): kind is keyof typeof GENERATED {
+  return !!kind && Object.hasOwn(GENERATED, kind);
 }
 
 function generatedArtifact(message: Message) {
@@ -390,10 +401,7 @@ function generatedArtifact(message: Message) {
     const app = parseMailResult(output) ?? parseAppResult(output);
     return app && { ...app, output };
   }
-  const server = actionKind === "page_create" ? "pages" : actionKind?.startsWith("routine_") ? "routines" :
-    actionKind === "file_create" ? "files" : "bots";
-  const tool = server === "bots" ? actionKind : actionKind === "routine_list" ? "list" : actionKind === "routine_change" ? "change" : "create";
-  if (title !== server + "." + tool) return null;
+  if (title !== GENERATED[actionKind]) return null;
   let body: unknown;
   try {
     body = JSON.parse(output);
@@ -402,6 +410,9 @@ function generatedArtifact(message: Message) {
   }
   if (actionKind === "page_create") return PageArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "routine_create") return RoutineArtifactSchema.safeParse(body).data ?? null;
+  if (actionKind === "memory_save") return MemoryArtifactSchema.safeParse(body).data ?? null;
+  if (actionKind === "watch_create") return WatchArtifactSchema.safeParse(body).data ?? null;
+  if (actionKind === "web_fetch") return WebPageArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "routine_change") return RoutineChangeArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "routine_list") return RoutineListArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "file_create") {
@@ -459,6 +470,9 @@ export function toolPresentation(title: string, artifact?: Artifact | null) {
   if (artifact?.kind === "choice") return { label: "Una pregunta", Icon: CircleHelp };
   const key = title.replace(" · ", ".");
   if (artifact?.kind.startsWith("routine") || key.startsWith("routines.")) return { label: "Rutina", Icon: Repeat };
+  if (key.startsWith("memory.")) return { label: "Memoria", Icon: Bookmark };
+  if (key.startsWith("watches.")) return { label: "Web vigilada", Icon: Radar };
+  if (key.startsWith("web.")) return { label: "Página web", Icon: Globe };
   const app = findToolApp(key.replace(/^[^.]+\./, ""));
   if (app) return appPresentation(app, APP_CATALOG[app].name);
   const named = Object.entries(APP_CATALOG).find(([, entry]) => entry.name === key);
@@ -489,6 +503,9 @@ export function activitySummary(message: Message, bots: Workspace["bots"], artif
     case "page": return shorten(artifact.title || "Panel", 80);
     case "routine_change": return shorten(CHANGES[artifact.change].done + ": " + artifact.name, 80);
     case "routine_list": return "Sus rutinas";
+    case "memory": return shorten((artifact.isSaved ? "Recordará: " : "Propone recordar: ") + artifact.content, 80);
+    case "watch": return shorten("Vigila: " + artifact.title, 80);
+    case "web_page": return shorten(artifact.title || "Página leída", 80);
     case "routine": return shorten(artifact.name || "Rutina", 80);
     case "file": return shorten(artifact.file.filename, 80);
     case "mermaid": return shorten(artifact.title || "Diagrama", 80);
@@ -624,7 +641,7 @@ function ActivityResult({ message }: { message: Message }) {
 export function transcriptRows(messages: Message[], bots: Workspace["bots"], group: boolean) {
   const latestPlans = new Map<string, Message>();
   const turns = new Map<string, Turn>();
-  const pendingMcp = new Map<Turn, string>();
+  const pendingMcp = new Map<Turn, { title: string; content: string }[]>();
   const setup = new Map<Turn, Row>();
   const rows: Row[] = [];
   let participants = new Set<string>();
@@ -660,9 +677,13 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
     if (message.role === "tool") {
       const internal = isToolSetup(message);
       const app = artifact?.kind === "mail" || artifact?.kind === "app";
-      if ((app || internal) && pendingMcp.get(turn) === toolHeader({ content: message.content }).title)
-        turn.actions.pop();
-      pendingMcp.delete(turn);
+      const title = toolHeader({ content: message.content }).title;
+      const asked = pendingMcp.get(turn) ?? [];
+      const answered = asked.find((item) => item.title === title);
+      if (answered) {
+        asked.splice(asked.indexOf(answered), 1);
+        if (app || internal) turn.actions.splice(turn.actions.lastIndexOf(answered.content), 1);
+      }
       if (internal) {
         const previous = setup.get(turn);
         if (previous?.tools) previous.tools.push(message);
@@ -706,9 +727,9 @@ export function transcriptRows(messages: Message[], bots: Workspace["bots"], gro
       for (const part of parts) {
         const action = parseAction(part);
         if (!action) continue;
-        if (action.kind === "mcp") pendingMcp.set(turn, action.serverId + "." + action.toolName);
+        if (action.kind === "mcp")
+          pendingMcp.set(turn, [...(pendingMcp.get(turn) ?? []), { title: action.serverId + "." + action.toolName, content: part.content }]);
         if (!isUiToolAction(action) && !isGeneratedAction(action.kind)) turn.actions.push(part.content);
-        break;
       }
       const handoff = handoffs.at(-1);
       if (handoff && message.authorBotId === handoff.to) handoff.completed = true;

@@ -304,6 +304,10 @@
 .page-card > span:first-of-type { flex: 1; min-width: 0; }
 .page-card strong { display: block; font: 700 17.5px/1.25 var(--display); }
 .page-card .badge { margin-left: 7px; }
+.web-page details { margin-top: 6px; }
+.web-page pre { max-height: 260px; margin-top: 6px; padding: 11px; overflow: auto; border-radius: var(--r1); background: var(--wash); font: 14px/1.5 var(--body); white-space: pre-wrap; }
+.approval-form { gap: 12px; }
+.approval-form textarea { resize: vertical; }
 .routine-list ul { list-style: none; padding: 4px 16px; }
 .routine-list li { display: flex; align-items: start; gap: 12px; padding: 12px 0; }
 .routine-list li + li { border-top: 1px solid var(--line); }

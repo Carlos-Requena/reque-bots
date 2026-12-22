@@ -253,7 +253,7 @@ describe("delegate_to_bot", () => {
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     scripts = {
       azusa: [act(delegate("Export issues.", { context: "Only bugs." })), "Here is the table."],
-      mihari: [act(READ), act(FILE), "Exported one issue."]
+      mihari: [`${act(READ)}\n${act(FILE)}`, act(READ), act(READ), act(READ), "Exported one issue."]
     };
     const events = await send(controlPlane, id);
     expect(events.find(({ type }) => type === "status")).toMatchObject({
@@ -270,13 +270,13 @@ describe("delegate_to_bot", () => {
       reply: "Exported one issue.",
       fileIds: [created?.id]
     });
-    expect(toolCalls).toMatchObject([{ toolName: "list_issues" }]);
+    expect(toolCalls).toHaveLength(4);
     const prompts = promptsOf("mihari");
-    expect(prompts).toHaveLength(3);
+    expect(prompts).toHaveLength(5);
     expect(prompts[0]).toContain("list_issues");
     expect(prompts[0]).not.toMatch(/create_issue|"ask_bot"|"delegate_to_bot"|"sandbox_exec"/);
     expect(prompts[1]).toContain("ENG-1 Login bug");
-    expect(prompts[2]).not.toContain("<available_actions>");
+    expect(prompts[4]).not.toContain("<available_actions>");
     expect(controlPlane.getSession(id).messages).toHaveLength(4);
     expect(controlPlane.listApprovals()).toEqual([]);
   });

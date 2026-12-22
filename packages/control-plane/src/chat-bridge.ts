@@ -19,6 +19,9 @@ import {
   MAX_TOOL_ROUNDS,
   McpApprovalParametersSchema,
   nextClockRun,
+  MAX_ACTIONS_PER_REPLY,
+  MEMORY_SERVER_ID,
+  MemoryArtifactSchema,
   PageArtifactSchema,
   PAGES_SERVER_ID,
   parseAppResult,
@@ -32,12 +35,15 @@ import {
   ROUTINES_SERVER_ID,
   UI_SERVER_ID,
   WATCHES_SERVER_ID,
+  WatchArtifactSchema,
+  WEB_SERVER_ID,
   WEB_WATCH_READ,
   type BotAction,
   type BotProfile,
   type ClockSchedule,
   type CommentOnPageBlockRequest,
   type CreateApprovalRequest,
+  type CreateWebWatchRequest,
   type InvokeMcpToolRequest,
   type McpInvocationOutcome,
   type McpServerRecord,
@@ -50,11 +56,13 @@ import {
   type PolicyEvaluationResult,
   type RoutineApprovalParameters,
   type RoutineChange,
+  type SaveMemoryAction,
   type StoredRoutineRecord,
   type ToolActionDescriptor,
   type ToolActionKind,
   type UiToolAction,
   type UiToolArtifact,
+  type WebPageArtifact,
   type WebWatchCheckResult,
   type WebWatchRecord,
   UiToolActionSchema,
@@ -83,6 +91,7 @@ import {
   ARTIFACT_TOOLS,
   collaborationTools,
   createNativeToolset,
+  DAILY_TOOLS,
   mcpTool,
   PAGE_CREATE_TOOL,
   PAGE_TOOL,
@@ -104,6 +113,7 @@ import {
 } from "./routine-reads.js";
 import { requireUsableSkill } from "./skills.js";
 import { describeMcpResult, estimateTokens, truncateUtf8 } from "./text.js";
+import { canonicalLink, listLinks } from "./web-reader.js";
 import { describeWatch } from "./web-watch.js";
 import type { ApprovalRequestOutcome } from "./workflow.js";
 
@@ -117,10 +127,20 @@ export const PAGE_BUTTON_ACTION = "page.update_action";
 export const ROUTINE_CREATE_ACTION = "routine.create";
 export const ROUTINE_ACTION_REFUSED =
   "A routine cannot do this on its own. Nothing was changed. Say in your summary what you propose, so that the owner can ask you for it in the chat.";
+/** The action key of a watch on a link that the owner did not write. */
+export const WATCH_CREATE_ACTION = "watch.create";
+/** The action key of a read of a link that the owner did not write. */
+export const WEB_FETCH_ACTION = "web.fetch";
 /** What a routine learns after it proposes a change. */
 export const ROUTINE_ACTION_PROPOSED =
   "This did not run. It waits for the permission of the owner in Today, and runs on its own once they allow it. Do not send it again. Mention it in your summary.";
 const MAX_LISTED_ROUTINES = 20;
+const ROUTINE_PROPOSALS: ReadonlySet<BotAction["kind"]> = new Set([
+  "page_update",
+  "sandbox_exec",
+  "memory_save",
+  "web_fetch"
+]);
 
 export interface ChatActionBridgeDeps {
   readonly context: GovernanceContext;
@@ -152,6 +172,16 @@ export interface ChatActionBridgeDeps {
     options: { readonly signal: AbortSignal | undefined; readonly correlation: CorrelationInput }
   ) => Promise<WebWatchCheckResult>;
   readonly createRoutine: (botId: string, routine: RoutineApprovalParameters) => StoredRoutineRecord;
+  readonly remember: (
+    scope: { readonly botId: string; readonly sessionId: string; readonly isAsked: boolean },
+    memory: SaveMemoryAction
+  ) => void;
+  readonly createWatch: (watch: CreateWebWatchRequest) => WebWatchRecord;
+  readonly readWeb: (
+    url: string,
+    part: number,
+    signal: AbortSignal | undefined
+  ) => Promise<WebPageArtifact>;
   readonly changeRoutine: (routineId: string, change: RoutineChange) => void;
   readonly files: GeneratedFileLibrary;
 }
@@ -160,7 +190,8 @@ export interface ChatActionBridgeDeps {
  * `collaborationDepth` is 0, the default, for a bot that talks to the owner and 1 for a bot that works
  * for another bot. `replyMessageId` is the message whose action runs. `routine` marks a turn that runs
  * on its own, which reads within its scope and proposes the rest. `isProposal` marks an action that such
- * a turn proposed and the owner allowed.
+ * a turn proposed and the owner allowed. `isAsked` means that the bot answers a message of the owner and
+ * has read nothing else in this turn.
  */
 export interface BotActionScope {
   readonly bot: BotProfile;
@@ -171,6 +202,7 @@ export interface BotActionScope {
   readonly replyMessageId?: string;
   readonly routine?: RoutineScope | undefined;
   readonly isProposal?: boolean;
+  readonly isAsked?: boolean;
 }
 
 /**
@@ -223,7 +255,7 @@ export type BotActionOutcome = BotActionTarget &
 export type ParsedBotAction =
   | { readonly kind: "none" }
   | { readonly kind: "invalid" }
-  | { readonly kind: "action"; readonly action: BotAction };
+  | { readonly kind: "action"; readonly actions: readonly BotAction[] };
 
 type Effect<T extends BotAction["kind"]> = Extract<BotAction, { kind: T }>;
 
@@ -269,8 +301,16 @@ interface Authorization {
   readonly correlation: CorrelationInput;
 }
 
+const JSON_RESULTS: ReadonlySet<BotAction["kind"]> = new Set([
+  "routine_create",
+  "routine_list",
+  "routine_change",
+  "memory_save",
+  "watch_create",
+  "web_fetch"
+]);
 const REUSE_APPROVAL_MS = 30 * 60 * 1000;
-const MANIFEST_BUDGET_TOKENS = 3_000;
+const MANIFEST_BUDGET_TOKENS = 3_600;
 const MAX_DESCRIPTION_BYTES = 160;
 const MCP_FAILED = "The MCP server could not complete this call.";
 const ACTION_FAILED = "This action failed inside the daemon.";
@@ -285,6 +325,11 @@ const ARTIFACT_ACTION_ENTRIES = [
 ] as const;
 const PAGE_CREATE_ENTRY =
   '- [pages, read] {"kind":"page_create","title":"<title>","summary":"<optional>","icon":"<optional name>","pinnedToToday":true,"blocks":[{"id":"todo","kind":"checklist","items":[{"id":"1","text":"<item>","done":false}]}]} Creates a page of yours, pinned to the daily view of the owner if asked. Other blocks: markdown (markdown), metric (label, value), table (columns, rows), chart (chartType bar, line, donut, or combo with secondarySeries matching series length and optional primaryLabel/secondaryLabel; series: label, value), tabs (tabs: id, label, rows: label, value). No action buttons, HTML, images, or URLs (request action buttons and optional description via page_update).';
+const DAILY_ENTRIES = [
+  '- [memory] {"kind":"memory_save","content":"<one short sentence>","scope":"bot"} Remembers a lasting preference, rule, or fact about the owner, without being told to use a tool. Use "scope":"account" with a short "key", such as "city", for what every bot should know. Saved at once if the owner just told you, and otherwise proposed to them. Never save secrets.',
+  '- [web, read] {"kind":"web_fetch","url":"<link>"} Reads a public page as text. Add "part":2 for the next part of a long one. A link that the owner wrote is read at once, and any other waits for them.',
+  '- [watches] {"kind":"watch_create","title":"<name>","url":"https://<link>","intervalMinutes":60} Watches a public page and tells the owner when it changes. The same rule about links applies.'
+] as const;
 const PAGE_BUTTON_REFUSED =
   "A new page cannot hold action buttons. Create it without them, then ask the owner for each one with page_update.";
 const MAX_LISTED_BOTS = 12;
@@ -356,18 +401,17 @@ function parseJson(text: string): unknown {
 }
 
 /**
- * Reads the action of a finished reply: the first valid top-level `requena-action` block. Every
- * other block is ignored, so a reply runs at most one action.
+ * Reads the actions of a finished reply: its valid top-level `requena-action` blocks, in order and at
+ * most `MAX_ACTIONS_PER_REPLY`. Every other block is ignored.
  */
-export function parseBotAction(reply: string): ParsedBotAction {
+export function parseBotActions(reply: string): ParsedBotAction {
   const blocks = splitFencedBlocks(reply).blocks.filter(({ info }) => info === BOT_ACTION_FENCE);
-  for (const { content } of blocks) {
-    const parsed = BotActionSchema.safeParse(parseJson(content));
-    if (parsed.success) {
-      return { kind: "action", action: parsed.data };
-    }
-  }
-  return { kind: blocks.length === 0 ? "none" : "invalid" };
+  const actions = blocks
+    .flatMap(({ content }) => BotActionSchema.safeParse(parseJson(content)).data ?? [])
+    .slice(0, MAX_ACTIONS_PER_REPLY);
+  return actions.length === 0
+    ? { kind: blocks.length === 0 ? "none" : "invalid" }
+    : { kind: "action", actions };
 }
 
 /**
@@ -378,6 +422,25 @@ export function withFixedTimeZone(action: BotAction): BotAction {
   return action.kind === "routine_create" && action.schedule.timeZone === undefined
     ? { ...action, schedule: { ...action.schedule, timeZone: localTimeZone() } }
     : action;
+}
+
+/** An action and the parameters of its approval, with other data. The tool and its target stay the same. */
+export function editAction(
+  action: BotAction,
+  parameters: Readonly<Record<string, unknown>>,
+  data: Readonly<Record<string, unknown>>
+): { readonly action: BotAction; readonly parameters: Record<string, unknown> } {
+  if (action.kind === "mcp") {
+    return {
+      action: parseInput(BotActionSchema, { ...action, arguments: data }),
+      parameters: { ...parameters, arguments: data }
+    };
+  }
+  if (action.kind === "routine_create") {
+    const routine = parseInput(RoutineApprovalParametersSchema, data);
+    return { action: { ...action, ...routine }, parameters: { ...routine } };
+  }
+  throw new ControlPlaneError("invalid", "This action cannot be edited. Deny it and ask for another one.");
 }
 
 /** The largest UTF-8 size of the JSON that an artifact action stores in its `tool` message. */
@@ -394,11 +457,13 @@ export function isArtifactAction(action: BotAction): boolean {
 }
 
 /**
- * Writes an action that a model asked for through a native tool call as the first block of its reply.
- * From there on it is read, reviewed, stored, and resumed like any other `requena-action` block.
+ * Writes the actions that a model asked for through native tool calls as the first blocks of its reply.
+ * From there on they are read, reviewed, stored, and resumed like any other `requena-action` block.
  */
-export function formatActionReply(action: BotAction, text: string): string {
-  const block = `\`\`\`${BOT_ACTION_FENCE}\n${JSON.stringify(action)}\n\`\`\``;
+export function formatActionReply(actions: readonly BotAction[], text: string): string {
+  const block = actions
+    .map((action) => `\`\`\`${BOT_ACTION_FENCE}\n${JSON.stringify(action)}\n\`\`\``)
+    .join("\n\n");
   return text.trim().length === 0 ? block : `${block}\n\n${text}`;
 }
 
@@ -510,6 +575,31 @@ function presentUiTool(action: UiToolAction): UiToolArtifact {
   });
 }
 
+function describeWatchCreation(
+  bot: BotProfile,
+  { title, url, intervalMinutes }: Effect<"watch_create">
+): GovernedEffect {
+  return {
+    actionKey: WATCH_CREATE_ACTION,
+    parameters: { title, url, intervalMinutes },
+    toolClass: "write",
+    target: { host: bot.id, path: "/watches", method: "CREATE" }
+  };
+}
+
+function describeFetch({ url }: Effect<"web_fetch">): GovernedEffect {
+  const link = canonicalLink(url);
+  if (link === undefined) {
+    throw new ControlPlaneError("invalid", "That is not a public web address.");
+  }
+  return {
+    actionKey: WEB_FETCH_ACTION,
+    parameters: { url: link },
+    toolClass: "read",
+    target: { host: new URL(link).host, path: "/", method: "GET" }
+  };
+}
+
 function describeCommand(
   bot: BotProfile,
   { argv, timeoutSeconds }: Effect<"sandbox_exec">
@@ -567,6 +657,9 @@ function isSameEffect(
  *   the read tool `check` of the server `watches`.
  * - `routine_create` adds a routine of the bot after the owner allowed exactly that name, those
  *   instructions, that local time, and those reads. No standing rule replaces that.
+ * - `web_fetch` and `watch_create` open a link at once only if a message of the owner in this session holds
+ *   it. Any other link, such as one that came in a mail, waits for the owner, and no rule can allow it.
+ * - `memory_save` remembers at once what the owner just said, and otherwise leaves a proposal.
  * - `routine_list` shows the routines of the bot, and `routine_change` pauses, resumes, or deletes one
  *   after the owner allowed exactly that.
  * - A turn with a `routine` scope runs on its own. It checks watches and calls MCP tools that read,
@@ -590,17 +683,22 @@ export class ChatActionBridge {
       ...ARTIFACT_ACTION_ENTRIES,
       ...(isHelping
         ? []
-        : [this.describeRoutineEntry(bot), PAGE_CREATE_ENTRY, ...this.describeBots(bot)]),
+        : [
+            ...DAILY_ENTRIES,
+            this.describeRoutineEntry(bot),
+            PAGE_CREATE_ENTRY,
+            ...this.describeBots(bot)
+          ]),
       ...this.describeWatches(bot),
       ...this.describeMcp(isHelping)
     ];
     const included = fitManifest(entries);
     return [
-      `To act, end your reply with one block like this, holding one JSON object from the list below. One action per reply, and at most ${isHelping ? MAX_DELEGATED_TOOL_ROUNDS : MAX_TOOL_ROUNDS} per turn. You then get its result and answer again.`,
+      `To act, end your reply with one block like this for each action, holding one JSON object from the list below. At most ${MAX_ACTIONS_PER_REPLY} blocks per reply, which run in order, and at most ${isHelping ? MAX_DELEGATED_TOOL_ROUNDS : MAX_TOOL_ROUNDS} replies with actions per turn. Put reads that do not depend on each other in one reply. You then get the results and answer again.`,
       `\`\`\`${BOT_ACTION_FENCE}\n{"kind":"..."}\n\`\`\``,
       isHelping
         ? "Every listed action runs at once. Never claim that an action ran before you see its result."
-        : "Read tools run at once. Anything else waits for the owner. After the owner allows it, send exactly the same block again to run it. Never claim that an action ran before you see its result.",
+        : "Read tools run at once. Anything else waits for the owner. It runs once they allow it, and the blocks after it in your reply do not run, so send those again later. Never claim that an action ran before you see its result.",
       ...(isHelping ? [] : describeComposio(this.listCallableServers())),
       ...included,
       ...describeOmitted(entries.length - included.length)
@@ -617,7 +715,8 @@ export class ChatActionBridge {
     const entries = [
       ...(isInScope(scope, WEB_WATCH_READ) ? this.describeWatches(bot) : []),
       ...this.describeMcpTools(this.listRoutineTools(scope)),
-      ...this.describePages(bot)
+      ...this.describePages(bot),
+      ...DAILY_ENTRIES.slice(0, 2)
     ];
     const included = fitManifest(entries);
     return [
@@ -625,7 +724,7 @@ export class ChatActionBridge {
       ...(entries.length === 0
         ? ["No tool is available in this run."]
         : [
-            `To act, end your reply with one block like this, holding one JSON object from the list below. One action per reply, and at most ${MAX_TOOL_ROUNDS} per run. You then get its result and answer again.`,
+            `To act, end your reply with one block like this for each action, holding one JSON object from the list below. At most ${MAX_ACTIONS_PER_REPLY} blocks per reply, which run in order, and at most ${MAX_TOOL_ROUNDS} replies with actions per run. You then get the results and answer again.`,
             `\`\`\`${BOT_ACTION_FENCE}\n{"kind":"..."}\n\`\`\``,
             ...(apps.length === 0 ? [] : describeComposio(servers, apps)),
             ...included,
@@ -644,7 +743,8 @@ export class ChatActionBridge {
       return createNativeToolset([
         ...(ids.length === 0 ? [] : [webWatchTool(ids)]),
         ...nativeMcpTools(this.listRoutineTools(routine)),
-        ...(this.deps.context.store.listPages(bot.id).length === 0 ? [] : [PAGE_TOOL])
+        ...(this.deps.context.store.listPages(bot.id).length === 0 ? [] : [PAGE_TOOL]),
+        ...DAILY_TOOLS.filter(({ definition }) => definition.name !== "watch_create")
       ]);
     }
     const isHelping = collaborationDepth >= MAX_COLLABORATION_DEPTH;
@@ -659,6 +759,7 @@ export class ChatActionBridge {
             ...(this.describeSandbox(bot).length === 0 ? [] : [SANDBOX_TOOL]),
             routineTool(this.listReadSources(bot)),
             ...ROUTINE_MANAGEMENT_TOOLS,
+            ...DAILY_TOOLS,
             PAGE_CREATE_TOOL,
             ...(this.deps.context.store.listPages(bot.id).length === 0 ? [] : [PAGE_TOOL])
           ]),
@@ -691,7 +792,7 @@ export class ChatActionBridge {
       if (result.status !== "completed") {
         return { ...target, ...result };
       }
-      const text = isArtifactAction(action) || action.kind.startsWith("routine_")
+      const text = isArtifactAction(action) || JSON_RESULTS.has(action.kind)
         ? result.text
         : ((action.kind === "mcp" && !result.isError ? describeAppResult(action, result.text) : undefined) ??
           describeRawOutput(result.text));
@@ -746,7 +847,7 @@ export class ChatActionBridge {
         return;
       }
       isInside = isCallInScope(scope, server, tool, action.arguments);
-    } else if (action.kind !== "page_update" && action.kind !== "sandbox_exec") {
+    } else if (!ROUTINE_PROPOSALS.has(action.kind)) {
       throw new ControlPlaneError("forbidden", ROUTINE_ACTION_REFUSED);
     }
     if (!isInside) {
@@ -793,6 +894,12 @@ export class ChatActionBridge {
         return this.listRoutines(scope, identity, signal);
       case "routine_change":
         return this.changeRoutine(scope, action, identity, signal);
+      case "memory_save":
+        return this.saveMemory(scope, action, identity, signal);
+      case "watch_create":
+        return this.createWatch(scope, action, identity, signal);
+      case "web_fetch":
+        return this.fetchWeb(scope, action, identity, signal);
     }
   }
 
@@ -815,6 +922,12 @@ export class ChatActionBridge {
         return { kind, serverId: ROUTINES_SERVER_ID, toolName: "list", toolCallId };
       case "routine_change":
         return { kind, serverId: ROUTINES_SERVER_ID, toolName: "change", toolCallId };
+      case "memory_save":
+        return { kind, serverId: MEMORY_SERVER_ID, toolName: "save", toolCallId };
+      case "watch_create":
+        return { kind, serverId: WATCHES_SERVER_ID, toolName: "create", toolCallId };
+      case "web_fetch":
+        return { kind, serverId: WEB_SERVER_ID, toolName: "fetch", toolCallId };
       case "mermaid":
       case "plan":
       case "choice":
@@ -851,6 +964,10 @@ export class ChatActionBridge {
         return this.describeRoutine(bot, action);
       case "routine_change":
         return this.describeRoutineChange(bot, action);
+      case "watch_create":
+        return describeWatchCreation(bot, action);
+      case "web_fetch":
+        return describeFetch(action);
       default:
         return undefined;
     }
@@ -1410,6 +1527,125 @@ export class ChatActionBridge {
       );
     });
     return { status: "completed", toolClass: effect.toolClass, text };
+  }
+
+  private isOwnerLink(sessionId: string, url: string): boolean {
+    const link = canonicalLink(url);
+    return (
+      link !== undefined &&
+      this.deps.context.store
+        .listMessages(sessionId)
+        .some(({ role, content }) => role === "user" && listLinks(content).has(link))
+    );
+  }
+
+  private async saveMemory(
+    scope: BotActionScope,
+    action: Effect<"memory_save">,
+    { toolCallId }: ActionIdentity,
+    signal: AbortSignal | undefined
+  ): Promise<EffectResult> {
+    const { bot, sessionId, turnId, isAsked = false } = scope;
+    const correlation = { conversationId: sessionId, turnId, toolCallId };
+    if ((action.scope === "account") !== (action.key !== undefined)) {
+      throw new ControlPlaneError("invalid", "An account memory needs a key, and a bot memory takes none.");
+    }
+    const memory = { ...action, content: redactSecrets(action.content) };
+    await this.checkToolHooks({ ...scope, signal }, correlation, MEMORY_SERVER_ID, "save", "write", {
+      ...memory
+    });
+    assertNotAborted(signal, "The turn was cancelled before this was remembered.");
+    const { scope: memoryScope, key, content } = memory;
+    this.deps.context.store.transaction(() => {
+      this.deps.remember({ botId: bot.id, sessionId, isAsked }, memory);
+      this.deps.context.audit(
+        "tool_call",
+        correlation,
+        `Bot '${bot.id}' ${isAsked ? "saved" : "proposed"} a memory.`
+      );
+    });
+    const text = JSON.stringify(
+      parseInput(MemoryArtifactSchema, {
+        kind: "memory",
+        isSaved: isAsked,
+        scope: memoryScope,
+        ...(key === undefined ? {} : { key }),
+        content
+      })
+    );
+    return { status: "completed", toolClass: "write", text };
+  }
+
+  private async createWatch(
+    scope: BotActionScope,
+    action: Effect<"watch_create">,
+    identity: ActionIdentity,
+    signal: AbortSignal | undefined
+  ): Promise<EffectResult> {
+    const { context, createWatch } = this.deps;
+    const { bot, sessionId, turnId } = scope;
+    const effect = describeWatchCreation(bot, action);
+    const authorization = this.isOwnerLink(sessionId, action.url)
+      ? undefined
+      : this.authorize(scope, identity, effect);
+    if (authorization?.status === "approval_required") {
+      return authorization;
+    }
+    const correlation = { conversationId: sessionId, turnId, toolCallId: identity.toolCallId };
+    await this.checkToolHooks({ ...scope, signal }, correlation, WATCHES_SERVER_ID, "create", "write", {
+      ...effect.parameters
+    });
+    const text = context.store.transaction(() => {
+      assertNotAborted(signal, "The turn was cancelled before this watch was created.");
+      if (authorization !== undefined) {
+        this.spend(authorization, effect);
+      }
+      const { title, url, intervalMinutes } = action;
+      const watch = createWatch({ botId: bot.id, title, url, intervalMinutes });
+      context.audit("tool_call", correlation, `Bot '${bot.id}' created its watch '${watch.id}'.`);
+      return JSON.stringify(
+        parseInput(WatchArtifactSchema, {
+          kind: "watch",
+          watchId: watch.id,
+          title: redactSecrets(watch.title),
+          url: watch.url,
+          intervalMinutes: watch.intervalMinutes
+        })
+      );
+    });
+    return { status: "completed", toolClass: "write", text };
+  }
+
+  private async fetchWeb(
+    scope: BotActionScope,
+    action: Effect<"web_fetch">,
+    identity: ActionIdentity,
+    signal: AbortSignal | undefined
+  ): Promise<EffectResult> {
+    const { bot, sessionId, turnId } = scope;
+    const effect = describeFetch(action);
+    const link = String(effect.parameters["url"]);
+    const authorization = this.isOwnerLink(sessionId, link)
+      ? undefined
+      : this.authorize(scope, identity, effect);
+    if (authorization?.status === "approval_required") {
+      return authorization;
+    }
+    const correlation = { conversationId: sessionId, turnId, toolCallId: identity.toolCallId };
+    await this.checkToolHooks({ ...scope, signal }, correlation, WEB_SERVER_ID, "fetch", "read", {
+      ...effect.parameters
+    });
+    assertNotAborted(signal, "The turn was cancelled before this page was read.");
+    if (authorization !== undefined) {
+      this.spend(authorization, effect);
+    }
+    const page = await this.deps.readWeb(link, action.part, signal);
+    this.deps.context.audit(
+      "tool_call",
+      correlation,
+      `Bot '${bot.id}' read a page of '${new URL(link).host}'.`
+    );
+    return { status: "completed", toolClass: "read", text: JSON.stringify(page) };
   }
 
   private async checkWatch(

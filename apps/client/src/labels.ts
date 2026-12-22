@@ -37,7 +37,7 @@ const names: Readonly<Record<string, string>> = {
   healthy: "Responde", hibernated: "Dormida", high: "Mucho", in_progress: "En marcha", inference_hook: "Hook",
   inference_hook_change: "Cambio en un hook", ios_shortcut: "Atajo del iPhone", llm: "La hace el bot",
   long_term: "De siempre", low: "Poco", mail: "Correo", manual: "A mano", max: "Al máximo", mcp_server_change: "Cambio en una app",
-  tool_call: "Uso de una app", mcp_tool_call: "Uso de una app", medium: "Normal", memory_change: "Memoria", memory_proposal: "Propuesta de memoria",
+  tool_call: "Uso de una app", mcp_tool_call: "Uso de una app", medium: "Normal", memory_change: "Memoria", memory_proposal: "Propuesta de memoria", memory_save: "Memoria", watch_create: "Web vigilada", web_fetch: "Lee una web",
   minimal: "Lo mínimo", needs_reconciliation: "Por revisar", none: "Nada", page_create: "Página nueva",
   page_update: "Cambio en una página", pending: "Pendiente", pending_review: "Por revisar", policy_blocked: "No permitido",
   post_response: "Tras contestar", pre_model: "Antes de pensar", pre_tool: "Antes de usar una app", preference: "Preferencia",
@@ -96,6 +96,7 @@ const reasons: readonly (readonly [RegExp, string])[] = [
   [/^Page buttons require explicit per-action approval/, "Los botones de un panel te preguntan cada vez."],
   [/^Routine changes require explicit per-action approval/, "Los cambios en las rutinas te preguntan siempre."],
   [/^A routine always asks before it changes something\.$/, "Una rutina te pregunta siempre antes de cambiar algo."],
+  [/^Links that the owner did not write/, "Ese enlace no lo escribiste tú, por eso te pregunta."],
   [/^Matched ask_first rule/, "Pediste que te preguntara antes de esto."]
 ];
 

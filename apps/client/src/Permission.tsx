@@ -1,4 +1,6 @@
-import { useMemo } from "react";
+import { useMemo, useRef, useState } from "react";
+import { applyEdits, ApprovalFields, editableData } from "./ApprovalEditor.js";
+import { linkApproval, LinkRequest } from "./DailyCards.js";
 import type { ApprovalUserAction, PendingApprovalRecord } from "@requena-bots/shared";
 import {
   ApprovalPreview, composioApproval, directApproval, DirectPreview, executionTarget, isExecution, requestJson, RequestHeading, RequestScroll, visibleText
@@ -30,7 +32,11 @@ export function Approval({ record, workspace: w, signed = false }: {
   const direct = useMemo(() => directApproval(record), [record]);
   const routine = useMemo(() => routineApproval(record), [record]);
   const change = useMemo(() => routineChange(record), [record]);
-  const asked = routine ?? change;
+  const link = useMemo(() => linkApproval(record), [record]);
+  const asked = routine ?? change ?? link;
+  const editable = useMemo(() => w.api ? editableData(record) : undefined, [record, w.api]);
+  const [editing, edit] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
   const garbled = record.actionKey.startsWith("routine.") && !asked;
   const execution = isExecution(record);
   const showRecord = w.api || execution;
@@ -39,10 +45,14 @@ export function Approval({ record, workspace: w, signed = false }: {
     w.sessions.some((session) => session.id === record.sessionId && session.sessionKind === "chat");
   const blocked = w.deciding || w.busy;
   function decide(action: ApprovalUserAction) {
-    void w.decide(record, action).catch((error: unknown) => w.setError(describe(error)));
+    void (async () => {
+      const written = editing && editable && form.current && action !== "deny" ? applyEdits(editable, new FormData(form.current)) : editable;
+      const target = written && written !== editable ? await w.editApproval(record, written) : record;
+      await w.decide(target, action);
+    })().catch((error: unknown) => w.setError(describe(error)));
   }
   const content = <>
-    {preview ? <ApprovalPreview preview={preview} /> : routine ? <RoutineRequest routine={routine} /> : change ? <RoutineChangeRequest change={change} /> : direct ? <>
+    {preview ? <ApprovalPreview preview={preview} /> : routine ? <RoutineRequest routine={routine} /> : change ? <RoutineChangeRequest change={change} /> : link ? <LinkRequest link={link} /> : direct ? <>
       <div className="request-heading"><direct.Icon aria-hidden="true" /><h3>{visibleText(direct.title)}</h3></div>
       <DirectPreview request={direct} />
     </> :
@@ -68,14 +78,18 @@ export function Approval({ record, workspace: w, signed = false }: {
       </div>}
       {execution && (single ? <RequestHeading tool={single} /> : preview ? <h3>{preview.tools.length} acciones en tus apps</h3> :
         <small className="permission-warn">Destino sin comprobar · {source}</small>)}
-      {asked && <small className="permission-kind">{change ? CHANGES[change.change].ask : "Rutina nueva"}</small>}
+      {asked && <small className="permission-kind">{change ? CHANGES[change.change].ask : link ? link.title : "Rutina nueva"}</small>}
       {garbled && <small className="permission-warn">No está bien escrita. Mira los detalles antes de decidir.</small>}
-      {execution || asked ? <RequestScroll>{content}</RequestScroll> : content}
+      {editing && editable ? <RequestScroll><form className="stack approval-form" ref={form} onSubmit={(event) => event.preventDefault()}>
+        <ApprovalFields data={editable} />
+      </form></RequestScroll> : execution || asked ? <RequestScroll>{content}</RequestScroll> : content}
       <HoldButton disabled={blocked || !canDecide(record, "allow_once")} onHeld={() => decide("allow_once")}>
-        {saving ? "Guardando" : "Mantén para permitir"}
+        {saving ? "Guardando" : editing ? "Mantén para permitir con tus cambios" : "Mantén para permitir"}
       </HoldButton>
       <div className="permission-more">
-        {canDecide(record, "always_allow") && (
+        {editable && canDecide(record, "allow_once") && <button type="button" className="link" aria-pressed={editing} disabled={blocked}
+          onClick={() => edit(!editing)}>{editing ? "Dejarlo como estaba" : "Cambiar antes"}</button>}
+        {!editing && canDecide(record, "always_allow") && (
           <SplitButton tone="plain" disabled={blocked} question="¿Permitirlo siempre?" yes="Sí, siempre" no="No"
             onConfirm={() => decide("always_allow")}>Permitir siempre</SplitButton>
         )}

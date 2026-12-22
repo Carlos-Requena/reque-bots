@@ -31,6 +31,7 @@ import {
   ChatStreamEventSchema,
   DEFAULT_OWNER_USER,
   DecideApprovalRequestSchema,
+  EditApprovalBodySchema,
   describePerActionApproval,
   isApprovalActionAllowed,
   IsoTimestampSchema,
@@ -677,6 +678,10 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
         )
       );
     },
+    editApproval: async (record: PendingApprovalRecord, data: Record<string, unknown>) =>
+      PendingApprovalRecordSchema.parse(
+        await json("approvals/" + segment(record.id) + "/edit", "POST", EditApprovalBodySchema.parse({ data }))
+      ),
     audit: async () => AuditLogRecordSchema.array().parse(field(await json("audit"), "events")),
     csv: () => request("audit?format=csv", (response) => response.blob())
   };

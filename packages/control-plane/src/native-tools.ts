@@ -1,5 +1,6 @@
 import {
   BotActionSchema,
+  BotMemoryCategorySchema,
   ClockRepeatSchema,
   RoutineChangeSchema,
   GeneratedFileFormatSchema,
@@ -253,6 +254,49 @@ export function routineTool(sources: readonly string[]): NativeTool {
     )
   );
 }
+
+/** Remembers something, watches a page, and reads a link. */
+export const DAILY_TOOLS: readonly NativeTool[] = [
+  builtIn(
+    "memory_save",
+    "memory_save",
+    "Remember something lasting about the owner: a preference, a rule, or a fact. Saved at once if the owner just asked, and otherwise proposed to them.",
+    object(
+      {
+        content: text("One short self-contained sentence, in the owner's language."),
+        scope: { type: "string", enum: ["bot", "account"], description: "account if every bot should know it." },
+        key: text("Only for account: short name of the fact, such as city."),
+        category: { type: "string", enum: BotMemoryCategorySchema.options, description: "Kind of note." }
+      },
+      ["content"]
+    )
+  ),
+  builtIn(
+    "watch_create",
+    "watch_create",
+    "Watch a public page and tell the owner when it changes. A link that the owner did not write waits for their approval.",
+    object(
+      {
+        title: text("Short plain-text name."),
+        url: text("Full https:// address."),
+        intervalMinutes: { type: "integer", minimum: 5, description: "How often to check. Defaults to 60." }
+      },
+      ["title", "url"]
+    )
+  ),
+  builtIn(
+    "web_fetch",
+    "web_fetch",
+    "Read a public web page as text. A link that the owner did not write waits for their approval.",
+    object(
+      {
+        url: text("Exact address, as the owner wrote it."),
+        part: { type: "integer", minimum: 1, description: "Part of a long page. Defaults to 1." }
+      },
+      ["url"]
+    )
+  )
+];
 
 /** Lists, pauses, resumes, and deletes the routines of the bot. */
 export const ROUTINE_MANAGEMENT_TOOLS: readonly NativeTool[] = [

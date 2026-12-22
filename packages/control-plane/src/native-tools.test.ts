@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { MAX_TOOL_ARGUMENT_BYTES, ProviderRegistry } from "@requena-bots/providers";
 import {
   BotActionSchema,
+  MAX_TOOL_ROUNDS,
   ChatStreamEventSchema,
   MAX_GENERATED_FILE_CONTENT_CHARS,
   type ChatStreamEvent,
@@ -14,7 +15,7 @@ import {
   type ToolResultEvent
 } from "@requena-bots/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parseBotAction } from "./chat-bridge.js";
+import { parseBotActions } from "./chat-bridge.js";
 import { DurableControlPlane, type McpTransportRequest } from "./index.js";
 import {
   ARTIFACT_TOOLS,
@@ -259,7 +260,7 @@ describe("native tool definitions", () => {
 });
 
 describe("native tool calls in a chat", () => {
-  it("offers tools to an HTTP endpoint and runs an empty-text call as one action", async () => {
+  it("offers tools to an HTTP endpoint and runs the calls of an empty text in order", async () => {
     const controlPlane = open();
     connect(controlPlane);
     controlPlane.registerMcpServer(LINEAR);
@@ -269,7 +270,7 @@ describe("native tool calls in a chat", () => {
       { text: "One issue." }
     ];
     const events = await send(controlPlane, id);
-    expect(types(events)).toEqual(["turn_started", "tool_result", "text_delta", "turn_completed"]);
+    expect(types(events)).toEqual(["turn_started", "tool_result", "tool_result", "text_delta", "turn_completed"]);
     expect(toolNames(sent[0])).toEqual([
       "ui_mermaid",
       "ui_plan",
@@ -280,17 +281,20 @@ describe("native tool calls in a chat", () => {
       "routine_create",
       "routine_list",
       "routine_change",
+      "memory_save",
+      "watch_create",
+      "web_fetch",
       "page_create",
       "mcp_0_linear_list_issues",
       "mcp_1_linear_create_issue"
     ]);
-    expect(results(events)).toMatchObject([{ kind: "mcp", toolName: "list_issues", status: "completed" }]);
+    expect(results(events)).toMatchObject([{ kind: "mcp", toolName: "list_issues", status: "completed" }, { kind: "plan" }]);
     expect(toolCalls).toMatchObject([{ toolName: "list_issues", arguments: { limit: 2 } }]);
     expect(sent[1]?.messages[0]?.content).toContain("ENG-1 Login bug");
     const [, asked] = controlPlane.getSession(id).messages;
-    expect(parseBotAction(asked?.content ?? "")).toMatchObject({
+    expect(parseBotActions(asked?.content ?? "")).toMatchObject({
       kind: "action",
-      action: { kind: "mcp", toolName: "list_issues" }
+      actions: [{ kind: "mcp", toolName: "list_issues" }, { kind: "plan" }]
     });
   });
 
@@ -459,8 +463,8 @@ describe("native tool calls in a chat", () => {
     expect(results(events)).toMatchObject([{ kind: "mcp", status: "completed" }]);
     expect(toolCalls).toMatchObject([{ arguments: { query: SECRET, limit: 2 } }]);
     const { messages } = controlPlane.getSession(id);
-    expect(parseBotAction(messages[1]?.content ?? "")).toMatchObject({
-      action: { kind: "mcp", arguments: { query: "[REDACTED]", limit: 2 } }
+    expect(parseBotActions(messages[1]?.content ?? "")).toMatchObject({
+      actions: [{ kind: "mcp", arguments: { query: "[REDACTED]", limit: 2 } }]
     });
     expect(sent).toHaveLength(2);
     expect(JSON.stringify([messages, events, sent])).not.toContain(SECRET);
@@ -509,10 +513,10 @@ describe("native tool calls in a chat", () => {
     const controlPlane = open();
     connect(controlPlane);
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });
-    nativeReplies = Array.from({ length: 7 }, () => ({ text: "x", calls: [["ui_plan", PLAN]] as const }));
-    expect(results(await send(controlPlane, id))).toHaveLength(6);
+    nativeReplies = Array.from({ length: MAX_TOOL_ROUNDS + 1 }, () => ({ text: "x", calls: [["ui_plan", PLAN]] as const }));
+    expect(results(await send(controlPlane, id))).toHaveLength(MAX_TOOL_ROUNDS);
     expect(sent.map((body) => toolNames(body).length > 0)).toEqual([
-      ...Array.from({ length: 6 }, () => true),
+      ...Array.from({ length: MAX_TOOL_ROUNDS }, () => true),
       false
     ]);
 

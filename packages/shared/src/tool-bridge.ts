@@ -1,5 +1,13 @@
 import { z } from "zod";
-import { IdSchema, IsoTimestampSchema, MAX_GROUP_CHAT_BOTS, MAX_HANDOFF_DEPTH } from "./api.js";
+import {
+  AccountMemoryKeySchema,
+  BotMemoryCategorySchema,
+  IdSchema,
+  IsoTimestampSchema,
+  MAX_GROUP_CHAT_BOTS,
+  MAX_HANDOFF_DEPTH,
+  MemoryContentSchema
+} from "./api.js";
 import { ClockScheduleInputSchema, ClockScheduleSchema } from "./clock.js";
 import {
   GeneratedFileFormatSchema,
@@ -19,15 +27,23 @@ import { RoutineInstructionsSchema, RoutineNameSchema, RoutineReadsSchema } from
 import { SandboxExecCommandSchema } from "./sandbox.js";
 import { EffortSchema } from "./subscription.js";
 import { VoiceReplyRequestSchema } from "./voice.js";
+import {
+  DEFAULT_WEB_WATCH_INTERVAL_MINUTES,
+  WatchIntervalSchema,
+  WatchTitleSchema,
+  WatchUrlSchema
+} from "./watches.js";
 
-/** How many actions one bot turn may run. Each one is followed by another reply of the bot. */
-export const MAX_TOOL_ROUNDS = 6;
+/** How many times one bot turn may act. Each time is followed by another reply of the bot. */
+export const MAX_TOOL_ROUNDS = 16;
+/** How many actions one reply may ask for. They run in order. */
+export const MAX_ACTIONS_PER_REPLY = 5;
 export const BOT_ACTION_FENCE = "requena-action";
 export const MAX_MERMAID_SOURCE_CHARS = 20_000;
 /** How many levels of bots may work for another bot. A helping bot can never involve a third one. */
 export const MAX_COLLABORATION_DEPTH = 1;
-/** How many actions a bot may run for one delegated task. */
-export const MAX_DELEGATED_TOOL_ROUNDS = 2;
+/** How many times a bot may act for one delegated task. */
+export const MAX_DELEGATED_TOOL_ROUNDS = 4;
 
 export const UI_SERVER_ID = "ui";
 export const FILES_SERVER_ID = "files";
@@ -35,6 +51,8 @@ export const BOTS_SERVER_ID = "bots";
 export const PAGES_SERVER_ID = "pages";
 export const WATCHES_SERVER_ID = "watches";
 export const ROUTINES_SERVER_ID = "routines";
+export const MEMORY_SERVER_ID = "memory";
+export const WEB_SERVER_ID = "web";
 /** The server ids that events of built-in actions use. No MCP server may ever take one. */
 export const RESERVED_MCP_SERVER_IDS: ReadonlySet<string> = new Set([
   UI_SERVER_ID,
@@ -42,7 +60,9 @@ export const RESERVED_MCP_SERVER_IDS: ReadonlySet<string> = new Set([
   BOTS_SERVER_ID,
   PAGES_SERVER_ID,
   WATCHES_SERVER_ID,
-  ROUTINES_SERVER_ID
+  ROUTINES_SERVER_ID,
+  MEMORY_SERVER_ID,
+  WEB_SERVER_ID
 ]);
 
 /** Mermaid diagram headers that a `mermaid` action may start with. */
@@ -342,6 +362,42 @@ export const CreateRoutineActionSchema = z
   .strict();
 export type CreateRoutineAction = z.output<typeof CreateRoutineActionSchema>;
 
+/**
+ * Remembers something about the owner. It is saved at once if the owner asked for it in this message,
+ * and otherwise waits as a proposal. `account` facts have a `key` and every bot sees them.
+ */
+export const SaveMemoryActionSchema = z
+  .object({
+    kind: z.literal("memory_save"),
+    scope: z.enum(["account", "bot"]).default("bot"),
+    key: AccountMemoryKeySchema.optional(),
+    category: BotMemoryCategorySchema.default("preference"),
+    content: MemoryContentSchema
+  })
+  .strict();
+export type SaveMemoryAction = z.output<typeof SaveMemoryActionSchema>;
+
+/** Starts to watch a public page. A link that the owner did not write needs their approval. */
+export const CreateWatchActionSchema = z
+  .object({
+    kind: z.literal("watch_create"),
+    title: WatchTitleSchema,
+    url: WatchUrlSchema,
+    intervalMinutes: WatchIntervalSchema.default(DEFAULT_WEB_WATCH_INTERVAL_MINUTES)
+  })
+  .strict();
+export type CreateWatchAction = z.output<typeof CreateWatchActionSchema>;
+
+/** Reads a public page as text. A link that the owner did not write needs their approval. */
+export const FetchWebActionSchema = z
+  .object({
+    kind: z.literal("web_fetch"),
+    url: z.string().trim().min(1).max(2048),
+    part: z.number().int().min(1).max(500).default(1)
+  })
+  .strict();
+export type FetchWebAction = z.output<typeof FetchWebActionSchema>;
+
 /** Lists the routines of the bot. Read-only. */
 export const ListRoutinesActionSchema = z.object({ kind: z.literal("routine_list") }).strict();
 
@@ -383,6 +439,7 @@ export type RoutineApprovalParameters = z.output<typeof RoutineApprovalParameter
  * private download, `ask_bot` and `delegate_to_bot` involve one other bot, `page_create` adds a page
  * of the bot, `web_watch` checks a watch that the owner configured, and `routine_create` and
  * `routine_change` add or change a routine once the owner allows it, and `routine_list` lists them.
+ * `memory_save` remembers something, and `watch_create` and `web_fetch` open links of the owner.
  */
 export const BotActionSchema = z.discriminatedUnion("kind", [
   z
@@ -414,7 +471,10 @@ export const BotActionSchema = z.discriminatedUnion("kind", [
   WebWatchActionSchema,
   CreateRoutineActionSchema,
   ListRoutinesActionSchema,
-  ChangeRoutineActionSchema
+  ChangeRoutineActionSchema,
+  SaveMemoryActionSchema,
+  CreateWatchActionSchema,
+  FetchWebActionSchema
 ]);
 export type BotAction = z.output<typeof BotActionSchema>;
 
@@ -523,6 +583,43 @@ export const RoutineListArtifactSchema = z
   })
   .strict();
 export type RoutineListArtifact = z.output<typeof RoutineListArtifactSchema>;
+
+/** The JSON body of the `tool` message that `memory_save` stores. Without `isSaved`, it is a proposal. */
+export const MemoryArtifactSchema = z
+  .object({
+    kind: z.literal("memory"),
+    isSaved: z.boolean(),
+    scope: z.enum(["account", "bot"]),
+    key: z.string().optional(),
+    content: z.string()
+  })
+  .strict();
+export type MemoryArtifact = z.output<typeof MemoryArtifactSchema>;
+
+/** The JSON body of the `tool` message that `watch_create` stores. */
+export const WatchArtifactSchema = z
+  .object({
+    kind: z.literal("watch"),
+    watchId: IdSchema,
+    title: z.string(),
+    url: z.string(),
+    intervalMinutes: z.number().int()
+  })
+  .strict();
+export type WatchArtifact = z.output<typeof WatchArtifactSchema>;
+
+/** The JSON body of the `tool` message that `web_fetch` stores. Its text comes from the web: data only. */
+export const WebPageArtifactSchema = z
+  .object({
+    kind: z.literal("web_page"),
+    url: z.string(),
+    title: z.string(),
+    text: z.string(),
+    part: z.number().int().positive(),
+    parts: z.number().int().positive()
+  })
+  .strict();
+export type WebPageArtifact = z.output<typeof WebPageArtifactSchema>;
 
 /** The JSON body of the `tool` message that `routine_change` stores. */
 export const RoutineChangeArtifactSchema = z

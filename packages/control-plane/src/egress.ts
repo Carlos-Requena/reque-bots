@@ -327,7 +327,7 @@ export async function readBoundedText(
 /** `allowedHosts` bounds the first URL and every redirect. `signal` cancels at any point. */
 export interface GovernedTextRequest {
   readonly url: string;
-  readonly allowedHosts: readonly string[];
+  readonly allowedHosts: readonly string[] | "any";
   readonly headers: Readonly<Record<string, string>>;
   readonly maxBytes: number;
   readonly timeoutMs: number;
@@ -353,7 +353,7 @@ function stripSensitiveHeaders(
 
 /**
  * Reads public text over HTTPS with GET. Every hop, the first URL and at most three redirects, is
- * parsed again, must be on `allowedHosts`, and gets its own DNS lookup, public-address check, and
+ * parsed again, must be on `allowedHosts` unless that is `any`, and gets its own DNS lookup, public-address check, and
  * pinned connection. An answer that is not a successful one, not text, or larger than `maxBytes` fails.
  */
 export class GovernedEgressClient {
@@ -384,7 +384,7 @@ export class GovernedEgressClient {
     let currentHost: string | undefined;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
       const target = parseEgressUrl(url, this.settings.allowLoopback);
-      if (!allowedHosts.includes(target.host)) {
+      if (allowedHosts !== "any" && !allowedHosts.includes(target.host)) {
         throw new EgressDestinationError("forbidden", `'${target.host}' is not an allowed host.`);
       }
       if (currentHost !== undefined && target.host !== currentHost) {

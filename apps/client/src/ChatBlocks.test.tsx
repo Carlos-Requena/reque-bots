@@ -101,8 +101,8 @@ describe("interactive chat transcript", () => {
     const html = render(conversation(thread.session, [reply, card]));
     expect(html).toContain('class="' + kind + '-card"');
     expect(html).not.toMatch(/turn-footer|requena-action|1 paso/);
-    const extra = { ...reply, content: fence + "\n" + action("ignored") };
-    expect(render(conversation(thread.session, [extra, card]))).not.toMatch(/turn-footer|ignored/);
+    const extra = { ...reply, content: fence + "\n```requena-action\n{}\n```" };
+    expect(render(conversation(thread.session, [extra, card]))).not.toMatch(/turn-footer/);
   });
   it("keeps the last snapshot in place, counts completed steps and labels all statuses", () => {
     const { session } = sampleConversation().thread;
@@ -161,12 +161,12 @@ describe("interactive chat transcript", () => {
     expect(html).toContain("Mio plan");
     expect(html).toContain("Azusa plan");
   });
-  it("counts only the first valid action per reply and skips already displayed card output", () => {
+  it("counts every valid action of a reply and skips already displayed card output", () => {
     const { thread } = sampleConversation();
     const choice = thread.messages.find((m) => m.content.startsWith("Result of ui.choice"));
     if (!choice) throw new Error("Missing choice");
     const ask = localMessage(thread.session.id, [
-      "```requena-action\n{}\n```", action("list"), action("ignored")
+      "```requena-action\n{}\n```", action("list"), action("second")
     ].join("\n"), "azusa");
     const tool = {
       ...localMessage(thread.session.id, "Plain output"), role: "tool" as const, turnId: ask.turnId
@@ -176,12 +176,11 @@ describe("interactive chat transcript", () => {
       { ...localMessage(thread.session.id, "Hecha", "azusa"), turnId: ask.turnId }
     ]));
     const footer = html.split('class="turn-footer"')[1];
-    expect(footer).toContain("1 paso");
-    expect(footer).not.toContain("pasos");
+    expect(footer).toContain("2 pasos");
     expect(footer).toContain("Plain output");
     expect(footer).toContain("list");
-    expect(footer).not.toMatch(/ignored|ui.choice|Blog y novedades/);
-    expect(footer?.match(/requena-action/g)).toHaveLength(1);
+    expect(footer).not.toMatch(/ui.choice|Blog y novedades/);
+    expect(footer?.match(/requena-action/g)).toHaveLength(2);
     expect(html).toContain('class="choice-card"');
   });
   it("combines two handoffs and counts three actual speakers in one strip", () => {

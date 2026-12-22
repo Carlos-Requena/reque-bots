@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
+  MAX_TOOL_ROUNDS,
   RoutineArtifactSchema,
   type ChatStreamEvent,
   type CreateMcpServerRequest,
@@ -492,11 +493,11 @@ describe("a routine turn", () => {
   it("fails instead of showing an action block as its summary", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
-    replies = Array.from({ length: 7 }, () => linear("list_issues"));
+    replies = Array.from({ length: MAX_TOOL_ROUNDS + 1 }, () => linear("list_issues"));
     const run = await controlPlane.testRoutine(createRoutine(controlPlane));
     expect(run).toMatchObject({ status: "failed", error: "The bot finished without a summary." });
     expect(controlPlane.listNotifications()).toEqual([]);
-    expect(toolCalls).toHaveLength(6);
+    expect(toolCalls).toHaveLength(MAX_TOOL_ROUNDS);
   });
 });
 
