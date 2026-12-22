@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { CornerDownRight } from "lucide-react";
 import type { PageBlock } from "@requena-bots/shared";
-import { cellOf, groupRows, shapeTable, toneOf, type Column, type TableShape } from "./tableShape.js";
+import { cellOf, groupRows, levelTitle, shapeTable, toneOf, unitOf, type Column, type TableShape } from "./tableShape.js";
 
 type Table = Extract<PageBlock, { kind: "table" }>;
 
@@ -18,7 +18,8 @@ function Initial({ name }: { name: string }) {
 
 function Value({ row, column }: { row: readonly string[]; column: Column }) {
   const value = cellOf(row, column);
-  return <><span className="sr-only">{column.name}: </span>{value}{column.unit && value && !value.includes(column.unit) && " " + column.unit}</>;
+  const unit = unitOf(column, value);
+  return <><span className="sr-only">{column.name}: </span>{value}{unit && " " + unit}</>;
 }
 
 function Row({ row, shape }: { row: readonly string[]; shape: TableShape }) {
@@ -30,16 +31,17 @@ function Row({ row, shape }: { row: readonly string[]; shape: TableShape }) {
     <li className="row-card" data-who={!!who}>
       {who && <Initial name={cellOf(row, who) || cellOf(row, title)} />}
       <div className="row-main">
+        {isRanked && has(level) && <span className="sr-only"><Value row={row} column={level} />. </span>}
         {has(who) && <span className="row-who" dir="auto"><Value row={row} column={who} /></span>}
         <b dir="auto">{cellOf(row, title) ? <Value row={row} column={title} /> : "Sin " + title.name.toLocaleLowerCase("es")}</b>
         {(shownFacts.length > 0 || tag) && <div className="row-facts">
           {tag && level && <span className="row-tag" data-tone={toneOf(cellOf(row, level))}><Value row={row} column={level} /></span>}
-          {shownFacts.map((column) => <span key={column.index}>{column.name && <small>{column.name}</small>} {cellOf(row, column)}{column.unit && " " + column.unit}</span>)}
+          {shownFacts.map((column) => <span key={column.index}>{column.name && <small>{column.name}</small>} {cellOf(row, column)}</span>)}
         </div>}
       </div>
       {(has(when) || has(amount)) && <div className="row-side">
         {has(amount) && <strong><Value row={row} column={amount} /></strong>}
-        {has(when) && <time><Value row={row} column={when} /></time>}
+        {has(when) && <small><Value row={row} column={when} /></small>}
       </div>}
       {(has(next) || notes.some(has)) && <div className="row-more">
         {has(next) && <p className="row-next" dir="auto"><CornerDownRight aria-hidden="true" /><span><Value row={row} column={next} /></span></p>}
@@ -54,7 +56,7 @@ function RowList({ block, shape }: { block: Table; shape: TableShape }) {
     {block.title && <h3>{block.title}</h3>}
     {groupRows(block.rows, shape).map(({ level, rows }) => (
       <section key={level}>
-        {shape.isRanked && <h4 data-tone={toneOf(level)}><i />{level ? shape.level?.name + " " + level.toLocaleLowerCase("es") : "Sin " + shape.level?.name.toLocaleLowerCase("es")}<small>{rows.length}</small></h4>}
+        {shape.isRanked && <h4 data-tone={toneOf(level)}><i />{shape.level && levelTitle(shape.level, level)}<small>{rows.length}</small></h4>}
         <ul>{rows.map((row, index) => <Row key={index} row={row} shape={shape} />)}</ul>
       </section>
     ))}

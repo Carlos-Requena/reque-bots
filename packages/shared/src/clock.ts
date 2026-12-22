@@ -13,19 +13,37 @@ function isTimeZone(value: string): boolean {
   }
 }
 
-/** `weekdays` is Monday to Friday. */
-export const ClockRepeatSchema = z.enum(["daily", "weekdays", "once"]);
+/** `weekdays` is Monday to Friday, and `weekly` runs on the chosen `days`. */
+export const ClockRepeatSchema = z.enum(["daily", "weekdays", "weekly", "once"]);
 export type ClockRepeat = z.infer<typeof ClockRepeatSchema>;
+
+/** Days of the week from 1, Monday, to 7, Sunday, in order and without repeats. */
+export const ClockDaysSchema = z
+  .array(z.number().int().min(1).max(DAYS_IN_A_WEEK))
+  .min(1)
+  .max(DAYS_IN_A_WEEK)
+  .refine((days) => days.every((day, index) => index === 0 || day > (days[index - 1] ?? 0)), {
+    message: "Days go from 1, Monday, to 7, Sunday, in order and without repeats."
+  });
 
 export const ClockFields = {
   time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, "Times look like 20:00."),
   repeat: ClockRepeatSchema,
   date: z.string().date().optional(),
+  days: ClockDaysSchema.optional(),
   timeZone: z.string().min(1).max(64).refine(isTimeZone, { message: "Unknown time zone." })
 } as const;
 
 export function checkClockDate(
-  { repeat, date }: { readonly repeat: ClockRepeat; readonly date?: string | undefined },
+  {
+    repeat,
+    date,
+    days
+  }: {
+    readonly repeat: ClockRepeat;
+    readonly date?: string | undefined;
+    readonly days?: readonly number[] | undefined;
+  },
   context: z.RefinementCtx
 ): void {
   if ((repeat === "once") !== (date !== undefined)) {
@@ -33,6 +51,13 @@ export function checkClockDate(
       code: z.ZodIssueCode.custom,
       path: ["date"],
       message: "'once' needs a date such as 2026-12-24, and other repeats take none."
+    });
+  }
+  if ((repeat === "weekly") !== (days !== undefined)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["days"],
+      message: "'weekly' needs its days from 1, Monday, to 7, Sunday, and other repeats take none."
     });
   }
 }
@@ -91,7 +116,7 @@ function toInstantMs(wallMs: number, timeZone: string): number {
  * later as the clock jumped, and a time that happens twice runs only the first time.
  */
 export function nextClockRun(
-  { time, repeat, date, timeZone }: ClockSchedule,
+  { time, repeat, date, days: weekDays, timeZone }: ClockSchedule,
   after: Date
 ): Date | undefined {
   const [hours = 0, minutes = 0] = time.split(":").map(Number);
@@ -103,7 +128,10 @@ export function nextClockRun(
       ? Array.from({ length: DAYS_IN_A_WEEK + 1 }, (_, index) => today + index * DAY_MS)
       : [Date.parse(`${date}T00:00:00.000Z`)];
   const next = days
-    .filter((day) => repeat !== "weekdays" || ![0, 6].includes(new Date(day).getUTCDay()))
+    .filter((day) => {
+      const weekDay = ((new Date(day).getUTCDay() + 6) % DAYS_IN_A_WEEK) + 1;
+      return repeat === "weekdays" ? weekDay <= 5 : (weekDays?.includes(weekDay) ?? true);
+    })
     .map((day) => toInstantMs(day + timeOfDayMs, timeZone))
     .find((instantMs) => instantMs > after.getTime());
   return next === undefined ? undefined : new Date(next);

@@ -17,6 +17,7 @@ import {
 import { rateLimit } from "./daemonClient.js";
 import { everyLabel } from "./Day.js";
 import { say, templateText } from "./labels.js";
+import { WEEK } from "./look/when.js";
 import { Reads } from "./RoutineCard.js";
 import { describe } from "./useWorkspace.js";
 import { dollOf, roleOf } from "./look/cast.js";
@@ -291,7 +292,7 @@ function ExecutionFields({ routine, run }: { routine: RoutineRecord | undefined;
   );
 }
 
-const repeats = { daily: "Todos los días", weekdays: "De lunes a viernes", once: "Una vez" };
+const repeats = { daily: "Todos los días", weekdays: "De lunes a viernes", weekly: "Los días que elijas", once: "Una vez" };
 
 function localDay(date: Date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
@@ -304,8 +305,10 @@ export function clockTrigger(data: FormData, now = new Date()) {
     kind: "clock" as const,
     time: text(data, "time").slice(0, 5),
     repeat,
-    ...(repeat === "once" ? { date: text(data, "date") } : {})
+    ...(repeat === "once" ? { date: text(data, "date") } : {}),
+    ...(repeat === "weekly" ? { days: data.getAll("days").map(Number) } : {})
   };
+  if (clock.days?.length === 0) throw new Error("Elige al menos un día.");
   if (!nextClockRun({ ...clock, timeZone: localTimeZone() }, now)) throw new Error("Ese día y esa hora ya han pasado.");
   return clock;
 }
@@ -326,6 +329,14 @@ function TimeFields() {
           ))}
         </select>
       </label>
+      {repeat === "weekly" && (
+        <div className="week-days" role="group" aria-label="Días">
+          {WEEK.map((day, index) => <label key={day}>
+            <input type="checkbox" name="days" value={index + 1} aria-label={day} defaultChecked={index === 0} />
+            <span aria-hidden="true">{day === "miércoles" ? "X" : day.charAt(0).toUpperCase()}</span>
+          </label>)}
+        </div>
+      )}
       {repeat === "once" && (
         <label>
           Día
@@ -602,7 +613,7 @@ export function Routines(props: ToolProps) {
                   </span>
                 )}
                 {r.executionMode !== "code" && <div className="row wrap routine-reads">
-                  <small>Puede leer: <Reads reads={r.reads} /></small>
+                  <small>Lee sin preguntar: <Reads reads={r.reads} /></small>
                   {r.reads && <Confirm label="Dejar que lea todo" onConfirm={() => run((api) => api.patchRoutine(r.id, { reads: null }))} />}
                 </div>}
                 {r.triggers.map((t) => (

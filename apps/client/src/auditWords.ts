@@ -44,9 +44,12 @@ const LINES: readonly (readonly [RegExp, Write])[] = [
   [/^The owner turned proactivity (on|off) for bot '([^']+)'\.$/, (state, bot) =>
     (state === "on" ? "Encendiste" : "Apagaste") + " la iniciativa de " + named(bot) + "."],
   [/^Created routine '[^']+' for bot '([^']+)'/, (bot) => "Rutina nueva de " + named(bot) + "."],
-  [/^Added clock trigger '[^']+' to routine '[^']+': (daily|weekdays|once) at (\d\d:\d\d) \((.+)\)\.$/, (repeat, time, zone) =>
-    "Rutina puesta " + (repeat === "daily" ? "todos los días" : repeat === "weekdays" ? "de lunes a viernes" : "una vez") + " a las " + time + " (" + zone + ")."],
+  [/^Added clock trigger '[^']+' to routine '[^']+': (daily|weekdays|weekly|once) at (\d\d:\d\d) \((.+)\)\.$/, (repeat, time, zone) =>
+    "Rutina puesta " + (repeat === "daily" ? "todos los días" : repeat === "weekdays" ? "de lunes a viernes" : repeat === "weekly" ? "algunos días" : "una vez") + " a las " + time + " (" + zone + ")."],
   [/^Bot '([^']+)' created its routine '[^']+'\.$/, (bot) => named(bot) + " creó una rutina con tu permiso."],
+  [/^Bot '([^']+)' listed its routines\.$/, (bot) => named(bot) + " miró sus rutinas."],
+  [/^Bot '([^']+)' changed its routine '[^']+': (pause|resume|delete)\.$/, (bot, change) =>
+    named(bot) + (change === "pause" ? " pausó" : change === "resume" ? " encendió" : " borró") + " una rutina con tu permiso."],
   [/^Updated bot '([^']+)': /, (bot) => "Cambiaste a " + named(bot) + "."],
   [/^Registered MCP server '([^']+)'/, (server) => "Se añadió el servidor " + server + "."]
 ];

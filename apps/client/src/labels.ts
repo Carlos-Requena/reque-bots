@@ -8,6 +8,16 @@ export function findingTitle({ kind, title }: { kind: string; title: string }) {
   return kind === "routine" ? title.replace(/^Routine: (?=\S)/, "") : title;
 }
 
+const bodies: Readonly<Record<string, string>> = {
+  "Done with your permission.": "Hecho, con tu permiso.",
+  "Allowed, but it could not be done.": "Lo permitiste, pero no se ha podido hacer. Mira el motivo en su chat."
+};
+
+/** The text of something found. The daemon writes its own short sentences in English. */
+export function findingBody(body: string) {
+  return own(bodies, body) ?? body;
+}
+
 const names: Readonly<Record<string, string>> = {
   angry: "Enfadada", annoyed: "Molesta", bored: "Aburrida", celebrate: "Celebra", cheer: "Anima", clap: "Aplaude",
   confused: "Confundida", cry: "Llora", curious: "Curiosa", excited: "Emocionada", explain: "Explica", furious: "Furiosa",
@@ -32,7 +42,7 @@ const names: Readonly<Record<string, string>> = {
   page_update: "Cambio en una página", pending: "Pendiente", pending_review: "Por revisar", policy_blocked: "No permitido",
   post_response: "Tras contestar", pre_model: "Antes de pensar", pre_tool: "Antes de usar una app", preference: "Preferencia",
   proactive: "Por iniciativa propia", proactive_check: "Iniciativa propia", proactivity: "Iniciativa propia",
-  provider_error: "Falla el modelo", read: "Solo mira", rejected: "Rechazado", routine: "Rutina", routine_create: "Rutina nueva", rule: "Norma",
+  provider_error: "Falla el modelo", read: "Solo mira", rejected: "Rechazado", routine: "Rutina", routine_create: "Rutina nueva", routine_change: "Cambio en una rutina", routine_list: "Sus rutinas", rule: "Norma",
   rule_change: "Cambio de permisos", running: "En marcha", sandbox_exec: "Comando en el ordenador",
   sandbox_lifecycle: "Zona del ordenador", schedule: "Horario", session_lifecycle: "Chat", shell_command: "Comando",
   skill_activated: "Habilidad", skipped: "Saltado", stopped: "Parada", succeeded: "Bien", system: "Sistema", team: "Equipo",
@@ -84,7 +94,8 @@ const reasons: readonly (readonly [RegExp, string])[] = [
   [/^Write or side-effecting tool requires explicit approval by default\.$/, "Cambia algo fuera de aquí, por eso te pregunta."],
   [/^Sandbox commands require explicit per-action approval/, "Ejecuta un programa en el ordenador, por eso te pregunta cada vez."],
   [/^Page buttons require explicit per-action approval/, "Los botones de un panel te preguntan cada vez."],
-  [/^New routines require explicit per-action approval/, "Una rutina nueva te pregunta siempre."],
+  [/^Routine changes require explicit per-action approval/, "Los cambios en las rutinas te preguntan siempre."],
+  [/^A routine always asks before it changes something\.$/, "Una rutina te pregunta siempre antes de cambiar algo."],
   [/^Matched ask_first rule/, "Pediste que te preguntara antes de esto."]
 ];
 

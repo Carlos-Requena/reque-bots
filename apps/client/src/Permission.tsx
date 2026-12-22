@@ -5,7 +5,7 @@ import {
 } from "./ApprovalPreview.js";
 import { canDecide } from "./daemonClient.js";
 import { own, reasonText } from "./labels.js";
-import { ROUTINE_ACTION, routineApproval, RoutineRequest } from "./RoutineCard.js";
+import { CHANGES, ROUTINE_ACTION, routineApproval, routineChange, RoutineChangeRequest, RoutineRequest } from "./RoutineCard.js";
 import { Face } from "./look/Face.js";
 import { HoldButton, SplitButton } from "./look/controls.js";
 import { roleOf, tintStyle } from "./look/cast.js";
@@ -13,7 +13,8 @@ import { describe, type Workspace } from "./useWorkspace.js";
 
 const plainActions: Readonly<Record<string, string>> = {
   "files.write": "Guardar un archivo", "sandbox.exec": "Ejecutar algo en el ordenador",
-  [ROUTINE_ACTION]: "Crear una rutina"
+  [ROUTINE_ACTION]: "Crear una rutina", "routine.pause": CHANGES.pause.ask, "routine.resume": CHANGES.resume.ask,
+  "routine.delete": CHANGES.delete.ask
 };
 
 /** A bot asks to do something. Holding the button allows it once. */
@@ -28,7 +29,9 @@ export function Approval({ record, workspace: w, signed = false }: {
   const single = preview?.tools.length === 1 ? preview.tools[0] : undefined;
   const direct = useMemo(() => directApproval(record), [record]);
   const routine = useMemo(() => routineApproval(record), [record]);
-  const garbled = record.actionKey === ROUTINE_ACTION && !routine;
+  const change = useMemo(() => routineChange(record), [record]);
+  const asked = routine ?? change;
+  const garbled = record.actionKey.startsWith("routine.") && !asked;
   const execution = isExecution(record);
   const showRecord = w.api || execution;
   const source = execution ? executionTarget(record) : visibleText(request ? request.serverId + " · " + request.toolName : name);
@@ -39,17 +42,17 @@ export function Approval({ record, workspace: w, signed = false }: {
     void w.decide(record, action).catch((error: unknown) => w.setError(describe(error)));
   }
   const content = <>
-    {preview ? <ApprovalPreview preview={preview} /> : routine ? <RoutineRequest routine={routine} /> : direct ? <>
+    {preview ? <ApprovalPreview preview={preview} /> : routine ? <RoutineRequest routine={routine} /> : change ? <RoutineChangeRequest change={change} /> : direct ? <>
       <div className="request-heading"><direct.Icon aria-hidden="true" /><h3>{visibleText(direct.title)}</h3></div>
       <DirectPreview request={direct} />
     </> :
       <h3>{visibleText(own(plainActions, record.actionKey) ?? (showRecord ? record.actionKey : record.reason))}</h3>}
-    {!routine && <p>{preview ? source : direct ? visibleText(direct.label + " · " + direct.host) :
+    {!asked && <p>{preview ? source : direct ? visibleText(direct.label + " · " + direct.host) :
       visibleText(showRecord ? reasonText(record.reason) : "Notas del lanzamiento · launch.md")}</p>}
     {showRecord && (
-      <details open={preview ? preview.warning : !routine && !direct?.trusted}>
+      <details open={preview ? preview.warning : !asked && !direct?.trusted}>
         <summary>Detalles técnicos</summary>
-        {(preview ?? routine ?? direct) && <small>{visibleText(record.reason)}</small>}
+        {(preview ?? asked ?? direct) && <small>{visibleText(record.reason)}</small>}
         <small>{visibleText(record.originatingUser)} · {record.isGroupChat ? "Sala" : "Chat directo"} · {visibleText(record.sessionId)}</small>
         <small>{visibleText(record.actionKey)}</small>
         <pre>{requestJson(record.parameters)}</pre>
@@ -65,9 +68,9 @@ export function Approval({ record, workspace: w, signed = false }: {
       </div>}
       {execution && (single ? <RequestHeading tool={single} /> : preview ? <h3>{preview.tools.length} acciones en tus apps</h3> :
         <small className="permission-warn">Destino sin comprobar · {source}</small>)}
-      {routine && <small className="permission-kind">Rutina nueva</small>}
+      {asked && <small className="permission-kind">{change ? CHANGES[change.change].ask : "Rutina nueva"}</small>}
       {garbled && <small className="permission-warn">No está bien escrita. Mira los detalles antes de decidir.</small>}
-      {execution || routine ? <RequestScroll>{content}</RequestScroll> : content}
+      {execution || asked ? <RequestScroll>{content}</RequestScroll> : content}
       <HoldButton disabled={blocked || !canDecide(record, "allow_once")} onHeld={() => decide("allow_once")}>
         {saving ? "Guardando" : "Mantén para permitir"}
       </HoldButton>
@@ -80,7 +83,7 @@ export function Approval({ record, workspace: w, signed = false }: {
       </div>
       {record.isGroupChat ? (
         <small>{canDecide(record, "deny") ? "En una sala no se puede permitir para siempre." : "Solo puede decidir quien empezó este turno."}</small>
-      ) : signed && resumes && <small>Al permitirlo, sigue con lo que estaba haciendo.</small>}
+      ) : record.isBackgroundRoutine ? <small>Lo propone una rutina. Si lo permites se hace, y el resultado sale en su chat.</small> : signed && resumes && <small>Al permitirlo, sigue con lo que estaba haciendo.</small>}
     </article>
   );
 }

@@ -3,7 +3,7 @@ import { Download, TriangleAlert } from "lucide-react";
 import type { PendingApprovalRecord } from "@requena-bots/shared";
 import { composioApproval, directApproval, visibleText } from "./ApprovalPreview.js";
 import { reasonText } from "./labels.js";
-import { routineApproval } from "./RoutineCard.js";
+import { CHANGES, routineApproval, routineChange } from "./RoutineCard.js";
 import type { Place } from "./Home.js";
 import { Doll, dollOf, roleOf } from "./look/cast.js";
 import type { Notice } from "./look/Island.js";
@@ -18,6 +18,8 @@ export function wishTitle(record: PendingApprovalRecord) {
   if (preview) return "Usar " + preview.summary;
   const routine = routineApproval(record);
   if (routine) return "Rutina nueva: " + visibleText(routine.name);
+  const change = routineChange(record);
+  if (change) return CHANGES[change.change].ask + ": " + visibleText(change.name);
   const direct = directApproval(record);
   if (direct) return visibleText(direct.label + ": " + direct.title);
   return visibleText(reasonText(record.reason) || record.actionKey);

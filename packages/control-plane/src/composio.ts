@@ -123,7 +123,7 @@ export function classifyMcpCall(
 
 /**
  * What a bot must know to reach the owner's apps through Composio without being told to. With
- * `onlyApps`, the bot can only read, and only those apps.
+ * `onlyApps`, the bot works without the owner and reads only those apps.
  */
 export function describeComposio(
   servers: readonly McpServerRecord[],
@@ -144,7 +144,7 @@ export function describeComposio(
   });
   if (onlyApps !== undefined) {
     return [
-      `Read ${onlyApps.map((app) => APP_CATALOG[app].name).join(", ")} through Composio with ${example}. Send no other keys and only app tools that read, or the call is refused. Find an unknown tool with COMPOSIO_SEARCH_TOOLS, and skip that step when this conversation already shows the tool and its arguments. Put reads of the same app in one call, and ask for only the items and fields you need.`
+      `Read ${onlyApps.map((app) => APP_CATALOG[app].name).join(", ")} through Composio with ${example}. Send no other keys. An app tool that sends or changes something does not run now: it waits for the owner in Today. Find an unknown tool with COMPOSIO_SEARCH_TOOLS, and skip that step when this conversation already shows the tool and its arguments. Put reads of the same app in one call, and ask for only the items and fields you need.`
     ];
   }
   return [

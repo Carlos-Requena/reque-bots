@@ -5,7 +5,7 @@ import { ChatMarkdown } from "./ChatMarkdown.js";
 import { stamp } from "./Controls.js";
 import { DayLine, dayMoments, RoutineList, useRoutines } from "./Day.js";
 import type { Place } from "./Home.js";
-import { findingTitle } from "./labels.js";
+import { findingBody, findingTitle } from "./labels.js";
 import type { Panel } from "./Menu.js";
 import { ChartView, ChecklistView, PageIcon, type ToggleItem } from "./PageBlocks.js";
 import { BlockView, refreshPanel } from "./Pages.js";
@@ -155,7 +155,7 @@ export function Today({ w, tea, openPage, browse, open, enter }: {
               return <article key={item.id} className="finding" data-unread={!item.read}>
                 <span className="menu-icon"><Icon /></span>
                 <span><b>{findingTitle(item)}</b>
-                  {item.kind === "routine" ? <span className="finding-text"><ChatMarkdown text={item.body} /></span> : <p>{item.body}</p>}
+                  {item.kind === "routine" ? <span className="finding-text"><ChatMarkdown text={findingBody(item.body)} /></span> : <p>{item.body}</p>}
                   <small>{label}, {shortWhen(item.createdAtIso)}</small>
                   {chat && <button type="button" className="link finding-chat" onClick={() => {
                     if (!item.read) read();

@@ -8,6 +8,7 @@ import {
   asSecurityZoneId,
   AuditLogRecordSchema,
   BotMemoryEntrySchema,
+  BotActionSchema,
   BotProfileSchema,
   CheckpointRecordSchema,
   GeneratedFileRecordSchema,
@@ -37,6 +38,7 @@ import {
   type ActionRecordingEvent,
   type ApprovalRule,
   type AuditLogRecord,
+  type BotAction,
   type BotMemoryEntry,
   type BotProfile,
   type CheckpointRecord,
@@ -741,7 +743,8 @@ CREATE TABLE clock_routine_triggers (
   watch_url TEXT,
   interval_minutes INTEGER,
   local_time TEXT,
-  repeat TEXT CHECK (repeat IN ('daily', 'weekdays', 'once')),
+  repeat TEXT CHECK (repeat IN ('daily', 'weekdays', 'weekly', 'once')),
+  week_days_json TEXT,
   local_date TEXT,
   time_zone TEXT,
   next_run_at_iso TEXT,
@@ -754,6 +757,7 @@ CREATE TABLE clock_routine_triggers (
   CHECK ((kind = 'clock') =
     (local_time IS NOT NULL AND repeat IS NOT NULL AND time_zone IS NOT NULL)),
   CHECK ((repeat IS 'once') = (local_date IS NOT NULL)),
+  CHECK ((repeat IS 'weekly') = (week_days_json IS NOT NULL)),
   CHECK (source IS NOT 'watch' OR
     (interval_minutes >= 15 AND next_run_at_iso IS NOT NULL AND watch_url IS NOT NULL))
 ) STRICT;
@@ -768,12 +772,21 @@ CREATE INDEX routine_triggers_by_routine ON routine_triggers (routine_id);
 CREATE INDEX routine_triggers_by_due_time ON routine_triggers (next_run_at_iso);
 `;
 
+const PROPOSED_ACTIONS_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS proposed_actions (
+  approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
+  routine_name TEXT NOT NULL,
+  action_json TEXT NOT NULL
+) STRICT;
+`;
+
 function applyClockRoutines(database: DatabaseSync): void {
   addTextColumn(database, "routines", "reads_json");
   const columns = database.prepare("PRAGMA table_info(routine_triggers)").all();
   if (!columns.some((info) => info["name"] === "local_time")) {
     database.exec(CLOCK_TRIGGERS_SCHEMA_SQL);
   }
+  database.exec(PROPOSED_ACTIONS_SCHEMA_SQL);
 }
 
 /** One step per schema version. Released steps never change; add a new one instead. */
@@ -1133,6 +1146,7 @@ function toRoutineTrigger(row: Row): RoutineTriggerRecord {
         time: row["local_time"],
         repeat: row["repeat"],
         date: optional(row["local_date"]),
+        ...(row["week_days_json"] === null ? {} : { days: parseJson(row["week_days_json"]) }),
         timeZone: row["time_zone"],
         nextRunAtIso: optional(row["next_run_at_iso"])
       });
@@ -1288,6 +1302,12 @@ function flag(value: boolean): number {
 
 function dataBindingJson({ dataBinding }: PageRecord): string | null {
   return dataBinding === undefined ? null : JSON.stringify(dataBinding);
+}
+
+/** An action that a routine proposed. It runs once, after the owner allows its approval. */
+export interface ProposedAction {
+  readonly routineName: string;
+  readonly action: BotAction;
 }
 
 function readsJson({ reads }: StoredRoutineRecord): string | null {
@@ -2098,6 +2118,25 @@ export class SqliteStore {
     return row === undefined ? undefined : toApproval(row);
   }
 
+  insertProposedAction(approvalId: string, { routineName, action }: ProposedAction): void {
+    this.run(
+      "INSERT INTO proposed_actions (approval_id, routine_name, action_json) VALUES (?, ?, ?)",
+      approvalId,
+      routineName,
+      JSON.stringify(action)
+    );
+  }
+
+  takeProposedAction(approvalId: string): ProposedAction | undefined {
+    const row = this.row("DELETE FROM proposed_actions WHERE approval_id = ? RETURNING *", approvalId);
+    return row === undefined
+      ? undefined
+      : {
+          routineName: String(row["routine_name"]),
+          action: BotActionSchema.parse(parseJson(row["action_json"]))
+        };
+  }
+
   listOpenApprovals(
     action: Pick<PendingApprovalRecord, "sessionId" | "botId" | "actionKey" | "originatingUser">,
     resolvedAfterIso: string
@@ -2872,9 +2911,9 @@ export class SqliteStore {
     const timed = trigger.kind === "webhook" ? undefined : trigger;
     this.run(
       `INSERT INTO routine_triggers (id, routine_id, kind, enabled, source, filter, watch_url,
-         interval_minutes, local_time, repeat, local_date, time_zone, next_run_at_iso,
-         sealed_secret, created_at_iso)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         interval_minutes, local_time, repeat, week_days_json, local_date, time_zone,
+         next_run_at_iso, sealed_secret, created_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       trigger.id,
       trigger.routineId,
       trigger.kind,
@@ -2885,6 +2924,7 @@ export class SqliteStore {
       interval?.intervalMinutes ?? null,
       clock?.time ?? null,
       clock?.repeat ?? null,
+      clock?.days === undefined ? null : JSON.stringify(clock.days),
       clock?.date ?? null,
       clock?.timeZone ?? null,
       timed?.nextRunAtIso ?? null,

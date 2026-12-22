@@ -97,7 +97,9 @@ describe("UI actions", () => {
       "delegate_to_bot",
       "page_create",
       "web_watch",
-      "routine_create"
+      "routine_create",
+      "routine_list",
+      "routine_change"
     ]);
   });
 

@@ -36,6 +36,15 @@ describe("nextClockRun", () => {
     );
   });
 
+  it("runs only on the chosen days of the local week", () => {
+    expect(series({ repeat: "weekly", days: [2, 7] }, "2026-12-22T19:00:00.000Z", 3)).toEqual([
+      "2026-12-27T19:00:00.000Z",
+      "2026-12-29T19:00:00.000Z",
+      "2027-01-03T19:00:00.000Z"
+    ]);
+    expect(next({ repeat: "weekly", days: [2] }, "2026-12-22T19:00:00.000Z")).toBe("2026-12-29T19:00:00.000Z");
+  });
+
   it("runs once on its date and never again", () => {
     const once = { repeat: "once", date: "2027-01-05" } as const;
     expect(series(once, "2026-12-22T12:00:00.000Z", 1)).toEqual(["2027-01-05T19:00:00.000Z"]);
@@ -72,6 +81,10 @@ describe("clock schedules", () => {
     ["once without a date", { time: "20:00", repeat: "once" }],
     ["a date on a daily one", { time: "20:00", repeat: "daily", date: "2027-01-05" }],
     ["an impossible date", { time: "20:00", repeat: "once", date: "2027-02-30" }],
+    ["weekly without days", { time: "20:00", repeat: "weekly" }],
+    ["days out of order", { time: "20:00", repeat: "weekly", days: [4, 1] }],
+    ["an eighth day", { time: "20:00", repeat: "weekly", days: [8] }],
+    ["days on a daily one", { time: "20:00", repeat: "daily", days: [1] }],
     ["an unknown zone", { time: "20:00", repeat: "daily", timeZone: "Mars/Base" }]
   ])("refuses %s", (_name, schedule) => {
     expect(ClockScheduleInputSchema.safeParse(schedule).success).toBe(false);

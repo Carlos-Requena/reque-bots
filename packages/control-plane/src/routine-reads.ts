@@ -16,8 +16,9 @@ import {
 } from "./composio.js";
 import { readGoogleGrantRef } from "./google-services.js";
 
-/** What the runs of one routine may read. Without `reads`, every read tool. */
+/** The routine of a turn, and what it may read on its own. Without `reads`, every read tool. */
 export interface RoutineScope {
+  readonly name: string;
   readonly reads: readonly string[] | undefined;
 }
 
@@ -47,16 +48,18 @@ export function isInScope({ reads }: RoutineScope, source: string): boolean {
   return reads === undefined || reads.includes(source);
 }
 
-/** Tells whether a routine is told about a tool. Each call is checked again with its arguments. */
+/**
+ * Tells whether a routine is told about a tool: the reads in its scope, and what it may propose. Each
+ * call is checked again with its arguments.
+ */
 export function isRoutineTool(
   scope: RoutineScope,
   server: McpServerRecord,
   tool: McpToolDescriptor
 ): boolean {
-  return (
-    (isExecution(server, tool) || classifyMcpTool(tool) === "read") &&
-    listServerReads(server).some((source) => isInScope(scope, source))
-  );
+  return isExecution(server, tool) || classifyMcpTool(tool) === "read"
+    ? listServerReads(server).some((source) => isInScope(scope, source))
+    : !isComposioServer(server);
 }
 
 /**

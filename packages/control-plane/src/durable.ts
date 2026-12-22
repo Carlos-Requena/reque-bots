@@ -13,6 +13,7 @@ import {
   asTurnId,
   AuditLogRecordSchema,
   BACKGROUND_APPROVAL_TTL_MS,
+  ROUTINE_APPROVAL_TTL_MS,
   BotPatchSchema,
   BotProfileSchema,
   CompileRoutineCodeRequestSchema,
@@ -155,7 +156,7 @@ import {
   formatActionReply,
   parseBotAction,
   redactActionReply,
-  ROUTINE_ACTION_REFUSED,
+  ROUTINE_ACTION_PROPOSED,
   withFixedTimeZone,
   type BotActionOutcome,
   type ParsedBotAction
@@ -228,7 +229,7 @@ import { describeSkill, RoutineEngine, type RoutineTurnOutcome } from "./routine
 import { selectRuleEviction } from "./rules.js";
 import { RuntimeLease } from "./runtime-lease.js";
 import { requireUsableSkill, SkillLibrary } from "./skills.js";
-import { SqliteStore, type AutomationSessionOwner } from "./sqlite-store.js";
+import { SqliteStore, type AutomationSessionOwner, type ProposedAction } from "./sqlite-store.js";
 import { estimateTokens } from "./text.js";
 import { buildTodaySnapshot } from "./today.js";
 import { VaultCipher } from "./vault-cipher.js";
@@ -282,8 +283,8 @@ export interface DurableControlPlaneOptions {
  * `acceptToolEvents`. With `allowVaultEndpoints: false`, vault-backed HTTP provider endpoints are
  * refused so ungoverned callers cannot spend stored API keys. With `allowAttachments: false`, no
  * provider sees the names, excerpts, or bytes of files that the session received or that its bots
- * created. All are on by default. `routine` marks a turn that runs on its own: it can only read, it
- * never opens an approval, and it cannot search the web.
+ * created. All are on by default. `routine` marks a turn that runs on its own: it reads within its
+ * scope, leaves the rest as an approval for the owner, and cannot search the web.
  * `signal` cancels a resumed turn, its provider call, and its running action as soon as it aborts.
  */
 export interface SendMessageOptions {
@@ -424,8 +425,8 @@ const CODE_BOT_ID = "mihari";
 const LEGACY_CODE_BOT_ID = "code";
 const INVALID_NATIVE_CALL = "The bot asked for an action that did not run: its tool call is not valid.";
 const NO_OUTPUT = "(no output)";
-const ROUTINE_READ_NEEDS_OWNER =
-  "A rule of the owner asks before this read, so a routine cannot do it on its own. Say so in your summary.";
+const ROUTINE_ASKS = "A routine always asks before it changes something.";
+const PROPOSAL_RESULT = { completed: "Done with your permission.", blocked: "Allowed, but it could not be done." } as const;
 const NO_SUMMARY = "The bot finished without a summary.";
 const HELD_PROVIDER_FAILURE = "Provider execution failed under active response policy.";
 
@@ -573,8 +574,10 @@ function summaryTokens(summary: string | null): number {
  *   `requena-action` block. Otherwise they can only talk. The block is read only after every `post_response` hook passed the reply, and runs through `ChatActionBridge`. Its
  *   result becomes a `tool` message and the bot answers again, at most `MAX_TOOL_ROUNDS` times per
  *   turn. An action that needs the owner ends the turn. Only the last reply is in `turn_completed`.
- *   A routine turn can only read, within the `reads` of its routine, and a write or an `ask_first`
- *   rule refuses the action instead of waiting for the owner. The summary of a script has no actions.
+ *   A routine turn reads within the `reads` of its routine. A write, or an `ask_first` rule, leaves an
+ *   approval that waits `ROUTINE_APPROVAL_TTL_MS` while the turn goes on. Allowing it runs exactly that
+ *   action once, in the background, and its result reaches the chat of the bot. The summary of a script
+ *   has no actions.
  * - An action that needs the owner leaves its turn checkpoint `waiting_approval`, with the action and
  *   round, across restarts. `resumeApproval` claims that checkpoint once, runs the exact action
  *   through `ChatActionBridge` under the allowed approval, and lets the bot answer, act again,
@@ -778,6 +781,10 @@ export class DurableControlPlane {
       createPage: (page) => this.pages.create(page),
       createRoutine: (botId, { schedule, ...routine }) =>
         this.routines.createAtClock({ ...routine, botId }, schedule),
+      changeRoutine: (routineId, change) =>
+        change === "delete"
+          ? this.routines.delete(routineId)
+          : void this.routines.update(routineId, { enabled: change === "resume" }),
       checkWatch: (watchId, watchOptions) => this.watches.check(watchId, watchOptions)
     });
     this.seedDefaultFleet();
@@ -1487,23 +1494,17 @@ export class DurableControlPlane {
           );
         }
       }
-      const evaluation = this.evaluateToolCall(request.botId, {
-        ...request,
-        ...identity
-      });
+      const isRoutineTurn = this.activeTurns.get(request.turnId)?.routine !== undefined;
+      const policy = this.evaluateToolCall(request.botId, { ...request, ...identity });
+      const evaluation: PolicyEvaluationResult =
+        isRoutineTurn && !request.readOnlyHint && policy.verdict === "allow"
+          ? { verdict: "ask", reason: ROUTINE_ASKS }
+          : policy;
       if (existing !== undefined && evaluation.verdict !== "deny") {
         return { ...replayedEvaluation(existing), approval: existing, isReplay: true };
       }
       if (isHelper && evaluation.verdict === "ask") {
         throw new ControlPlaneError("forbidden", DELEGATED_ACTION_REFUSED);
-      }
-      if (this.activeTurns.get(request.turnId)?.routine !== undefined) {
-        if (!request.readOnlyHint) {
-          throw new ControlPlaneError("forbidden", ROUTINE_ACTION_REFUSED);
-        }
-        if (evaluation.verdict === "ask") {
-          throw new ControlPlaneError("forbidden", ROUTINE_READ_NEEDS_OWNER);
-        }
       }
       const approval =
         evaluation.verdict === "ask"
@@ -1559,6 +1560,10 @@ export class DurableControlPlane {
   ): PendingApprovalRecord {
     const now = this.now();
     const hasBackgroundExpiry = request.isBackgroundRoutine || request.isProactiveBackground;
+    const lifetimeMs =
+      this.activeTurns.get(request.turnId)?.routine === undefined
+        ? BACKGROUND_APPROVAL_TTL_MS
+        : ROUTINE_APPROVAL_TTL_MS;
     return {
       id: newId("approval"),
       decisionId: newId("decision"),
@@ -1574,7 +1579,7 @@ export class DurableControlPlane {
       isBackgroundRoutine: request.isBackgroundRoutine,
       isProactiveBackground: request.isProactiveBackground,
       ...(hasBackgroundExpiry
-        ? { expiresAtIso: new Date(now.getTime() + BACKGROUND_APPROVAL_TTL_MS).toISOString() }
+        ? { expiresAtIso: new Date(now.getTime() + lifetimeMs).toISOString() }
         : {}),
       status: "pending",
       reason,
@@ -1667,16 +1672,21 @@ export class DurableControlPlane {
   }
 
   private postToChat(botId: string, text: string): string {
-    const content = redactSecrets(text);
+    return this.appendToChat(botId, { role: "assistant", content: redactSecrets(text) });
+  }
+
+  private appendToChat(
+    botId: string,
+    message: Pick<MessageRecord, "role" | "content" | "actionKind">
+  ): string {
     const { id } = this.inboxSession(botId, undefined);
     this.store.appendMessage({
+      ...message,
       id: newId("message"),
       sessionId: id,
       turnId: newId("turn"),
-      role: "assistant",
       authorBotId: botId,
-      content,
-      estimatedTokens: estimateTokens(content),
+      estimatedTokens: estimateTokens(message.content),
       createdAtIso: this.nowIso()
     });
     return id;
@@ -1768,7 +1778,7 @@ export class DurableControlPlane {
         this.audit(
           "approval_decision",
           this.approvalCorrelation(approval),
-          `Background approval for '${approval.actionKey}' expired after 30 minutes.`
+          `Background approval for '${approval.actionKey}' expired.`
         );
         this.closeSuspendedTurn(approval, this.nowIso(), "expired");
       }
@@ -1812,6 +1822,47 @@ export class DurableControlPlane {
     actingUser: string
   ): PendingApprovalRecord {
     this.expireStaleApprovals();
+    const { decided, proposed } = this.store.transaction(() => ({
+      decided: this.recordDecision(id, action, actingUser),
+      proposed: this.store.takeProposedAction(id)
+    }));
+    if (proposed !== undefined && action !== "deny") {
+      void this.track(this.runProposedAction(decided, proposed)).catch(() => undefined);
+    }
+    return decided;
+  }
+
+  private async runProposedAction(
+    approval: PendingApprovalRecord,
+    { action, routineName }: ProposedAction
+  ): Promise<void> {
+    const { botId, sessionId, turnId, originatingUser } = approval;
+    const outcome = await this.actions.run(
+      { bot: this.getBot(botId), sessionId, turnId, user: originatingUser, isProposal: true },
+      action,
+      { claimedApproval: approval }
+    );
+    if (outcome.status === "approval_required") {
+      return;
+    }
+    this.store.transaction(() => {
+      const content = describeToolResult(outcome, outcome.text.trim() || NO_OUTPUT);
+      const chatId = this.appendToChat(botId, { role: "tool", content, actionKind: action.kind });
+      this.notifications.publish({
+        kind: "routine",
+        title: `Routine: ${routineName}`,
+        body: PROPOSAL_RESULT[outcome.status],
+        botId,
+        sessionId: chatId
+      });
+    });
+  }
+
+  private recordDecision(
+    id: string,
+    action: ApprovalUserAction,
+    actingUser: string
+  ): PendingApprovalRecord {
     return this.store.transaction(() => {
       const approval = this.getApproval(id);
       const isAllowed = isApprovalActionAllowed(action, {
@@ -2894,6 +2945,12 @@ export class DurableControlPlane {
           : "The turn was cancelled while its action was running."
       );
       return undefined;
+    }
+    if (outcome.status === "approval_required" && turn.routine !== undefined) {
+      this.store.insertProposedAction(outcome.approval.id, { routineName: turn.routine.name, action });
+      const { kind, serverId, toolName, toolCallId } = outcome;
+      const target = { kind, serverId, toolName, toolCallId };
+      return this.reportAction(turn, { ...target, status: "blocked", text: ROUTINE_ACTION_PROPOSED });
     }
     const result = this.reportAction(turn, outcome);
     if (outcome.status === "approval_required") {

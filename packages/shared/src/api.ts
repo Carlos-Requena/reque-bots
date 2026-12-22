@@ -35,6 +35,8 @@ export const MIN_GROUP_CHAT_BOTS = 2;
 export const MAX_GROUP_CHAT_BOTS = 6;
 export const MAX_HANDOFF_DEPTH = 4;
 export const BACKGROUND_APPROVAL_TTL_MS = 30 * 60 * 1000;
+/** How long what a routine proposed waits for the owner in Today. */
+export const ROUTINE_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_SHELL_EXCERPT_BYTES = 8 * 1024;
 export const MAX_MESSAGE_CHARS = 1_000_000;
 export const DEFAULT_OWNER_USER = "owner";
@@ -92,7 +94,9 @@ export const ToolActionKindSchema = z.enum([
   "delegate_to_bot",
   "page_create",
   "web_watch",
-  "routine_create"
+  "routine_create",
+  "routine_list",
+  "routine_change"
 ]);
 export type ToolActionKind = z.infer<typeof ToolActionKindSchema>;
 
@@ -411,9 +415,9 @@ const ToolActionFields = {
  * `message` is the stored `tool` message, whose text is scrubbed and bounded. If the turn goes on,
  * the bot answers again with that message in view. Actions outside MCP use the server ids `sandbox`,
  * `pages`, `watches`, `routines`, `ui`, `files`, and `bots`, and `kind` tells them apart from a real
- * server of that name. A completed `ui`, `files`, `bots`, `page_create`, or `routine_create` result
- * holds a `UiToolArtifact`, a `GeneratedFileArtifact`, a `CameoArtifact`, a `PageArtifact`, or a
- * `RoutineArtifact` as JSON after the first blank line of its message.
+ * server of that name. A completed `ui`, `files`, `bots`, `page_create`, or `routine_*` result holds
+ * a `UiToolArtifact`, a `GeneratedFileArtifact`, a `CameoArtifact`, a `PageArtifact`, or one of the
+ * routine artifacts as JSON after the first blank line of its message.
  */
 export const ToolResultEventSchema = z
   .object({

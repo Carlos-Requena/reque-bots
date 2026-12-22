@@ -2,6 +2,7 @@ import type { LucideIcon } from "lucide-react";
 import type { BotProfile } from "@requena-bots/shared";
 import { artifactFor, isToolSetup, toolInfo, toolPresentation } from "./ChatBlocks.js";
 import type { Conversation } from "./conversation.js";
+import { CHANGES } from "./RoutineCard.js";
 import { shapeOf } from "./resultShapes.js";
 import { stepLabel } from "./steps.js";
 
@@ -53,6 +54,7 @@ export function callOutcomes(cards: readonly CallCard[], waiting: readonly strin
     const artifact = artifactFor(message);
     switch (artifact?.kind) {
       case "page": return [{ text: "Panel «" + artifact.title + "»", ok: true }];
+      case "routine_change": return [{ text: "Rutina «" + artifact.name + "»: " + CHANGES[artifact.change].done.toLowerCase(), ok: true }];
       case "routine": return [{ text: "Rutina «" + artifact.name + "»", ok: true }];
       case "file": return [{ text: "Archivo «" + artifact.file.title + "»", ok: true }];
       case "app": return shapeOf(artifact, undefined).kind === "change" ? [{ text: label + ": " + (artifact.items[0]?.title ?? "hecho"), ok: true }] : [];

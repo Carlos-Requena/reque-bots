@@ -59,7 +59,7 @@ import {
 import { encodeFiles, previewAttachment } from "./attachments.js";
 import { previewControls, previewToday } from "./previewControls.js";
 import { markdownSnippet } from "./ChatMarkdown.js";
-import { findingTitle, roleName } from "./labels.js";
+import { findingBody, findingTitle, roleName } from "./labels.js";
 import { fleet, primary, updateTokens } from "./preview.js";
 
 export const providers = { codex: "Codex", claude: "Claude", antigravity: "Antigravity" };
@@ -397,7 +397,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     if (!fresh.length) return;
     setSnippets((old) => {
       const next = new Map(old);
-      for (const { sessionId, body } of fresh.toReversed()) if (sessionId) next.set(sessionId, markdownSnippet(body));
+      for (const { sessionId, body } of fresh.toReversed()) if (sessionId) next.set(sessionId, markdownSnippet(findingBody(body)));
       return next;
     });
     void api.sessions().then((read) => {
@@ -473,7 +473,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
         if (!active || !item) return;
         const detail = await client.session(item.id).catch(() => null);
         const message = detail && lastSaid(detail.messages);
-        if (active && message) setSnippets((old) => new Map(old).set(item.id, messageSnippet(message)));
+        if (active && message) setSnippets((old) => old.has(item.id) ? old : new Map(old).set(item.id, messageSnippet(message)));
       }
     }
     void load(api);
@@ -589,7 +589,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     const approval = event.type === "approval_required" || event.type === "tool_approval_required"
       ? event.approval : undefined;
     if (resumed || approval) revision.current++;
-    const created = event.type === "tool_result" && event.status === "completed" && event.kind === "routine_create";
+    const created = event.type === "tool_result" && event.status === "completed" && (event.kind === "routine_create" || event.kind === "routine_change");
     if (event.type === "tool_result" && event.status === "completed" &&
       (event.kind === "file_create" || event.kind === "delegate_to_bot" || event.kind === "ask_bot") &&
       event.message.actionKind === event.kind) void refreshFiles();

@@ -30,9 +30,9 @@ const names = (block: Table) => {
 describe("what each column is for", () => {
   it("reads a mail table and a spending table", () => {
     expect(names(mail)).toEqual({
-      title: "Asunto", who: "Remitente", when: "Fecha", amount: undefined, level: "Prioridad", next: "Acción", notes: [], facts: []
+      title: "Asunto", who: "Remitente", when: "Fecha (UTC)", amount: undefined, level: "Prioridad", next: "Acción", notes: [], facts: []
     });
-    expect(shapeTable(mail)).toMatchObject({ isProse: true, isRanked: true, when: { unit: "UTC" } });
+    expect(shapeTable(mail)).toMatchObject({ isProse: true, isRanked: true });
     expect(names(spending)).toEqual({
       title: "Concepto", who: undefined, when: "Fecha", amount: "Importe", level: undefined, next: undefined, notes: [], facts: ["Categoría", "IVA"]
     });
@@ -69,6 +69,16 @@ describe("the drawing", () => {
     expect(html).toContain("Prioridad alta");
     expect(html).toContain("21 dic, 12:37 UTC");
     expect(html.match(/<li/g)).toHaveLength(3);
+  });
+
+  it("never adds a second currency, a zone to words, or changes a value", () => {
+    const html = draw({
+      ...spending, columns: ["Prioridad (SLA)", "Concepto", "Total (USD)", "Fecha (UTC)", "Referencia (SKU)", "Notas (admin)"],
+      rows: [["P1-UPPER", "Uno", "€10", "Pendiente", "7 SKU", "Una nota larga para que esto sea una lista."],
+        ["P1-UPPER", "Dos", "12", "21 dic, 9:30", "8", "Otra nota larga para que esto sea una lista."]]
+    });
+    for (const text of ["€10<", "12 USD", "Pendiente<", "21 dic, 9:30 UTC", "Prioridad (SLA): P1-UPPER", "Referencia (SKU)", "7 SKU<", "Notas (admin)"]) expect(html).toContain(text);
+    expect(["Alternativa", "Activación manual", "Bajada"].map(toneOf)).toEqual(["plain", "plain", "plain"]);
   });
 
   it("keeps cells without a heading, and says when a row has no title", () => {

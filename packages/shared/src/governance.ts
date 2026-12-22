@@ -109,7 +109,7 @@ const PER_ACTION_APPROVALS: readonly {
   {
     covers: /^routine\./,
     isTargetedBy: /^routine[.*]/,
-    reason: "New routines require explicit per-action approval (allow_once only)."
+    reason: "Routine changes require explicit per-action approval (allow_once only)."
   }
 ];
 

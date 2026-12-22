@@ -366,10 +366,8 @@ describe("a routine turn", () => {
   });
 
   it.each([
-    ["a write", linear("create_issue")],
     ["an app tool that sends", execute("GMAIL_SEND_EMAIL")],
     ["a send hidden behind a read", execute("GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL")],
-    ["a command", ask({ kind: "sandbox_exec", argv: ["id"] })],
     ["a new page", ask({ kind: "page_create", title: "x", blocks: [] })],
     ["a new file", ask({ kind: "file_create", filename: "a.md", format: "md", content: "x" })],
     ["another bot", ask({ kind: "ask_bot", targetBotId: "mio", question: "x" })],
@@ -384,7 +382,7 @@ describe("a routine turn", () => {
     replies = [reply, "Te propongo contestar a Ana."];
     const run = await controlPlane.testRoutine(createRoutine(controlPlane));
     expect(run.status).toBe("succeeded");
-    expect(toolTexts(controlPlane, run.sessionId)).toMatchObject([expect.stringContaining("it can only read")]);
+    expect(toolTexts(controlPlane, run.sessionId)).toMatchObject([expect.stringContaining("cannot do this on its own")]);
     expect(toolCalls).toEqual([]);
     expect(controlPlane.listApprovals()).toEqual([]);
     expect(controlPlane.listPages()).toEqual([]);
@@ -392,7 +390,7 @@ describe("a routine turn", () => {
     expect(controlPlane.listNotifications()).toMatchObject([{ body: "Te propongo contestar a Ana." }]);
   });
 
-  it("refuses a write even if a standing rule of its skill allows it in a chat", async () => {
+  it("asks before a write even if a standing rule of its skill allows it in a chat", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
     const skill = controlPlane.createSkill({
@@ -418,6 +416,9 @@ describe("a routine turn", () => {
     ];
     await controlPlane.testRoutine(createRoutine(controlPlane));
     expect(toolCalls).toEqual([]);
+    expect(controlPlane.listApprovals("pending")).toMatchObject([
+      { reason: "A routine always asks before it changes something." }
+    ]);
   });
 
   it("reads only what the owner allowed, until the owner widens it", async () => {
@@ -477,15 +478,15 @@ describe("a routine turn", () => {
     expect(controlPlane.listNotifications()).toMatchObject([{ sessionId: chat?.id }]);
   });
 
-  it("obeys an ask_first rule instead of waiting for an answer", async () => {
+  it("leaves a read that an ask_first rule covers waiting in Today", async () => {
     const controlPlane = open();
     controlPlane.registerMcpServer(LINEAR);
     controlPlane.addApprovalRule({ id: "ask", kind: "ask_first", actionPattern: "mcp.linear.*" });
     replies = [linear("list_issues"), "Necesito tu permiso."];
     const run = await controlPlane.testRoutine(createRoutine(controlPlane));
-    expect(toolTexts(controlPlane, run.sessionId)).toMatchObject([expect.stringContaining("asks before this read")]);
+    expect(toolTexts(controlPlane, run.sessionId)).toMatchObject([expect.stringContaining("waits for the permission")]);
     expect(toolCalls).toEqual([]);
-    expect(controlPlane.listApprovals()).toEqual([]);
+    expect(controlPlane.listApprovals("pending")).toMatchObject([{ isBackgroundRoutine: true }]);
   });
 
   it("fails instead of showing an action block as its summary", async () => {
@@ -496,5 +497,118 @@ describe("a routine turn", () => {
     expect(run).toMatchObject({ status: "failed", error: "The bot finished without a summary." });
     expect(controlPlane.listNotifications()).toEqual([]);
     expect(toolCalls).toHaveLength(6);
+  });
+});
+
+describe("what a routine proposes", () => {
+  async function propose(controlPlane: DurableControlPlane): Promise<PendingApprovalRecord> {
+    controlPlane.registerMcpServer(COMPOSIO);
+    replies = [execute("GMAIL_FETCH_EMAILS"), execute("GMAIL_SEND_EMAIL"), "He dejado una respuesta para Ana."];
+    const run = await controlPlane.testRoutine(createRoutine(controlPlane, ["gmail"]));
+    expect(run.status).toBe("succeeded");
+    expect(toolTexts(controlPlane, run.sessionId)[1]).toContain("waits for the permission of the owner in Today");
+    const [approval] = controlPlane.listApprovals("pending");
+    if (approval === undefined) {
+      throw new Error("Nothing was proposed.");
+    }
+    return approval;
+  }
+  const chatOf = (controlPlane: DurableControlPlane) => {
+    const chat = controlPlane.listSessions().find(({ sessionKind }) => sessionKind === "chat");
+    return controlPlane.getSession(chat?.id ?? "").messages;
+  };
+
+  it("waits a day in Today while the run goes on, and is done once when the owner allows it", async () => {
+    const controlPlane = open();
+    const approval = await propose(controlPlane);
+    expect(toolCalls).toHaveLength(1);
+    expect(approval).toMatchObject({ isBackgroundRoutine: true, expiresAtIso: "2026-12-23T09:00:00.000Z" });
+    expect(chatOf(controlPlane).at(-1)?.content).toContain("He dejado una respuesta para Ana.");
+
+    controlPlane.decideApproval(approval.id, "allow_once", "owner");
+    await vi.waitFor(() => expect(controlPlane.listNotifications()[0]?.body).toBe("Done with your permission."));
+    expect(toolCalls).toHaveLength(2);
+    expect(JSON.stringify(toolCalls[1])).toContain("GMAIL_SEND_EMAIL");
+    expect(chatOf(controlPlane).at(-1)).toMatchObject({ role: "tool", actionKind: "mcp" });
+    expect(() => controlPlane.decideApproval(approval.id, "allow_once", "owner")).toThrow("already resolved");
+    expect(toolCalls).toHaveLength(2);
+  });
+
+  it("does nothing when it is denied, expires, or the server changed", async () => {
+    const controlPlane = open();
+    const denied = await propose(controlPlane);
+    controlPlane.decideApproval(denied.id, "deny", "owner");
+    clock = new Date(clock.getTime() + MINUTE_MS);
+    replies = [execute("GMAIL_SEND_EMAIL"), "Otra."];
+    await controlPlane.testRoutine(controlPlane.listRoutines()[0]?.id ?? "");
+    const [late] = controlPlane.listApprovals("pending");
+    clock = new Date(clock.getTime() + DAY_MS);
+    expect(() => controlPlane.decideApproval(late?.id ?? "", "allow_once", "owner")).toThrow();
+    await controlPlane.close();
+    expect(toolCalls).toHaveLength(1);
+  });
+
+  it("can be allowed after a restart", async () => {
+    const first = open();
+    const { id } = await propose(first);
+    await first.close();
+    const controlPlane = open();
+    controlPlane.decideApproval(id, "allow_once", "owner");
+    await vi.waitFor(() => expect(toolCalls).toHaveLength(2));
+  });
+
+  it("covers a page and a command too, but never another bot", async () => {
+    const controlPlane = open();
+    const page = controlPlane.createPage({
+      botId: "azusa",
+      title: "Resumen",
+      blocks: [{ kind: "markdown", id: "a", markdown: "Antes" }]
+    });
+    const update = {
+      kind: "page_update",
+      pageId: page.id,
+      blockId: "a",
+      comment: "Al día",
+      updatedBlock: { kind: "markdown", id: "a", markdown: "Después" }
+    };
+    replies = [ask(update), ask({ kind: "ask_bot", targetBotId: "mio", question: "x" }), "Listo."];
+    await controlPlane.testRoutine(createRoutine(controlPlane));
+    const pending = controlPlane.listApprovals("pending");
+    expect(pending).toMatchObject([{ actionKey: "page.update", isBackgroundRoutine: true }]);
+    expect(controlPlane.getPage(page.id).blocks).toMatchObject([{ markdown: "Antes" }]);
+    controlPlane.decideApproval(pending[0]?.id ?? "", "allow_once", "owner");
+    await vi.waitFor(() => expect(controlPlane.getPage(page.id).blocks).toMatchObject([{ markdown: "Después" }]));
+  });
+});
+
+describe("routine management from the chat", () => {
+  it("lists only the routines of the bot, and pauses, resumes and deletes them with permission", async () => {
+    const controlPlane = open();
+    const id = createRoutine(controlPlane);
+    controlPlane.addRoutineTrigger(id, { kind: "clock", time: "20:00", repeat: "weekly", days: [1, 4], timeZone: "Europe/Madrid" });
+    const foreign = controlPlane.createRoutine({ botId: "mio", name: "De Mio", instructions: "x" }).id;
+    const chat = controlPlane.createSession({ botIds: ["azusa"] }).id;
+    replies = [ask({ kind: "routine_list" }), "Tienes una."];
+    await send(controlPlane, chat);
+    const [listed = ""] = toolTexts(controlPlane, chat);
+    expect(listed).toContain(id);
+    expect(listed).toContain('"days":[1,4]');
+    expect(listed).not.toContain(foreign);
+
+    for (const [change, check] of [
+      ["pause", () => expect(controlPlane.getRoutine(id).enabled).toBe(false)],
+      ["resume", () => expect(controlPlane.getRoutine(id).enabled).toBe(true)],
+      ["delete", () => expect(controlPlane.listRoutines("azusa")).toEqual([])]
+    ] as const) {
+      replies = [ask({ kind: "routine_change", routineId: id, change }), "Hecho."];
+      const approval = pendingApproval(await send(controlPlane, chat));
+      expect(approval).toMatchObject({ actionKey: `routine.${change}`, parameters: { name: "Correo", change } });
+      await collect(controlPlane.resumeApproval(chat, approval.id, { action: "allow_once" }));
+      check();
+    }
+    replies = [ask({ kind: "routine_change", routineId: foreign, change: "delete" }), "No puedo."];
+    await send(controlPlane, chat);
+    expect(toolTexts(controlPlane, chat).at(-1)).toContain("no routine with that id");
+    expect(controlPlane.listRoutines("mio")).toHaveLength(1);
   });
 });

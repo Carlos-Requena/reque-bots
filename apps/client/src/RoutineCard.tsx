@@ -1,7 +1,8 @@
-import { Radar, Repeat } from "lucide-react";
+import { CirclePause, CirclePlay, Radar, Repeat, Trash2 } from "lucide-react";
 import {
-  APP_CATALOG, isKnownApp, RoutineApprovalParametersSchema, WEB_WATCH_READ,
-  type PendingApprovalRecord, type RoutineApprovalParameters, type RoutineArtifact
+  APP_CATALOG, isKnownApp, RoutineApprovalParametersSchema, RoutineChangeParametersSchema, WEB_WATCH_READ,
+  type PendingApprovalRecord, type RoutineApprovalParameters, type RoutineArtifact, type RoutineChangeArtifact,
+  type RoutineChangeParameters, type RoutineListArtifact
 } from "@requena-bots/shared";
 import { visibleText } from "./ApprovalPreview.js";
 import { clockLabel, longWhen } from "./look/when.js";
@@ -13,6 +14,18 @@ export const ROUTINE_ACTION = "routine.create";
 export function routineApproval(record: PendingApprovalRecord): RoutineApprovalParameters | undefined {
   return record.actionKey === ROUTINE_ACTION ? RoutineApprovalParametersSchema.safeParse(record.parameters).data : undefined;
 }
+
+/** The change to a routine that an approval would make, or nothing if its parameters are not exactly one. */
+export function routineChange(record: PendingApprovalRecord): RoutineChangeParameters | undefined {
+  const change = RoutineChangeParametersSchema.safeParse(record.parameters).data;
+  return change && record.actionKey === "routine." + change.change ? change : undefined;
+}
+
+export const CHANGES = {
+  pause: { ask: "Pausar una rutina", done: "Pausada", Icon: CirclePause, about: "Deja de hacerse hasta que la vuelvas a encender." },
+  resume: { ask: "Encender una rutina", done: "Encendida", Icon: CirclePlay, about: "Vuelve a hacerse a su hora." },
+  delete: { ask: "Borrar una rutina", done: "Borrada", Icon: Trash2, about: "Se borra del todo. No se puede deshacer." }
+} as const;
 
 function sourceOf(id: string) {
   if (id === WEB_WATCH_READ) return { label: "Webs vigiladas", Icon: Radar };
@@ -41,8 +54,46 @@ export function RoutineRequest({ routine }: { routine: RoutineApprovalParameters
       <dt>Lee</dt><dd><Reads reads={routine.reads} /></dd>
       <dt data-wide>Qué hará</dt><dd dir="auto" data-body>{visibleText(routine.instructions)}</dd>
     </dl>
-    <p className="routine-promise">Solo lee y te lo resume en Hoy y en su chat. No envía ni cambia nada.</p>
+    <p className="routine-promise">Lee y te lo resume en Hoy y en su chat. Si quiere enviar o cambiar algo, te pedirá permiso.</p>
   </>;
+}
+
+export function RoutineChangeRequest({ change }: { change: RoutineChangeParameters }) {
+  const { Icon, about } = CHANGES[change.change];
+  return <>
+    <div className="request-heading"><Icon aria-hidden="true" /><h3>{visibleText(change.name)}</h3></div>
+    {change.schedules.map((schedule, index) => <p key={index}>{clockLabel(schedule)}</p>)}
+    <p className="routine-promise">{about}</p>
+  </>;
+}
+
+export function RoutineChangeCard({ change }: { change: RoutineChangeArtifact }) {
+  const { Icon, done } = CHANGES[change.change];
+  return (
+    <article className="routine-card" aria-label={"Rutina " + done.toLowerCase()}>
+      <Icon aria-hidden="true" /><div><strong dir="auto">{visibleText(change.name)}</strong></div>
+      <span className={change.change === "resume" ? "badge good" : "badge"}>{done}</span>
+    </article>
+  );
+}
+
+export function RoutineListCard({ list }: { list: RoutineListArtifact }) {
+  return (
+    <article className="routine-list" aria-label="Sus rutinas">
+      {!list.routines.length && <p>Aún no tiene rutinas.</p>}
+      <ul>{list.routines.map((routine) => (
+        <li key={routine.routineId} data-on={routine.enabled}>
+          <Repeat aria-hidden="true" />
+          <span><b dir="auto">{visibleText(routine.name)}</b>
+            <small>{routine.schedules.map((schedule) => clockLabel(schedule)).join(" · ") || "Sin hora fija"}</small>
+            {routine.enabled && routine.nextRunAtIso && <small>La próxima: {longWhen(routine.nextRunAtIso)}</small>}
+          </span>
+          {!routine.enabled && <span className="badge">Pausada</span>}
+        </li>
+      ))}</ul>
+      {list.omitted > 0 && <small>Y {list.omitted} más en Rutinas y habilidades.</small>}
+    </article>
+  );
 }
 
 export function RoutineCard({ routine }: { routine: RoutineArtifact }) {

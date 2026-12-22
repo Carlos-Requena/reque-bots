@@ -1,6 +1,7 @@
 import {
   BotActionSchema,
   ClockRepeatSchema,
+  RoutineChangeSchema,
   GeneratedFileFormatSchema,
   MAX_GENERATED_FILE_CONTENT_CHARS,
   PlanStepStatusSchema,
@@ -218,7 +219,7 @@ export function routineTool(sources: readonly string[]): NativeTool {
   return builtIn(
     "routine_create",
     "routine_create",
-    "Create a routine of yours that runs on its own at a local time. The owner approves it first. Its runs can only read, and their summary reaches the owner in this app.",
+    "Create a routine of yours that runs on its own at a local time. The owner approves it first. Its runs read on their own, anything they want to change waits for the owner, and their summary reaches the owner in this app.",
     object(
       {
         name: text("Short plain-text name, in the owner's language."),
@@ -231,7 +232,12 @@ export function routineTool(sources: readonly string[]): NativeTool {
             repeat: {
               type: "string",
               enum: ClockRepeatSchema.options,
-              description: "weekdays is Monday to Friday."
+              description: "weekdays is Monday to Friday. weekly runs on the chosen days."
+            },
+            days: {
+              type: "array",
+              items: { type: "integer", minimum: 1, maximum: 7 },
+              description: "Only for weekly: days in order, from 1, Monday, to 7, Sunday."
             },
             date: text("Day of a routine that runs once, as YYYY-MM-DD. Leave it out otherwise.")
           },
@@ -247,6 +253,28 @@ export function routineTool(sources: readonly string[]): NativeTool {
     )
   );
 }
+
+/** Lists, pauses, resumes, and deletes the routines of the bot. */
+export const ROUTINE_MANAGEMENT_TOOLS: readonly NativeTool[] = [
+  builtIn(
+    "routine_list",
+    "routine_list",
+    "List your own routines with their ids, times, and whether they are on.",
+    object({}, [])
+  ),
+  builtIn(
+    "routine_change",
+    "routine_change",
+    "Pause, resume, or delete one of your routines. The owner approves it first.",
+    object(
+      {
+        routineId: text("Id from routine_list."),
+        change: { type: "string", enum: RoutineChangeSchema.options, description: "What to do with it." }
+      },
+      ["routineId", "change"]
+    )
+  )
+];
 
 /** Checks one of the watches in `watchIds`, which the owner configured for the bot. */
 export function webWatchTool(watchIds: readonly string[]): NativeTool {

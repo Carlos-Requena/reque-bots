@@ -342,6 +342,29 @@ export const CreateRoutineActionSchema = z
   .strict();
 export type CreateRoutineAction = z.output<typeof CreateRoutineActionSchema>;
 
+/** Lists the routines of the bot. Read-only. */
+export const ListRoutinesActionSchema = z.object({ kind: z.literal("routine_list") }).strict();
+
+export const RoutineChangeSchema = z.enum(["pause", "resume", "delete"]);
+export type RoutineChange = z.infer<typeof RoutineChangeSchema>;
+
+/** Pauses, resumes, or deletes a routine of the bot. The owner approves it every time. */
+export const ChangeRoutineActionSchema = z
+  .object({ kind: z.literal("routine_change"), routineId: IdSchema, change: RoutineChangeSchema })
+  .strict();
+export type ChangeRoutineAction = z.output<typeof ChangeRoutineActionSchema>;
+
+/** The parameters of a `routine.pause`, `routine.resume`, or `routine.delete` approval. */
+export const RoutineChangeParametersSchema = z
+  .object({
+    routineId: IdSchema,
+    name: RoutineNameSchema,
+    change: RoutineChangeSchema,
+    schedules: z.array(ClockScheduleSchema)
+  })
+  .strict();
+export type RoutineChangeParameters = z.output<typeof RoutineChangeParametersSchema>;
+
 /** The parameters of a `routine.create` approval: exactly the routine that an approval creates. */
 export const RoutineApprovalParametersSchema = z
   .object({
@@ -358,8 +381,8 @@ export type RoutineApprovalParameters = z.output<typeof RoutineApprovalParameter
  * authority: the gateway, the sandbox, or the page library checks it again before it runs. The UI
  * kinds `mermaid`, `plan`, and `choice` only present inert content in the chat, `file_create` saves a
  * private download, `ask_bot` and `delegate_to_bot` involve one other bot, `page_create` adds a page
- * of the bot, `web_watch` checks a watch that the owner configured, and `routine_create` adds a routine
- * once the owner allows it.
+ * of the bot, `web_watch` checks a watch that the owner configured, and `routine_create` and
+ * `routine_change` add or change a routine once the owner allows it, and `routine_list` lists them.
  */
 export const BotActionSchema = z.discriminatedUnion("kind", [
   z
@@ -389,7 +412,9 @@ export const BotActionSchema = z.discriminatedUnion("kind", [
   DelegateToBotActionSchema,
   CreatePageActionSchema,
   WebWatchActionSchema,
-  CreateRoutineActionSchema
+  CreateRoutineActionSchema,
+  ListRoutinesActionSchema,
+  ChangeRoutineActionSchema
 ]);
 export type BotAction = z.output<typeof BotActionSchema>;
 
@@ -478,6 +503,37 @@ export const RoutineArtifactSchema = z
   })
   .strict();
 export type RoutineArtifact = z.output<typeof RoutineArtifactSchema>;
+
+/** The JSON body of the `tool` message that `routine_list` stores. */
+export const RoutineListArtifactSchema = z
+  .object({
+    kind: z.literal("routine_list"),
+    routines: z.array(
+      z
+        .object({
+          routineId: IdSchema,
+          name: z.string(),
+          enabled: z.boolean(),
+          schedules: z.array(ClockScheduleSchema),
+          nextRunAtIso: IsoTimestampSchema.optional()
+        })
+        .strict()
+    ),
+    omitted: z.number().int().nonnegative()
+  })
+  .strict();
+export type RoutineListArtifact = z.output<typeof RoutineListArtifactSchema>;
+
+/** The JSON body of the `tool` message that `routine_change` stores. */
+export const RoutineChangeArtifactSchema = z
+  .object({
+    kind: z.literal("routine_change"),
+    routineId: IdSchema,
+    name: z.string(),
+    change: RoutineChangeSchema
+  })
+  .strict();
+export type RoutineChangeArtifact = z.output<typeof RoutineChangeArtifactSchema>;
 
 const NoteSchema = inertText(400).optional();
 

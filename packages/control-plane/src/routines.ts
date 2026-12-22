@@ -160,7 +160,8 @@ function rateLimited(): ControlPlaneError {
  *   trigger that was missed, because the machine slept, runs once at the next tick and then waits for
  *   its next time. Turning a routine back on skips the clock times that passed while it was off.
  * - `createAtClock` creates a routine with its `clock` trigger, or nothing if either is refused.
- * - The turn of a run can only read, and only what the `reads` of its routine allow when it starts.
+ * - The turn of a run reads on its own only what the `reads` of its routine allow when it starts. What it
+ *   wants to change waits for the owner in Today.
  * - A run that succeeds with some output also leaves a notification and a message in the chat of its
  *   bot, in the same transaction, under the name and mode that the routine had when the run started.
  *   The raw output of a script stays out of the chat.
@@ -618,7 +619,10 @@ export class RoutineEngine {
       run,
       reserved.executionMode === "code"
         ? await runScript(reserved.routine, run.sessionId, reserved.script)
-        : await runTurn(run.sessionId, reserved.content, { reads: routine.reads }),
+        : await runTurn(run.sessionId, reserved.content, {
+            name: routine.name,
+            reads: routine.reads
+          }),
       routine
     );
   }

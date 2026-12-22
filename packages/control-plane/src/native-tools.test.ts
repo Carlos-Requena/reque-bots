@@ -278,6 +278,8 @@ describe("native tool calls in a chat", () => {
       "ask_bot",
       "delegate_to_bot",
       "routine_create",
+      "routine_list",
+      "routine_change",
       "page_create",
       "mcp_0_linear_list_issues",
       "mcp_1_linear_create_issue"

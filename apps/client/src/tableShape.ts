@@ -14,11 +14,9 @@ const NAMES = {
 const RANK = /priorid|priority|urgen|severi/i;
 const NEXT = /acci[oó]n|action|siguiente|next|hacer|recomend|paso/i;
 
-/** `unit` is what the heading says in brackets, such as a time zone or a currency. It goes beside each value. */
 export interface Column {
   readonly index: number;
   readonly name: string;
-  readonly unit: string;
 }
 
 /** `isProse` means that some cells hold sentences, which never read well in a grid. */
@@ -35,17 +33,27 @@ export interface TableShape {
   readonly isRanked: boolean;
 }
 
+/** What a heading says in brackets, such as a time zone or a currency, for a value that does not say it. */
+export function unitOf({ name }: Column, value: string) {
+  const unit = /\(([^()]{1,12})\)\s*$/.exec(name)?.[1] ?? "";
+  const isBare = /^[-+−]?\s?\d[\d.,\s]*$/.test(value) || /\d{1,2}:\d{2}$/.test(value);
+  return isBare ? unit : "";
+}
+
+/** "Prioridad alta" for plain words, and the exact heading and value for anything else. */
+export function levelTitle({ name }: Column, value: string) {
+  if (!value) return name + ": —";
+  return /^\p{L}+$/u.test(name) && /^\p{Lu}?\p{Ll}+$/u.test(value) ? name + " " + value.toLocaleLowerCase("es") : name + ": " + value;
+}
+
 export const cellOf = (row: readonly string[], column: Column | undefined) => column ? row[column.index]?.trim() ?? "" : "";
 
 /** What each column of a table is for, from its heading and its values. Every column gets one place. */
 export function shapeTable({ columns, rows }: Table): TableShape | undefined {
   if (columns.length < 3 || !rows.length) return undefined;
   const width = Math.max(columns.length, ...rows.map((row) => row.length));
-  const left = new Map(Array.from({ length: width }, (_, index) => {
-    const heading = columns[index] ?? "";
-    const unit = /\(([^()]{1,12})\)\s*$/.exec(heading)?.[1] ?? "";
-    return [index, { index, name: unit ? heading.replace(/\s*\([^()]*\)\s*$/, "") : heading, unit }];
-  }));
+  const left = new Map(Array.from({ length: width }, (_, index) =>
+    [index, { index, name: columns[index] ?? "" }]));
   const values = (column: Column) => rows.map((row) => cellOf(row, column)).filter(Boolean);
   const longest = (column: Column) => Math.max(0, ...values(column).map((value) => value.length));
   function take(test: (column: Column) => boolean) {
@@ -74,9 +82,9 @@ export function shapeTable({ columns, rows }: Table): TableShape | undefined {
 export type Tone = "high" | "mid" | "good" | "plain";
 
 export function toneOf(value: string): Tone {
-  if (/^(?:muy )?(?:alt|urgent|high|cr[ií]tic|vencid|fall|error|bloquead|rechazad)/i.test(value)) return "high";
-  if (/^(?:medi|normal|pendient|en (?:curso|marcha|proceso)|abiert|open)/i.test(value)) return "mid";
-  if (/^(?:baj|low|hech|pagad|complet|done|ok\b|list[oa]|activ|confirmad)/i.test(value)) return "good";
+  if (/^(?:(?:muy )?alt[oa]|urgente|high|urgent|critical|cr[ií]tic[oa]|vencid[oa]|fallid[oa]|error|bloquead[oa]|rechazad[oa])$/i.test(value)) return "high";
+  if (/^(?:medi[oa]|medium|normal|pendiente|pending|en (?:curso|marcha|proceso)|abiert[oa]|open)$/i.test(value)) return "mid";
+  if (/^(?:baj[oa]|low|hech[oa]|pagad[oa]|complet[oa]|completad[oa]|done|ok|list[oa]|activ[oa]|confirmad[oa])$/i.test(value)) return "good";
   return "plain";
 }
 
