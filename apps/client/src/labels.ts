@@ -1,10 +1,13 @@
+import { expenseNotice } from "./expenseWords.js";
+
 /** Looks up a text that comes from a bot, an app or the owner, without reaching what every object inherits. */
 export function own<T>(map: Readonly<Record<string, T>>, key: string): T | undefined {
   return Object.hasOwn(map, key) ? map[key] : undefined;
 }
 
 /** The title of something found. The daemon puts an English word before the name of a routine. */
-export function findingTitle({ kind, title }: { kind: string; title: string }) {
+export function findingTitle({ kind, title, body = "" }: { kind: string; title: string; body?: string }) {
+  if (kind === "proactive") return expenseNotice({ title, body })?.title ?? title;
   return kind === "routine" ? title.replace(/^Routine: (?=\S)/, "") : title;
 }
 
@@ -40,6 +43,7 @@ const names: Readonly<Record<string, string>> = {
   inference_hook_change: "Cambio en un hook", ios_shortcut: "Atajo del iPhone", llm: "La hace el bot",
   long_term: "De siempre", low: "Poco", mail: "Correo", manual: "A mano", max: "Al máximo", mcp_server_change: "Cambio en una app",
   tool_call: "Uso de una app", mcp_tool_call: "Uso de una app", medium: "Normal", memory_change: "Memoria", memory_proposal: "Propuesta de memoria", memory_save: "Memoria", watch_create: "Web vigilada", web_fetch: "Lee una web",
+  expense_add: "Gasto apuntado", expense_query: "Tus gastos", expense_change: "Cambio en tus gastos", expense_goals: "Objetivos de gasto", expense_board: "Panel de gastos", expense_import: "Extracto importado",
   minimal: "Lo mínimo", needs_reconciliation: "Por revisar", none: "Nada", page_create: "Página nueva",
   page_update: "Cambio en una página", pending: "Pendiente", pending_review: "Por revisar", policy_blocked: "No permitido",
   post_response: "Tras contestar", pre_model: "Antes de pensar", pre_tool: "Antes de usar una app", preference: "Preferencia",
@@ -75,7 +79,7 @@ const templates: Readonly<Record<string, readonly [string, string]>> = {
   "morning-triage": ["Repaso de la mañana", "Junta el correo urgente y las citas de hoy, y deja borradores y huecos a falta de un sí."],
   "pre-meeting-briefing": ["Antes de una reunión", "Busca en correos y notas lo que haga falta y te lo deja en una ficha corta."],
   "deadline-radar": ["Radar de fechas", "Encuentra renovaciones, vuelos, entregas y vencimientos en correos y PDF."],
-  "light-finance": ["Cuentas sencillas", "Lee los tiques y los apunta en un panel de gastos que luego puedes descargar."],
+  "light-finance": ["Cuentas sencillas", "Lee tus tiques, los apunta en Gastos y te dice cómo vas con tu objetivo."],
   "read-later-queue": ["Para leer luego", "Hace una ficha de lectura con los PDF y enlaces que compartas."],
   "evening-checkin": ["Repaso de la noche", "Cierra el día con tus listas y el calendario, y ordena las notas."],
   "living-checklists": ["Listas vivas", "Lleva al día la compra, los viajes y los recados mientras habláis."],
@@ -97,6 +101,7 @@ const reasons: readonly (readonly [RegExp, string])[] = [
   [/^Sandbox commands require explicit per-action approval/, "Ejecuta un programa en el ordenador, por eso te pregunta cada vez."],
   [/^Page buttons require explicit per-action approval/, "Los botones de un panel te preguntan cada vez."],
   [/^Routine changes require explicit per-action approval/, "Los cambios en las rutinas te preguntan siempre."],
+  [/^Deleting an expense requires explicit per-action approval/, "Borrar un gasto te pregunta siempre."],
   [/^A routine always asks before it changes something\.$/, "Una rutina te pregunta siempre antes de cambiar algo."],
   [/^Links that the owner did not write/, "Ese enlace no lo escribiste tú, por eso te pregunta."],
   [/^Matched ask_first rule/, "Pediste que te preguntara antes de esto."]

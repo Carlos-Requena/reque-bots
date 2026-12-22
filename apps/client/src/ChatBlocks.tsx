@@ -1,14 +1,14 @@
 import { useState } from "react";
 import {
   CalendarDays, Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed, CircleHelp,
-  Bookmark, Files, Globe, ListChecks, Monitor, PanelsTopLeft, Radar, Repeat, Users, Wrench
+  Bookmark, Files, Globe, ListChecks, Monitor, PanelsTopLeft, Radar, Repeat, Users, Wallet, Wrench
 } from "lucide-react";
 import {
   BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
   APP_CATALOG, findToolApp, parseAppResult, type AppResult, parseMailResult, type MailResult,
   PageArtifactSchema, type PageArtifact, CameoArtifactSchema,
   RoutineArtifactSchema, type RoutineArtifact, RoutineChangeArtifactSchema, type RoutineChangeArtifact,
-  RoutineListArtifactSchema, type RoutineListArtifact, MemoryArtifactSchema, type MemoryArtifact, WatchArtifactSchema,
+  RoutineListArtifactSchema, type RoutineListArtifact, MemoryArtifactSchema, type MemoryArtifact, WatchArtifactSchema, ExpenseArtifactSchema, type ExpenseArtifact,
   type WatchArtifact, WebPageArtifactSchema, type WebPageArtifact, GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
   type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
@@ -22,6 +22,7 @@ import { FileCard, GeneratedChip } from "./ChatFiles.js";
 import { Face, Faces } from "./look/Face.js";
 import { countOf } from "./look/when.js";
 import { MemoryCard, WatchCard, WebPageCard } from "./DailyCards.js";
+import { ExpenseCard, expenseDeed } from "./ExpenseCard.js";
 import { CHANGES, RoutineCard, RoutineChangeCard, RoutineListCard } from "./RoutineCard.js";
 import { MermaidViewer } from "./MermaidViewer.js";
 import { cleanLegacyVoiceText, type Conversation } from "./conversation.js";
@@ -241,7 +242,7 @@ function PageCard({ page, open }: { page: PageArtifact; open: ((id: string) => v
   </button>;
 }
 
-type Artifact = ((MailResult | AppResult) & { output: string }) | PageArtifact | RoutineArtifact | RoutineChangeArtifact | RoutineListArtifact | MemoryArtifact | WatchArtifact | WebPageArtifact | UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
+type Artifact = ((MailResult | AppResult) & { output: string }) | PageArtifact | RoutineArtifact | RoutineChangeArtifact | RoutineListArtifact | MemoryArtifact | WatchArtifact | WebPageArtifact | ExpenseArtifact | UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
 
 export function ArtifactCard({ artifact, workspace, settled, disabled, reply, openPage, compact = false }: {
   openPage?: ((id: string) => void) | undefined;
@@ -259,6 +260,7 @@ export function ArtifactCard({ artifact, workspace, settled, disabled, reply, op
     case "memory": return <MemoryCard memory={artifact} />;
     case "watch": return <WatchCard watch={artifact} />;
     case "web_page": return <WebPageCard page={artifact} />;
+    case "expenses": return <ExpenseCard expenses={artifact} openPage={openPage} />;
     case "file": return <FileCard file={artifact.file} preview={artifact.preview} w={workspace} />;
     case "cameo": return <CameoCard cameo={artifact} w={workspace} compact={compact} />;
     case "plan": return <PlanCard plan={artifact} workspace={workspace} />;
@@ -379,7 +381,9 @@ interface Row {
 const GENERATED = {
   page_create: "pages.create", file_create: "files.create", ask_bot: "bots.ask_bot", delegate_to_bot: "bots.delegate_to_bot",
   routine_create: "routines.create", routine_change: "routines.change", routine_list: "routines.list",
-  memory_save: "memory.save", watch_create: "watches.create", web_fetch: "web.fetch"
+  memory_save: "memory.save", watch_create: "watches.create", web_fetch: "web.fetch",
+  expense_add: "expenses.add", expense_query: "expenses.query", expense_change: "expenses.change",
+  expense_goals: "expenses.goals", expense_board: "expenses.board", expense_import: "expenses.import"
 } as const;
 
 function isGeneratedAction(kind: Message["actionKind"]): kind is keyof typeof GENERATED {
@@ -413,6 +417,7 @@ function generatedArtifact(message: Message) {
   if (actionKind === "memory_save") return MemoryArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "watch_create") return WatchArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "web_fetch") return WebPageArtifactSchema.safeParse(body).data ?? null;
+  if (actionKind.startsWith("expense_")) return ExpenseArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "routine_change") return RoutineChangeArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "routine_list") return RoutineListArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "file_create") {
@@ -472,6 +477,7 @@ export function toolPresentation(title: string, artifact?: Artifact | null) {
   if (artifact?.kind.startsWith("routine") || key.startsWith("routines.")) return { label: "Rutina", Icon: Repeat };
   if (key.startsWith("memory.")) return { label: "Memoria", Icon: Bookmark };
   if (key.startsWith("watches.")) return { label: "Web vigilada", Icon: Radar };
+  if (key.startsWith("expenses.")) return { label: "Gastos", Icon: Wallet };
   if (key.startsWith("web.")) return { label: "Página web", Icon: Globe };
   const app = findToolApp(key.replace(/^[^.]+\./, ""));
   if (app) return appPresentation(app, APP_CATALOG[app].name);
@@ -506,6 +512,7 @@ export function activitySummary(message: Message, bots: Workspace["bots"], artif
     case "memory": return shorten((artifact.isSaved ? "Recordará: " : "Propone recordar: ") + artifact.content, 80);
     case "watch": return shorten("Vigila: " + artifact.title, 80);
     case "web_page": return shorten(artifact.title || "Página leída", 80);
+    case "expenses": return shorten(expenseDeed(artifact), 80);
     case "routine": return shorten(artifact.name || "Rutina", 80);
     case "file": return shorten(artifact.file.filename, 80);
     case "mermaid": return shorten(artifact.title || "Diagrama", 80);

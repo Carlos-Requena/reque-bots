@@ -123,6 +123,19 @@ export function governed(json: JsonRequest, segment: (id: string) => string) {
       S.ProactivityTickResultSchema.parse(
         await json("proactivity/tick", "POST", S.ProactivityTickRequestSchema.parse(input))
       ),
+    expenses: async (month?: string) =>
+      S.ExpenseViewSchema.parse(await json("expenses" + (month ? "?month=" + encodeURIComponent(month) : ""))),
+    expenseItems: (month: string) => list("expenses/items?month=" + encodeURIComponent(month), "items", S.ExpenseRecordSchema.array()),
+    addExpense: async (input: S.AddExpenseRequest) =>
+      S.ExpenseRecordSchema.parse(await json("expenses/items", "POST", S.AddExpenseRequestSchema.parse(input))),
+    patchExpense: async (id: string, input: S.PatchExpense) =>
+      S.ExpenseRecordSchema.parse(await json(item("expenses/items", id), "PATCH", S.PatchExpenseSchema.parse(input))),
+    deleteExpense: (id: string) => remove(item("expenses/items", id)),
+    setExpenseGoals: async (input: S.ExpenseGoalsInput) =>
+      S.ExpenseGoalsSchema.parse(await json("expenses/goals", "PUT", S.ExpenseGoalsInputSchema.parse(input))),
+    restoreExpenseBoard: async () => S.ExpenseBoardSchema.parse(await json("expenses/board/restore", "POST")),
+    importExpenses: async (text: string) =>
+      S.ExpenseImportResultSchema.parse(await json("expenses/import", "POST", S.ImportExpensesRequestSchema.parse({ text }))),
     pages: (botId?: string) => list("pages" + filter(botId), "pages", S.PageRecordSchema.array()),
     page: async (id: string) => S.PageRecordSchema.parse(await json(page(id))),
     createPage: async (input: S.CreatePageRequest) =>

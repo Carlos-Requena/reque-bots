@@ -84,8 +84,8 @@
 .di-card > header svg { width: 19px; height: 19px; }
 .di-card > div, .di-card > :is(ul, p) { flex: 1; min-height: 0; overflow: hidden auto; scrollbar-width: none; padding: 8px 16px 13px; }
 .di-card > ul { list-style: none; }
-.di-card:has(.result, .call-tool, .cameo-card, .plan-card, .file-card, .page-card, .routine-card, .routine-list, .mermaid-card) > header { display: none; }
-.di-card :is(.result, .plan-card, .choice-card, .file-card, .cameo-card, .page-card, .routine-card, .routine-list, .mermaid-card, .call-tool, .permission) { width: 100%; padding: 0; border-radius: 0; background: none; box-shadow: none; }
+.di-card:has(.result, .call-tool, .cameo-card, .plan-card, .file-card, .page-card, .routine-card, .expense-card, .routine-list, .mermaid-card) > header { display: none; }
+.di-card :is(.result, .plan-card, .choice-card, .file-card, .cameo-card, .page-card, .routine-card, .expense-card, .routine-list, .mermaid-card, .call-tool, .permission) { width: 100%; padding: 0; border-radius: 0; background: none; box-shadow: none; }
 .di-card .result { overflow: visible; }
 .di-card .result-line { min-height: 48px; padding: 2px 0; }
 .di-card .result-body { padding: 0; }

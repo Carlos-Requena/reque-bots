@@ -1,6 +1,6 @@
-import { CirclePause, CirclePlay, Radar, Repeat, Trash2 } from "lucide-react";
+import { CirclePause, CirclePlay, Radar, Repeat, Trash2, Wallet } from "lucide-react";
 import {
-  APP_CATALOG, isKnownApp, RoutineApprovalParametersSchema, RoutineChangeParametersSchema, WEB_WATCH_READ,
+  APP_CATALOG, EXPENSES_READ, isKnownApp, RoutineApprovalParametersSchema, RoutineChangeParametersSchema, WEB_WATCH_READ,
   type PendingApprovalRecord, type RoutineApprovalParameters, type RoutineArtifact, type RoutineChangeArtifact,
   type RoutineChangeParameters, type RoutineListArtifact
 } from "@requena-bots/shared";
@@ -29,6 +29,7 @@ export const CHANGES = {
 
 function sourceOf(id: string) {
   if (id === WEB_WATCH_READ) return { label: "Webs vigiladas", Icon: Radar };
+  if (id === EXPENSES_READ) return { label: "Tus gastos", Icon: Wallet };
   return appPresentation(id, isKnownApp(id) ? APP_CATALOG[id].name : visibleText(id));
 }
 

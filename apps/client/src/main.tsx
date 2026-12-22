@@ -8,6 +8,7 @@ import "./style.css";
 import "./look/look.css";
 import "./chat.css";
 import "./directo.css";
+import "./expenses.css";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
 import { VIDEO_CHARACTER_IDS, posterUrl } from "./avatar/manifest.js";

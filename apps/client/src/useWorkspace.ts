@@ -134,6 +134,7 @@ interface WorkspaceData {
   sampleGroup?: Conversation;
   activity: Map<string, ProactivityState>;
   routineRevision?: number;
+  expenseRevision?: number;
 }
 
 export function preferenceStorage() {
@@ -590,6 +591,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       ? event.approval : undefined;
     if (resumed || approval) revision.current++;
     const created = event.type === "tool_result" && event.status === "completed" && (event.kind === "routine_create" || event.kind === "routine_change");
+    const spent = event.type === "tool_result" && event.status === "completed" && event.kind.startsWith("expense_") && event.kind !== "expense_query";
     if (event.type === "tool_result" && event.status === "completed" &&
       (event.kind === "file_create" || event.kind === "delegate_to_bot" || event.kind === "ask_bot") &&
       event.message.actionKind === event.kind) void refreshFiles();
@@ -599,12 +601,13 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     setData((d) => {
       if (d.api !== api) return d;
       const routineRevision = (d.routineRevision ?? 0) + Number(created);
+      const expenseRevision = (d.expenseRevision ?? 0) + Number(spent);
       let approvals = resumed ? d.approvals.filter((a) => a.id !== resumed.id) : d.approvals;
       if (approval) approvals = [approval, ...approvals.filter((a) => a.id !== approval.id)];
-      if (!d.current || d.current.session.id !== id) return { ...d, approvals, routineRevision };
+      if (!d.current || d.current.session.id !== id) return { ...d, approvals, routineRevision, expenseRevision };
       const current = applyEvent(resumed ? resumeConversation(d.current, resumed) : d.current, event);
       return {
-        ...d, approvals, routineRevision, current,
+        ...d, approvals, routineRevision, expenseRevision, current,
         selected: current.speaker ?? d.selected,
         sessions: event.type === "turn_completed" ? replaceSession(d.sessions, current.session) : d.sessions
       };

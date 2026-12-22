@@ -9,6 +9,11 @@ import {
   CommentOnPageBlockRequestSchema,
   CreatePageActionSchema,
   DelegateToBotActionSchema,
+  EXPENSE_ACTION_KINDS,
+  ExpenseArtifactSchema,
+  ExpenseDeletionParametersSchema,
+  EXPENSES_READ,
+  EXPENSES_SERVER_ID,
   FILES_SERVER_ID,
   isInertPageText,
   isKnownApp,
@@ -43,6 +48,8 @@ import {
   type ClockSchedule,
   type CommentOnPageBlockRequest,
   type CreateApprovalRequest,
+  type ExpenseActionKind,
+  type ExpenseArtifact,
   type CreateWebWatchRequest,
   type InvokeMcpToolRequest,
   type McpInvocationOutcome,
@@ -81,6 +88,7 @@ import {
   type CollaborationAction,
   type CollaborationResult
 } from "./collaboration.js";
+import type { ExpenseLedger } from "./expenses.js";
 import { newId, type CorrelationInput, type GovernanceContext } from "./context.js";
 import { raceAbort } from "./egress.js";
 import { assertNotAborted, ControlPlaneError, parseInput } from "./errors.js";
@@ -92,6 +100,8 @@ import {
   collaborationTools,
   createNativeToolset,
   DAILY_TOOLS,
+  EXPENSE_QUERY_TOOL,
+  EXPENSE_TOOLS,
   mcpTool,
   PAGE_CREATE_TOOL,
   PAGE_TOOL,
@@ -125,6 +135,8 @@ export const PAGE_UPDATE_ACTION = "page.update";
 export const PAGE_BUTTON_ACTION = "page.update_action";
 /** The action key of a routine that a bot asks for. */
 export const ROUTINE_CREATE_ACTION = "routine.create";
+/** The action key of deleting a payment from the expense ledger. */
+export const EXPENSE_DELETE_ACTION = "expense.delete";
 export const ROUTINE_ACTION_REFUSED =
   "A routine cannot do this on its own. Nothing was changed. Say in your summary what you propose, so that the owner can ask you for it in the chat.";
 /** The action key of a watch on a link that the owner did not write. */
@@ -183,6 +195,8 @@ export interface ChatActionBridgeDeps {
     signal: AbortSignal | undefined
   ) => Promise<WebPageArtifact>;
   readonly changeRoutine: (routineId: string, change: RoutineChange) => void;
+  readonly expenses: ExpenseLedger;
+  readonly readStatement: (sessionId: string) => string;
   readonly files: GeneratedFileLibrary;
 }
 
@@ -261,6 +275,8 @@ export type ParsedBotAction =
       readonly blocks: readonly number[];
     };
 
+type ExpenseAction = Extract<BotAction, { kind: ExpenseActionKind }>;
+
 type Effect<T extends BotAction["kind"]> = Extract<BotAction, { kind: T }>;
 
 type EffectResult =
@@ -311,10 +327,11 @@ const JSON_RESULTS: ReadonlySet<BotAction["kind"]> = new Set([
   "routine_change",
   "memory_save",
   "watch_create",
-  "web_fetch"
+  "web_fetch",
+  ...EXPENSE_ACTION_KINDS
 ]);
 const REUSE_APPROVAL_MS = 30 * 60 * 1000;
-const MANIFEST_BUDGET_TOKENS = 3_600;
+const MANIFEST_BUDGET_TOKENS = 4_400;
 const MAX_DESCRIPTION_BYTES = 160;
 const MCP_FAILED = "The MCP server could not complete this call.";
 const ACTION_FAILED = "This action failed inside the daemon.";
@@ -333,6 +350,14 @@ const DAILY_ENTRIES = [
   '- [memory] {"kind":"memory_save","content":"<one short sentence>","scope":"bot"} Remembers a lasting preference, rule, or fact about the owner, without being told to use a tool. Use "scope":"account" with a short "key", such as "city", for what every bot should know. Saved at once if the owner just told you, and otherwise proposed to them. Never save secrets.',
   '- [web, read] {"kind":"web_fetch","url":"<link>"} Reads a public page as text. Add "part":2 for the next part of a long one. A link that the owner wrote is read at once, and any other waits for them.',
   '- [watches] {"kind":"watch_create","title":"<name>","url":"https://<link>","intervalMinutes":60} Watches a public page and tells the owner when it changes. The same rule about links applies.'
+] as const;
+const EXPENSE_QUERY_ENTRY =
+  '- [expenses, read] {"kind":"expense_query","period":"month","by":"category"} Reads the expense ledger of the owner: how the month goes against its goal, one split, and the payments that match, with their ids. Optional: "month":"2026-12", "category", "search". Period: month, last_month, week, last_30_days, year. By: category, merchant, day, month, weekday. Results are in cents, already worked out: never add them up yourself. pace: expectedCents is what an even pace would have spent by now, projectedCents where the month ends.';
+const EXPENSE_ENTRIES = [
+  '- [expenses] {"kind":"expense_add","items":[{"amount":12.5,"merchant":"Mercadona"}]} Logs payments of the owner at once, whenever they say that they spent something. Optional in each: "date":"YYYY-MM-DD" (today if they gave none), "category", "currency", "note". Leave out a category that you are not sure of. One that is already there is skipped: repeat it with "allowDuplicates":true only if the owner says it is another one.',
+  EXPENSE_QUERY_ENTRY,
+  '- [expenses] {"kind":"expense_change","expenseId":"<id>","patch":{"category":"Ocio"}} Corrects one payment (amount, merchant, date, category, note). With "isDeleted":true instead of patch it deletes it, which asks the owner. {"kind":"expense_goals","goals":{"monthly":800,"categories":{"Restaurantes":150}}} Sets monthly goals in units; null removes one. {"kind":"expense_import"} Imports the Revolut statement (CSV) that the owner attached to this chat. It never adds a payment twice.',
+  '- [expenses] {"kind":"expense_board","board":{"title":"Gastos","accent":"bot","widgets":[{"id":"goal","kind":"goal"},{"id":"cats","kind":"breakdown","by":"category","period":"month","draw":"donut","limit":6,"size":"half","title":"En qué se va"}]}} Rearranges the expense panel of the owner when they ask to change how it looks. It replaces the whole board, so read board with expense_query first and repeat the widgets to keep. Kinds: goal, pace (spent so far against the goal), breakdown (by and period as in expense_query; draw: bars, donut, columns, line; optional category), budgets (goal of each category), recent (limit, optional category), note (text). Size: half or full. Accent: bot, green, blue, violet, amber, pink. {"kind":"expense_board","isRestored":true} puts back the one before.'
 ] as const;
 const PAGE_BUTTON_REFUSED =
   "A new page cannot hold action buttons. Create it without them, then ask the owner for each one with page_update.";
@@ -698,6 +723,9 @@ function isSameEffect(
  *   it. A shared message counts only for the link that was shared, not for the links in its text. Any
  *   other link, such as one that came in a mail, waits for the owner, and no rule can allow it.
  * - `memory_save` remembers at once what the owner just said, and otherwise leaves a proposal.
+ * - The `expense_*` actions keep the expense ledger of the owner in this app. They run at once, except for
+ *   deleting a payment, which the owner allows every time. A routine may only query it, within its scope.
+ *   `expense_import` reads the newest Revolut statement that the owner attached to the session.
  * - `routine_list` shows the routines of the bot, and `routine_change` pauses, resumes, or deletes one
  *   after the owner allowed exactly that.
  * - A turn with a `routine` scope runs on its own. It checks watches and calls MCP tools that read,
@@ -723,6 +751,7 @@ export class ChatActionBridge {
         ? []
         : [
             ...DAILY_ENTRIES,
+            ...EXPENSE_ENTRIES,
             this.describeRoutineEntry(bot),
             PAGE_CREATE_ENTRY,
             ...this.describeBots(bot)
@@ -752,6 +781,7 @@ export class ChatActionBridge {
       .filter((app) => isInScope(scope, app));
     const entries = [
       ...(isInScope(scope, WEB_WATCH_READ) ? this.describeWatches(bot) : []),
+      ...(isInScope(scope, EXPENSES_READ) ? [EXPENSE_QUERY_ENTRY] : []),
       ...this.describeMcpTools(this.listRoutineTools(scope)),
       ...this.describePages(bot),
       ...DAILY_ENTRIES.slice(0, 2)
@@ -780,6 +810,7 @@ export class ChatActionBridge {
       const ids = isInScope(routine, WEB_WATCH_READ) ? this.listWatches(bot).map(({ id }) => id) : [];
       return createNativeToolset([
         ...(ids.length === 0 ? [] : [webWatchTool(ids)]),
+        ...(isInScope(routine, EXPENSES_READ) ? [EXPENSE_QUERY_TOOL] : []),
         ...nativeMcpTools(this.listRoutineTools(routine)),
         ...(this.deps.context.store.listPages(bot.id).length === 0 ? [] : [PAGE_TOOL]),
         ...DAILY_TOOLS.filter(({ definition }) => definition.name !== "watch_create")
@@ -798,6 +829,7 @@ export class ChatActionBridge {
             routineTool(this.listReadSources(bot)),
             ...ROUTINE_MANAGEMENT_TOOLS,
             ...DAILY_TOOLS,
+            ...EXPENSE_TOOLS,
             PAGE_CREATE_TOOL,
             ...(this.deps.context.store.listPages(bot.id).length === 0 ? [] : [PAGE_TOOL])
           ]),
@@ -872,6 +904,8 @@ export class ChatActionBridge {
     let isInside = true;
     if (action.kind === "web_watch") {
       isInside = isInScope(scope, WEB_WATCH_READ);
+    } else if (action.kind === "expense_query") {
+      isInside = isInScope(scope, EXPENSES_READ);
     } else if (action.kind === "mcp") {
       const server = this.deps.context.store.getMcpServer(action.serverId);
       const tool = server?.tools.find(({ name }) => name === action.toolName);
@@ -938,6 +972,13 @@ export class ChatActionBridge {
         return this.createWatch(scope, action, identity, signal);
       case "web_fetch":
         return this.fetchWeb(scope, action, identity, signal);
+      case "expense_add":
+      case "expense_query":
+      case "expense_change":
+      case "expense_goals":
+      case "expense_board":
+      case "expense_import":
+        return this.keepExpenses(scope, action, identity, signal);
     }
   }
 
@@ -966,6 +1007,18 @@ export class ChatActionBridge {
         return { kind, serverId: WATCHES_SERVER_ID, toolName: "create", toolCallId };
       case "web_fetch":
         return { kind, serverId: WEB_SERVER_ID, toolName: "fetch", toolCallId };
+      case "expense_add":
+      case "expense_query":
+      case "expense_change":
+      case "expense_goals":
+      case "expense_board":
+      case "expense_import":
+        return {
+          kind,
+          serverId: EXPENSES_SERVER_ID,
+          toolName: kind.slice("expense_".length),
+          toolCallId
+        };
       case "mermaid":
       case "plan":
       case "choice":
@@ -1006,6 +1059,8 @@ export class ChatActionBridge {
         return describeWatchCreation(bot, action);
       case "web_fetch":
         return describeFetch(action);
+      case "expense_change":
+        return action.isDeleted ? this.describeExpenseDeletion(action.expenseId) : undefined;
       default:
         return undefined;
     }
@@ -1689,6 +1744,99 @@ export class ChatActionBridge {
     return { status: "completed", toolClass: "read", text: JSON.stringify(page) };
   }
 
+  private describeExpenseDeletion(expenseId: string): GovernedEffect {
+    const { id, date, amountCents, currency, merchant, category } = this.deps.expenses.get(expenseId);
+    const parameters = { id, date, amountCents, currency, merchant, category };
+    return {
+      actionKey: EXPENSE_DELETE_ACTION,
+      parameters: { ...parseInput(ExpenseDeletionParametersSchema, parameters) },
+      toolClass: "destructive",
+      target: { host: EXPENSES_SERVER_ID, path: `/${id}`, method: "DELETE" }
+    };
+  }
+
+  private async keepExpenses(
+    scope: BotActionScope,
+    action: ExpenseAction,
+    identity: ActionIdentity,
+    signal: AbortSignal | undefined
+  ): Promise<EffectResult> {
+    const { bot, sessionId, turnId } = scope;
+    const { context } = this.deps;
+    const deletion =
+      action.kind === "expense_change" && action.isDeleted
+        ? this.describeExpenseDeletion(action.expenseId)
+        : undefined;
+    const authorization = deletion === undefined ? undefined : this.authorize(scope, identity, deletion);
+    if (authorization?.status === "approval_required") {
+      return authorization;
+    }
+    const correlation = { conversationId: sessionId, turnId, toolCallId: identity.toolCallId };
+    const { toolName } = this.describeTarget(action, identity);
+    const toolClass = deletion?.toolClass ?? (action.kind === "expense_query" ? "read" : "write");
+    await this.checkToolHooks({ ...scope, signal }, correlation, EXPENSES_SERVER_ID, toolName, toolClass, {
+      ...action
+    });
+    const text = context.store.transaction(() => {
+      assertNotAborted(signal, "The turn was cancelled before the expenses were touched.");
+      if (deletion !== undefined && authorization !== undefined) {
+        this.spend(authorization, deletion);
+      }
+      const artifact = parseInput(ExpenseArtifactSchema, this.applyExpenseAction(sessionId, action));
+      context.audit("tool_call", correlation, `Bot '${bot.id}' used the expense ledger: ${toolName}.`);
+      return JSON.stringify(artifact);
+    });
+    return { status: "completed", toolClass, text };
+  }
+
+  private applyExpenseAction(sessionId: string, action: ExpenseAction): ExpenseArtifact {
+    const { expenses, readStatement } = this.deps;
+    switch (action.kind) {
+      case "expense_add": {
+        const { added, skipped } = expenses.add(action.items, {
+          source: "chat",
+          allowDuplicates: action.allowDuplicates
+        });
+        return expenses.artifact("added", { items: added, skipped });
+      }
+      case "expense_query": {
+        const { month, period, by, category, search } = action;
+        const { points, totalCents, items } = expenses.split({ by, period, category, search }, month);
+        return expenses.artifact("read", {
+          month,
+          items,
+          split: { by, period, points: [...points], totalCents },
+          goals: expenses.goals(),
+          board: expenses.board()
+        });
+      }
+      case "expense_change": {
+        const { expenseId, patch, isDeleted } = action;
+        if (isDeleted === (patch !== undefined)) {
+          throw new ControlPlaneError("invalid", "Send either a patch or isDeleted.");
+        }
+        return patch === undefined
+          ? expenses.artifact("deleted", { items: [expenses.delete(expenseId)] })
+          : expenses.artifact("changed", { items: [expenses.update(expenseId, patch)] });
+      }
+      case "expense_goals":
+        return expenses.artifact("goals", { goals: expenses.setGoals(action.goals) });
+      case "expense_board": {
+        const { board, isRestored } = action;
+        if (isRestored === (board !== undefined)) {
+          throw new ControlPlaneError("invalid", "Send either a board or isRestored.");
+        }
+        return expenses.artifact("board", {
+          board: board === undefined ? expenses.restoreBoard() : expenses.setBoard(board)
+        });
+      }
+      case "expense_import":
+        return expenses.artifact("imported", {
+          imported: expenses.importStatement(readStatement(sessionId))
+        });
+    }
+  }
+
   private async checkWatch(
     scope: BotActionScope,
     action: Effect<"web_watch">,
@@ -1845,7 +1993,8 @@ export class ChatActionBridge {
     return [
       ...new Set([
         ...this.listCallableServers().flatMap(listServerReads),
-        ...(this.listWatches(bot).length === 0 ? [] : [WEB_WATCH_READ])
+        ...(this.listWatches(bot).length === 0 ? [] : [WEB_WATCH_READ]),
+        EXPENSES_READ
       ])
     ];
   }

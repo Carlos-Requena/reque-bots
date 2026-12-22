@@ -3,7 +3,7 @@ import {
   MAX_TOTAL_ATTACHMENT_BYTES, type AttachmentInput, type MessageAttachment
 } from "@requena-bots/shared";
 
-export const fileTypes = "image/png,image/jpeg,image/webp,application/pdf,.txt,.md";
+export const fileTypes = "image/png,image/jpeg,image/webp,application/pdf,.txt,.md,.csv,text/csv";
 
 function metadata(file: File) {
   const name = AttachmentNameSchema.safeParse(file.name);
@@ -12,12 +12,12 @@ function metadata(file: File) {
   const extension = name.data.split(".").pop()?.toLowerCase();
   const formats: Record<string, string> = {
     png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp",
-    pdf: "application/pdf", md: "text/markdown", txt: "text/plain"
+    pdf: "application/pdf", md: "text/markdown", txt: "text/plain", csv: "text/plain"
   };
   const mime = AttachmentMimeTypeSchema.safeParse(
-    file.type && file.type !== "text/x-markdown" ? file.type : formats[extension ?? ""]
+    file.type && file.type !== "text/x-markdown" && extension !== "csv" ? file.type : formats[extension ?? ""]
   );
-  if (!mime.success) throw new Error("Elige una imagen, un PDF, un TXT o un Markdown.");
+  if (!mime.success) throw new Error("Elige una imagen, un PDF, un TXT, un CSV o un Markdown.");
   return { name: name.data, mimeType: mime.data };
 }
 

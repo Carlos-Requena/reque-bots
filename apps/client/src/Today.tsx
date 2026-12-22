@@ -1,9 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { BookOpen, ChevronRight, CupSoda, Moon, Radar, RefreshCw, Repeat, ShieldCheck, Sparkles } from "lucide-react";
+import { BookOpen, ChevronRight, CupSoda, Moon, Radar, RefreshCw, Repeat, ShieldCheck, Sparkles, Wallet } from "lucide-react";
 import type { NotificationKind, TodaySnapshot } from "@requena-bots/shared";
 import { ChatMarkdown } from "./ChatMarkdown.js";
 import { stamp } from "./Controls.js";
 import { DayLine, dayMoments, RoutineList, useRoutines } from "./Day.js";
+import { ExpenseGlance } from "./Expenses.js";
+import { EXPENSES_PANEL, expenseNotice } from "./expenseWords.js";
 import type { Place } from "./Home.js";
 import { findingBody, findingTitle } from "./labels.js";
 import type { Panel } from "./Menu.js";
@@ -129,6 +131,7 @@ export function Today({ w, tea, openPage, browse, open, enter }: {
         <button type="button" className="pill" onClick={() => void w.refreshToday()}>Volver a probar</button>
       </div>}
       <section><h2>El día</h2><DayLine w={w} moments={moments} now={now} /></section>
+      <ExpenseGlance w={w} open={() => openPage(EXPENSES_PANEL)} quiet />
       <section><h2>Rutinas</h2><RoutineList {...plan} w={w} open={open} /></section>
       {!today && !w.todayError && <small role="status">Mirando el resto</small>}
       {today && <fieldset className="today-widgets" disabled={busy}>
@@ -149,13 +152,14 @@ export function Today({ w, tea, openPage, browse, open, enter }: {
           {!recent.length && <Siesta doll={dollOf(w, w.bot.id)} tint={roleOf(w.bot).tint} title="Todo en calma">Cuando una rutina o una web vigilada traiga algo, saldrá aquí.</Siesta>}
           <div className="card-list">
             {visible.map((item) => {
-              const [label, Icon] = findings[item.kind];
+              const money = expenseNotice(item);
+              const [label, Icon] = money ? ["Gastos", Wallet] as const : findings[item.kind];
               const chat = item.kind === "routine" ? w.sessions.find((session) => session.id === item.sessionId) : undefined;
               const read = () => void update(() => api?.readNotification(item.id) ?? Promise.resolve());
               return <article key={item.id} className="finding" data-unread={!item.read}>
                 <span className="menu-icon"><Icon /></span>
                 <span><b>{findingTitle(item)}</b>
-                  {item.kind === "routine" ? <span className="finding-text"><ChatMarkdown text={findingBody(item.body)} /></span> : <p>{item.body}</p>}
+                  {item.kind === "routine" ? <span className="finding-text"><ChatMarkdown text={findingBody(item.body)} /></span> : <p>{money?.body ?? item.body}</p>}
                   <small>{label}, {shortWhen(item.createdAtIso)}</small>
                   {chat && <button type="button" className="link finding-chat" onClick={() => {
                     if (!item.read) read();

@@ -119,24 +119,24 @@ export const DAILY_SKILL_TEMPLATES: readonly DailySkillTemplate[] = Object.freez
       botId: "mihari",
       title: "Light Finance",
       summary:
-        "Reads receipts into an Expenses page with merchant, date, amount, and category, and exports it as CSV, PDF, or Google Sheets.",
+        "Logs receipts and statements in the expense ledger of the owner, tells how the month goes against its goal, and exports it.",
       whenToApply:
         "The owner shares a photo or PDF of a receipt or invoice, or asks how much was spent or for an export.",
       inputsAndAccess:
-        "The shared receipt, the Expenses page of the bot with the owner's own categories, and, if connected, the Google Sheet that the owner named.",
+        "The shared receipt or Revolut statement, the expense ledger, and, if connected, the Google Sheet that the owner named.",
       stepsAndDecisionRules: [
         "1. Extract merchant, date, total, currency, and category. Read the total that was paid, not a subtotal or the tax.",
-        "2. Use the categories already in the Expenses page. Ask before you add a new one.",
-        "3. Treat a receipt with the same merchant, date, and total as a duplicate, and ask before you add it.",
-        "4. Update the table and the monthly chart of the Expenses page. If the page does not exist, create it with page_create.",
+        "2. Log it with expense_add. Leave out the category if you are not sure: the ledger remembers the one of each merchant.",
+        "3. The ledger skips a payment that is already there. Ask the owner before you repeat it with allowDuplicates. Import a Revolut statement with expense_import, never row by row.",
+        "4. For a question or a regular report, read the ledger with expense_query and say its numbers as they are. Lead with how the month goes against its goal. To report on its own, propose a routine that reads expenses.",
         "5. For an export, use file_create with csv or pdf, or append to the named Google Sheet."
       ].join("\n"),
       validation:
-        "The sum of the rows equals the totals shown. Amounts keep their currency and are never converted without a rate from the owner. If a field is not legible, ask instead of guessing.",
+        "Every total comes from the ledger, never from your own sum. Amounts keep their currency and are never converted without a rate from the owner. If a field is not legible, ask instead of guessing.",
       deliveryFormat:
         "One line per receipt (merchant, date, amount, category) and the new total of its month. Exports have one row per receipt.",
       approvalActions:
-        "Changing the existing Expenses page and writing to Google Sheets. Never make a payment or a transfer."
+        "Deleting a payment and writing to Google Sheets. Never make a payment or a transfer."
     },
     {
       id: "read-later-queue",

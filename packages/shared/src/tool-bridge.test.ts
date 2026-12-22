@@ -102,7 +102,13 @@ describe("UI actions", () => {
       "routine_change",
       "memory_save",
       "watch_create",
-      "web_fetch"
+      "web_fetch",
+      "expense_add",
+      "expense_query",
+      "expense_change",
+      "expense_goals",
+      "expense_board",
+      "expense_import"
     ]);
   });
 
@@ -250,7 +256,7 @@ describe("file and bot actions", () => {
     ]) {
       expect(BotActionSchema.safeParse(refused).success).toBe(false);
     }
-    expect([...RESERVED_MCP_SERVER_IDS]).toEqual(["ui", "files", "bots", "pages", "watches", "routines", "memory", "web"]);
+    expect([...RESERVED_MCP_SERVER_IDS]).toEqual(["ui", "files", "bots", "pages", "watches", "routines", "memory", "web", "expenses"]);
   });
 });
 

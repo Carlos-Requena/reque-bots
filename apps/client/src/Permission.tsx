@@ -5,6 +5,7 @@ import type { ApprovalUserAction, PendingApprovalRecord } from "@requena-bots/sh
 import {
   ApprovalPreview, composioApproval, directApproval, DirectPreview, executionTarget, isExecution, requestJson, RequestHeading, RequestScroll, visibleText
 } from "./ApprovalPreview.js";
+import { DeletionRequest, expenseDeletion } from "./ExpenseCard.js";
 import { canDecide } from "./daemonClient.js";
 import { own, reasonText } from "./labels.js";
 import { CHANGES, ROUTINE_ACTION, routineApproval, routineChange, RoutineChangeRequest, RoutineRequest } from "./RoutineCard.js";
@@ -16,7 +17,7 @@ import { describe, type Workspace } from "./useWorkspace.js";
 const plainActions: Readonly<Record<string, string>> = {
   "files.write": "Guardar un archivo", "sandbox.exec": "Ejecutar algo en el ordenador",
   [ROUTINE_ACTION]: "Crear una rutina", "routine.pause": CHANGES.pause.ask, "routine.resume": CHANGES.resume.ask,
-  "routine.delete": CHANGES.delete.ask
+  "routine.delete": CHANGES.delete.ask, "expense.delete": "Borrar un gasto"
 };
 
 /** A bot asks to do something. Holding the button allows it once. */
@@ -33,11 +34,12 @@ export function Approval({ record, workspace: w, signed = false }: {
   const routine = useMemo(() => routineApproval(record), [record]);
   const change = useMemo(() => routineChange(record), [record]);
   const link = useMemo(() => linkApproval(record), [record]);
-  const asked = routine ?? change ?? link;
+  const deletion = useMemo(() => expenseDeletion(record), [record]);
+  const asked = routine ?? change ?? link ?? deletion;
   const editable = useMemo(() => w.api ? editableData(record) : undefined, [record, w.api]);
   const [editing, edit] = useState(false);
   const form = useRef<HTMLFormElement>(null);
-  const garbled = record.actionKey.startsWith("routine.") && !asked;
+  const garbled = /^(?:routine|expense)\./.test(record.actionKey) && !asked;
   const execution = isExecution(record);
   const showRecord = w.api || execution;
   const source = execution ? executionTarget(record) : visibleText(request ? request.serverId + " · " + request.toolName : name);
@@ -52,7 +54,7 @@ export function Approval({ record, workspace: w, signed = false }: {
     })().catch((error: unknown) => w.setError(describe(error)));
   }
   const content = <>
-    {preview ? <ApprovalPreview preview={preview} /> : routine ? <RoutineRequest routine={routine} /> : change ? <RoutineChangeRequest change={change} /> : link ? <LinkRequest link={link} /> : direct ? <>
+    {preview ? <ApprovalPreview preview={preview} /> : routine ? <RoutineRequest routine={routine} /> : change ? <RoutineChangeRequest change={change} /> : link ? <LinkRequest link={link} /> : deletion ? <DeletionRequest payment={deletion} /> : direct ? <>
       <div className="request-heading"><direct.Icon aria-hidden="true" /><h3>{visibleText(direct.title)}</h3></div>
       <DirectPreview request={direct} />
     </> :
@@ -78,7 +80,7 @@ export function Approval({ record, workspace: w, signed = false }: {
       </div>}
       {execution && (single ? <RequestHeading tool={single} /> : preview ? <h3>{preview.tools.length} acciones en tus apps</h3> :
         <small className="permission-warn">Destino sin comprobar · {source}</small>)}
-      {asked && <small className="permission-kind">{change ? CHANGES[change.change].ask : link ? link.title : "Rutina nueva"}</small>}
+      {asked && <small className="permission-kind">{change ? CHANGES[change.change].ask : link ? link.title : deletion ? "Tus gastos" : "Rutina nueva"}</small>}
       {garbled && <small className="permission-warn">No está bien escrita. Mira los detalles antes de decidir.</small>}
       {editing && editable ? <RequestScroll><form className="stack approval-form" ref={form} onSubmit={(event) => event.preventDefault()}>
         <ApprovalFields data={editable} />

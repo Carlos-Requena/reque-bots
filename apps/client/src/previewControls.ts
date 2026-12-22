@@ -1,6 +1,7 @@
 import * as S from "@requena-bots/shared";
 import type { governed } from "./governed.js";
 import { fleet } from "./preview.js";
+import { previewExpenses } from "./previewExpenses.js";
 
 export type Controls = ReturnType<typeof governed>;
 
@@ -474,6 +475,7 @@ export function previewControls(): Controls {
         ]
       };
     },
+    ...previewExpenses(),
     pages: async (botId) => (await pages.list()).reverse().filter((p) => !botId || p.botId === botId),
     page: async (id) => pages.get(id),
     createPage: async (input) =>

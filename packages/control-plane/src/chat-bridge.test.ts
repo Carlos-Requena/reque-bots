@@ -1018,7 +1018,7 @@ describe("available actions", () => {
     });
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });
     await send(controlPlane, id);
-    expect(turns[0]?.prompt.length).toBeLessThan(18_500);
+    expect(turns[0]?.prompt.length).toBeLessThan(21_500);
     expect(turns[0]?.prompt).toMatch(/\(\d+ more actions omitted\)/);
   });
 });

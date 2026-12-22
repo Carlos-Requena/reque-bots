@@ -99,7 +99,13 @@ export const ToolActionKindSchema = z.enum([
   "routine_change",
   "memory_save",
   "watch_create",
-  "web_fetch"
+  "web_fetch",
+  "expense_add",
+  "expense_query",
+  "expense_change",
+  "expense_goals",
+  "expense_board",
+  "expense_import"
 ]);
 export type ToolActionKind = z.infer<typeof ToolActionKindSchema>;
 
@@ -280,6 +286,7 @@ export const AuditLogRecordSchema = z
       "session_lifecycle",
       "turn_lifecycle",
       "memory_change",
+      "expense_change",
       "rule_change",
       "sandbox_lifecycle",
       "mcp_server_change",

@@ -54,6 +54,15 @@ const LINES: readonly (readonly [RegExp, Write])[] = [
   [/^Bot '([^']+)' listed its routines\.$/, (bot) => named(bot) + " miró sus rutinas."],
   [/^Bot '([^']+)' changed its routine '[^']+': (pause|resume|delete)\.$/, (bot, change) =>
     named(bot) + (change === "pause" ? " pausó" : change === "resume" ? " encendió" : " borró") + " una rutina con tu permiso."],
+  [/^Bot '([^']+)' used the expense ledger: (add|query|change|goals|board|import)\.$/, (bot, deed) => named(bot) + (
+    deed === "add" ? " apuntó gastos." : deed === "query" ? " miró tus gastos." : deed === "change" ? " corrigió un gasto." :
+    deed === "goals" ? " cambió tus objetivos de gasto." : deed === "board" ? " cambió tu panel de gastos." : " importó tu extracto de Revolut.")],
+  [/^Logged (\d+) expense\(s\) from (?:chat|manual)\.$/, (count) => count === "1" ? "Un gasto nuevo." : count + " gastos nuevos."],
+  [/^Changed expense '[^']+': /, () => "Se corrigió un gasto."],
+  [/^Deleted expense '[^']+'\.$/, () => "Se borró un gasto."],
+  [/^Changed the expense goals\.$/, () => "Cambiaron tus objetivos de gasto."],
+  [/^(?:Changed|Restored) the expense board/, () => "Cambió tu panel de gastos."],
+  [/^Imported a Revolut statement: (\d+) added, (\d+) known, (\d+) matched, (\d+) ignored\.$/, (added) => "Extracto de Revolut importado, con " + added + " pagos nuevos."],
   [/^Updated bot '([^']+)': /, (bot) => "Cambiaste a " + named(bot) + "."],
   [/^Registered MCP server '([^']+)'/, (server) => "Se añadió el servidor " + server + "."]
 ];

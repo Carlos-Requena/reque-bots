@@ -284,6 +284,12 @@ describe("native tool calls in a chat", () => {
       "memory_save",
       "watch_create",
       "web_fetch",
+      "expense_query",
+      "expense_add",
+      "expense_change",
+      "expense_goals",
+      "expense_board",
+      "expense_import",
       "page_create",
       "mcp_0_linear_list_issues",
       "mcp_1_linear_create_issue"

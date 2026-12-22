@@ -11,6 +11,8 @@ import {
   BotActionSchema,
   BotProfileSchema,
   CheckpointRecordSchema,
+  ExpenseRecordSchema,
+  ExpenseSettingsSchema,
   GeneratedFileRecordSchema,
   InferenceHookRecordSchema,
   MessageAttachmentSchema,
@@ -42,6 +44,8 @@ import {
   type BotMemoryEntry,
   type BotProfile,
   type CheckpointRecord,
+  type ExpenseRecord,
+  type ExpenseSettings,
   type InferenceHookRecord,
   type InferenceHookStage,
   type McpServerRecord,
@@ -70,6 +74,7 @@ import {
   type VaultSecretMetadata
 } from "@requena-bots/shared";
 import type { StoredAttachment } from "./attachments.js";
+import type { StoredExpense } from "./expenses.js";
 import type { StoredGeneratedFile } from "./generated-files.js";
 import { canonicalJson } from "./canonical.js";
 import { ControlPlaneError } from "./errors.js";
@@ -101,7 +106,9 @@ const OWNER_DATA_TABLES = [
   "generated_files",
   "web_watches",
   "notifications",
-  "memory_proposals"
+  "memory_proposals",
+  "expenses",
+  "expense_settings"
 ] as const;
 
 const INITIAL_SCHEMA_SQL = `
@@ -807,6 +814,32 @@ function applyProposalStates(database: DatabaseSync): void {
   database.exec(PROPOSED_ACTIONS_SCHEMA_SQL);
 }
 
+const EXPENSES_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS expenses (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  external_id TEXT UNIQUE,
+  spent_on TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  merchant TEXT NOT NULL,
+  category TEXT NOT NULL,
+  note TEXT,
+  source TEXT NOT NULL CHECK (source IN ('chat', 'manual', 'revolut')),
+  created_at_iso TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS expenses_by_day ON expenses (spent_on);
+CREATE TABLE IF NOT EXISTS expense_merchants (
+  merchant_key TEXT PRIMARY KEY,
+  category TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS expense_deletions (external_id TEXT PRIMARY KEY) STRICT;
+CREATE TABLE IF NOT EXISTS expense_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  settings_json TEXT NOT NULL
+) STRICT;
+`;
+
 /** One step per schema version. Released steps never change; add a new one instead. */
 export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(INITIAL_SCHEMA_SQL),
@@ -822,7 +855,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(GENERATED_FILES_SCHEMA_SQL),
   applyDailyApp,
   applyClockRoutines,
-  applyProposalStates
+  applyProposalStates,
+  applySql(EXPENSES_SCHEMA_SQL)
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -1229,6 +1263,25 @@ function toPageComment(row: Row): PageCommentRecord {
     replacedBlock: row["replaced_block"] === 1,
     createdAtIso: row["created_at_iso"]
   });
+}
+
+function toStoredExpense(row: Row): StoredExpense {
+  const note = optional(row["note"]);
+  const externalId = optional(row["external_id"]);
+  return {
+    record: ExpenseRecordSchema.parse({
+      id: row["id"],
+      date: row["spent_on"],
+      amountCents: row["amount_cents"],
+      currency: row["currency"],
+      merchant: row["merchant"],
+      category: row["category"],
+      ...(note === undefined ? {} : { note }),
+      source: row["source"],
+      createdAtIso: row["created_at_iso"]
+    }),
+    ...(externalId === undefined ? {} : { externalId: String(externalId) })
+  };
 }
 
 function toWebWatch(row: Row): WebWatchRecord {
@@ -1963,6 +2016,111 @@ export class SqliteStore {
 
   markAllNotificationsRead(): number {
     return this.run("UPDATE notifications SET is_read = 1 WHERE is_read = 0");
+  }
+
+  insertExpense({ record, externalId }: StoredExpense): void {
+    this.run(
+      `INSERT INTO expenses (id, external_id, spent_on, amount_cents, currency, merchant, category,
+         note, source, created_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      record.id,
+      externalId ?? null,
+      record.date,
+      record.amountCents,
+      record.currency,
+      record.merchant,
+      record.category,
+      record.note ?? null,
+      record.source,
+      record.createdAtIso
+    );
+  }
+
+  getExpense(id: string): StoredExpense | undefined {
+    const row = this.row("SELECT * FROM expenses WHERE id = ?", id);
+    return row === undefined ? undefined : toStoredExpense(row);
+  }
+
+  updateExpense(record: ExpenseRecord): void {
+    this.run(
+      `UPDATE expenses SET spent_on = ?, amount_cents = ?, merchant = ?, category = ?, note = ?
+       WHERE id = ?`,
+      record.date,
+      record.amountCents,
+      record.merchant,
+      record.category,
+      record.note ?? null,
+      record.id
+    );
+  }
+
+  linkExpense(id: string, externalId: string): void {
+    this.run("UPDATE expenses SET external_id = ? WHERE id = ?", externalId, id);
+  }
+
+  deleteExpense(id: string): void {
+    this.run(
+      `INSERT OR IGNORE INTO expense_deletions (external_id)
+       SELECT external_id FROM expenses WHERE id = ? AND external_id IS NOT NULL`,
+      id
+    );
+    this.run("DELETE FROM expenses WHERE id = ?", id);
+  }
+
+  listExpenses({ from, to }: { readonly from: string; readonly to: string }): readonly StoredExpense[] {
+    return this.rows(
+      "SELECT * FROM expenses WHERE spent_on BETWEEN ? AND ? ORDER BY spent_on DESC, seq DESC",
+      from,
+      to
+    ).map(toStoredExpense);
+  }
+
+  hasExternalExpense(externalId: string): boolean {
+    return (
+      this.row(
+        `SELECT external_id FROM expenses WHERE external_id = ?
+         UNION SELECT external_id FROM expense_deletions WHERE external_id = ?`,
+        externalId,
+        externalId
+      ) !== undefined
+    );
+  }
+
+  firstExpenseDate(): string | undefined {
+    const first = optional(this.row("SELECT MIN(spent_on) AS first FROM expenses")?.["first"]);
+    return first === undefined ? undefined : String(first);
+  }
+
+  listExpenseCategories(): readonly string[] {
+    return this.rows(
+      "SELECT category FROM expenses GROUP BY category ORDER BY COUNT(*) DESC, category"
+    ).map((row) => String(row["category"]));
+  }
+
+  getMerchantCategory(merchantKey: string): string | undefined {
+    const row = this.row("SELECT category FROM expense_merchants WHERE merchant_key = ?", merchantKey);
+    return row === undefined ? undefined : String(row["category"]);
+  }
+
+  saveMerchantCategory(merchantKey: string, category: string): void {
+    this.run(
+      `INSERT INTO expense_merchants (merchant_key, category) VALUES (?, ?)
+       ON CONFLICT (merchant_key) DO UPDATE SET category = excluded.category`,
+      merchantKey,
+      category
+    );
+  }
+
+  getExpenseSettings(): ExpenseSettings | undefined {
+    const row = this.row("SELECT settings_json FROM expense_settings WHERE id = 1");
+    return row === undefined ? undefined : ExpenseSettingsSchema.parse(parseJson(row["settings_json"]));
+  }
+
+  saveExpenseSettings(settings: ExpenseSettings): void {
+    this.run(
+      "INSERT OR REPLACE INTO expense_settings (id, settings_json) VALUES (1, ?)",
+      JSON.stringify(settings)
+    );
   }
 
   insertWebWatch(watch: WebWatchRecord): void {

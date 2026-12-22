@@ -115,6 +115,11 @@ const PER_ACTION_APPROVALS: readonly {
     covers: /^routine\./,
     isTargetedBy: /^routine[.*]/,
     reason: "Routine changes require explicit per-action approval (allow_once only)."
+  },
+  {
+    covers: /^expense\./,
+    isTargetedBy: /^expense[.*]/,
+    reason: "Deleting an expense requires explicit per-action approval (allow_once only)."
   }
 ];
 

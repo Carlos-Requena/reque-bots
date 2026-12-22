@@ -2,6 +2,7 @@ import type { LucideIcon } from "lucide-react";
 import type { BotProfile } from "@requena-bots/shared";
 import { artifactFor, isToolSetup, toolInfo, toolPresentation } from "./ChatBlocks.js";
 import type { Conversation } from "./conversation.js";
+import { expenseDeed } from "./ExpenseCard.js";
 import { CHANGES } from "./RoutineCard.js";
 import { shapeOf } from "./resultShapes.js";
 import { stepLabel } from "./steps.js";
@@ -57,6 +58,7 @@ export function callOutcomes(cards: readonly CallCard[], waiting: readonly strin
       case "routine_change": return [{ text: "Rutina «" + artifact.name + "»: " + CHANGES[artifact.change].done.toLowerCase(), ok: true }];
       case "memory": return [{ text: (artifact.isSaved ? "Recordará: " : "Propone recordar: ") + artifact.content, ok: true }];
       case "watch": return [{ text: "Vigila «" + artifact.title + "»", ok: true }];
+      case "expenses": return artifact.did === "read" ? [] : [{ text: expenseDeed(artifact), ok: true }];
       case "routine": return [{ text: "Rutina «" + artifact.name + "»", ok: true }];
       case "file": return [{ text: "Archivo «" + artifact.file.title + "»", ok: true }];
       case "app": return shapeOf(artifact, undefined).kind === "change" ? [{ text: label + ": " + (artifact.items[0]?.title ?? "hecho"), ok: true }] : [];

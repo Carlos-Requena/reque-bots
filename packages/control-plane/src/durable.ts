@@ -27,7 +27,9 @@ import {
   describePerActionApproval,
   describeRefusedAllowPattern,
   evaluateApprovalRules,
+  AddExpenseRequestSchema,
   InboxCaptureRequestSchema,
+  ListExpensesQuerySchema,
   isApprovalActionAllowed,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_COLLABORATION_DEPTH,
@@ -87,7 +89,17 @@ import {
   type CreateVaultSecretRequest,
   type DiscoverMcpToolsRequest,
   EditApprovalRequestSchema,
+  type AddExpenseRequest,
   type EditApprovalRequest,
+  type ExpenseBoard,
+  type ExpenseGoals,
+  type ExpenseGoalsInput,
+  type ExpenseImportResult,
+  type ExpenseRecord,
+  type ExpenseView,
+  type ImportExpensesRequest,
+  type ListExpensesQuery,
+  type PatchExpense,
   type GeneratedFileRecord,
   type InboxCaptureRequest,
   type InboxCaptureResponse,
@@ -224,7 +236,9 @@ import {
 } from "./observability.js";
 import { LivingMemory } from "./memory.js";
 import type { NativeToolset } from "./native-tools.js";
+import { ExpenseLedger } from "./expenses.js";
 import { NotificationCenter } from "./notifications.js";
+import { isRevolutStatement } from "./revolut.js";
 import { PageLibrary } from "./pages.js";
 import { ProactivityRunner } from "./proactivity.js";
 import { buildTurnPrompt, formatAttachments, type TurnPrompt } from "./prompt.js";
@@ -652,6 +666,7 @@ export class DurableControlPlane {
   private readonly proactivity: ProactivityRunner;
   private readonly pages: PageLibrary;
   private readonly notifications: NotificationCenter;
+  private readonly expenses: ExpenseLedger;
   private readonly memory: LivingMemory;
   private readonly watches: WebWatchEngine;
   private readonly actions: ChatActionBridge;
@@ -735,6 +750,10 @@ export class DurableControlPlane {
     });
     const assertBot = (botId: string): void => void this.getBot(botId);
     this.notifications = new NotificationCenter(context);
+    this.expenses = new ExpenseLedger({
+      context,
+      notify: (notification) => void this.notifications.publish(notification)
+    });
     this.memory = new LivingMemory({ context, notifications: this.notifications, assertBot });
     this.watches = new WebWatchEngine({
       context,
@@ -816,6 +835,8 @@ export class DurableControlPlane {
           this.memory.addBotMemory(botId, { category, content });
         }
       },
+      expenses: this.expenses,
+      readStatement: (sessionId) => this.readStatement(sessionId),
       createWatch: (watch) => this.watches.create(watch),
       readWeb: (url, part, signal) => webReader.read(url, part, signal),
       changeRoutine: (routineId, change) =>
@@ -2084,6 +2105,22 @@ export class DurableControlPlane {
     return message === undefined ? undefined : this.store.getSharedLinks(message.id);
   }
 
+  private readStatement(sessionId: string): string {
+    for (const stored of this.store.listSessionAttachments(sessionId).toReversed()) {
+      if (stored.record.mimeType !== "text/plain") {
+        continue;
+      }
+      const text = new TextDecoder().decode(this.attachments.read(stored));
+      if (isRevolutStatement(text)) {
+        return text;
+      }
+    }
+    throw new ControlPlaneError(
+      "not_found",
+      "There is no Revolut statement in this chat. Ask the owner to open their account in Revolut, choose Statement, export it as Excel or CSV, and attach the .csv file here or import it in the expense panel."
+    );
+  }
+
   private isRemembered(botId: string, content: string): boolean {
     return this.listBotMemory(botId).some((entry) => entry.content === content);
   }
@@ -2721,6 +2758,45 @@ export class DurableControlPlane {
 
   runProactivityTick(input: ProactivityTickRequest): Promise<ProactivityTickResult> {
     return this.track(this.proactivity.tick(input));
+  }
+
+  getExpenses(month?: string): ExpenseView {
+    return this.expenses.view(month);
+  }
+
+  listExpenses(query: ListExpensesQuery): readonly ExpenseRecord[] {
+    const { month, category, search } = parseInput(ListExpensesQuerySchema, query);
+    return this.expenses.split({ by: "category", period: "month", category, search }, month).items;
+  }
+
+  addExpense(input: AddExpenseRequest): ExpenseRecord {
+    const { allowDuplicates, ...expense } = parseInput(AddExpenseRequestSchema, input);
+    const { added } = this.expenses.add([expense], { source: "manual", allowDuplicates });
+    const [record] = added;
+    if (record === undefined) {
+      throw new ControlPlaneError("conflict", "That payment is already there.");
+    }
+    return record;
+  }
+
+  updateExpense(id: string, input: PatchExpense): ExpenseRecord {
+    return this.expenses.update(id, input);
+  }
+
+  deleteExpense(id: string): void {
+    this.expenses.delete(id);
+  }
+
+  setExpenseGoals(input: ExpenseGoalsInput): ExpenseGoals {
+    return this.expenses.setGoals(input);
+  }
+
+  restoreExpenseBoard(): ExpenseBoard {
+    return this.expenses.restoreBoard();
+  }
+
+  importExpenses({ text }: ImportExpensesRequest): ExpenseImportResult {
+    return this.expenses.importStatement(text);
   }
 
   listPages(botId?: string): readonly PageRecord[] {

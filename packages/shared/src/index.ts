@@ -19,6 +19,7 @@ export * from "./memory.js";
 export * from "./watches.js";
 export * from "./daily-skills.js";
 export * from "./generated-files.js";
+export * from "./expenses.js";
 export * from "./tool-bridge.js";
 export * from "./fences.js";
 export * from "./provider-endpoints.js";

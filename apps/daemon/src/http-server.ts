@@ -71,6 +71,7 @@ import {
   type TlsCredentials
 } from "./config.js";
 import { createDailyRoutes } from "./daily-routes.js";
+import { createExpenseRoutes } from "./expense-routes.js";
 import { DockerCliTransport } from "./docker-transport.js";
 import { createFileRoutes } from "./file-routes.js";
 import { createGoogleRoutes } from "./google-routes.js";
@@ -653,6 +654,7 @@ export function createDaemonServer(options: DaemonServerOptions): DaemonServer {
     ...createProactivityRoutes(controlPlane),
     ...createPageRoutes(controlPlane),
     ...createDailyRoutes(controlPlane),
+    ...createExpenseRoutes(controlPlane),
     ...createPairingRoutes(
       controlPlane,
       disconnectRevokedDevices,

@@ -10,6 +10,14 @@ import {
 } from "./api.js";
 import { ClockScheduleInputSchema, ClockScheduleSchema } from "./clock.js";
 import {
+  AddExpensesActionSchema,
+  ChangeExpenseActionSchema,
+  ImportExpensesActionSchema,
+  QueryExpensesActionSchema,
+  SetExpenseBoardActionSchema,
+  SetExpenseGoalsActionSchema
+} from "./expenses.js";
+import {
   GeneratedFileFormatSchema,
   MAX_GENERATED_FILE_CONTENT_CHARS,
   MAX_GENERATED_FILE_NAME_LENGTH,
@@ -53,6 +61,7 @@ export const WATCHES_SERVER_ID = "watches";
 export const ROUTINES_SERVER_ID = "routines";
 export const MEMORY_SERVER_ID = "memory";
 export const WEB_SERVER_ID = "web";
+export const EXPENSES_SERVER_ID = "expenses";
 /** The server ids that events of built-in actions use. No MCP server may ever take one. */
 export const RESERVED_MCP_SERVER_IDS: ReadonlySet<string> = new Set([
   UI_SERVER_ID,
@@ -62,7 +71,8 @@ export const RESERVED_MCP_SERVER_IDS: ReadonlySet<string> = new Set([
   WATCHES_SERVER_ID,
   ROUTINES_SERVER_ID,
   MEMORY_SERVER_ID,
-  WEB_SERVER_ID
+  WEB_SERVER_ID,
+  EXPENSES_SERVER_ID
 ]);
 
 /** Mermaid diagram headers that a `mermaid` action may start with. */
@@ -439,7 +449,8 @@ export type RoutineApprovalParameters = z.output<typeof RoutineApprovalParameter
  * private download, `ask_bot` and `delegate_to_bot` involve one other bot, `page_create` adds a page
  * of the bot, `web_watch` checks a watch that the owner configured, and `routine_create` and
  * `routine_change` add or change a routine once the owner allows it, and `routine_list` lists them.
- * `memory_save` remembers something, and `watch_create` and `web_fetch` open links of the owner.
+ * `memory_save` remembers something, and `watch_create` and `web_fetch` open links of the owner. The
+ * `expense_*` kinds keep the expense ledger of the owner.
  */
 export const BotActionSchema = z.discriminatedUnion("kind", [
   z
@@ -474,7 +485,13 @@ export const BotActionSchema = z.discriminatedUnion("kind", [
   ChangeRoutineActionSchema,
   SaveMemoryActionSchema,
   CreateWatchActionSchema,
-  FetchWebActionSchema
+  FetchWebActionSchema,
+  AddExpensesActionSchema,
+  QueryExpensesActionSchema,
+  ChangeExpenseActionSchema,
+  SetExpenseGoalsActionSchema,
+  SetExpenseBoardActionSchema,
+  ImportExpensesActionSchema
 ]);
 export type BotAction = z.output<typeof BotActionSchema>;
 

@@ -2,6 +2,8 @@ import {
   BotActionSchema,
   BotMemoryCategorySchema,
   ClockRepeatSchema,
+  ExpenseGroupSchema,
+  ExpensePeriodSchema,
   RoutineChangeSchema,
   GeneratedFileFormatSchema,
   MAX_GENERATED_FILE_CONTENT_CHARS,
@@ -295,6 +297,120 @@ export const DAILY_TOOLS: readonly NativeTool[] = [
       },
       ["url"]
     )
+  )
+];
+
+/** Reads the expense ledger of the owner. */
+export const EXPENSE_QUERY_TOOL: NativeTool = builtIn(
+  "expense_query",
+  "expense_query",
+  "Read the expense ledger of the owner: how the month goes against its goal, one split, and the payments that match, with their ids. Amounts are in cents and already worked out.",
+  object(
+    {
+      month: text("Month, as YYYY-MM. Defaults to this one."),
+      period: { type: "string", enum: ExpensePeriodSchema.options, description: "Defaults to month." },
+      by: { type: "string", enum: ExpenseGroupSchema.options, description: "How to split. Defaults to category." },
+      category: text("Only this category."),
+      search: text("Only payments with this text.")
+    },
+    []
+  )
+);
+
+/** Keeps the expense ledger of the owner, its goals, and its board. */
+export const EXPENSE_TOOLS: readonly NativeTool[] = [
+  EXPENSE_QUERY_TOOL,
+  builtIn(
+    "expense_add",
+    "expense_add",
+    "Log payments of the owner at once, whenever they say that they spent something. One that is already there is skipped.",
+    object(
+      {
+        items: {
+          type: "array",
+          minItems: 1,
+          maxItems: 50,
+          items: object(
+            {
+              amount: { type: "number", description: "Units, such as 12.5. Negative for a refund." },
+              merchant: text("Where or what for, in a few words."),
+              date: text("Day, as YYYY-MM-DD. Defaults to today."),
+              category: text("Leave it out if you are not sure."),
+              currency: text("Such as EUR. Leave it out for the usual one."),
+              note: text("Optional detail.")
+            },
+            ["amount", "merchant"]
+          )
+        },
+        allowDuplicates: { type: "boolean", description: "Only if the owner says that it is another payment." }
+      },
+      ["items"]
+    )
+  ),
+  builtIn(
+    "expense_change",
+    "expense_change",
+    "Correct one payment with patch, or delete it with isDeleted, which the owner approves first.",
+    object(
+      {
+        expenseId: text("Id from expense_query or expense_add."),
+        patch: object(
+          {
+            amount: { type: "number", description: "Units." },
+            merchant: text("New name."),
+            date: text("New day, as YYYY-MM-DD."),
+            category: text("New category. The next payments there get it too."),
+            note: text("New detail.")
+          },
+          []
+        ),
+        isDeleted: { type: "boolean", description: "True to delete it. Leave patch out then." }
+      },
+      ["expenseId"]
+    )
+  ),
+  builtIn(
+    "expense_goals",
+    "expense_goals",
+    "Set the monthly spending goals of the owner, in units. null removes one.",
+    object(
+      {
+        goals: object(
+          {
+            monthly: { type: ["number", "null"], description: "Goal of the whole month." },
+            categories: {
+              type: "object",
+              additionalProperties: { type: ["number", "null"] },
+              description: "Goal of each category, by its name."
+            }
+          },
+          []
+        )
+      },
+      ["goals"]
+    )
+  ),
+  builtIn(
+    "expense_board",
+    "expense_board",
+    "Rearrange the expense panel when the owner asks to change how it looks. board replaces the whole panel, so read the present one with expense_query first. isRestored puts back the one before.",
+    object(
+      {
+        board: {
+          type: "object",
+          description:
+            "title, accent (bot, green, blue, violet, amber, pink), and widgets: 1 to 12, each with a unique id, a kind, an optional title, and size half or full. Kinds: goal, pace, breakdown (by: category, merchant, day, month, weekday; period: month, last_month, week, last_30_days, year; draw: bars, donut, columns, line; limit; category), budgets, recent (limit, category), note (text)."
+        },
+        isRestored: { type: "boolean", description: "True to undo the last change. Leave board out then." }
+      },
+      []
+    )
+  ),
+  builtIn(
+    "expense_import",
+    "expense_import",
+    "Import the Revolut statement in CSV that the owner attached to this chat. It never adds a payment twice.",
+    object({}, [])
   )
 ];
 

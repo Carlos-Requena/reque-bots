@@ -15,6 +15,8 @@ import {
 } from "./PageBlocks.js";
 import { PageTable } from "./PageTable.js";
 import { DaemonError } from "./daemonClient.js";
+import { ExpenseGlance, ExpensePanel } from "./Expenses.js";
+import { EXPENSES_PANEL } from "./expenseWords.js";
 import { FileCard } from "./ChatFiles.js";
 import { toolOptions } from "./Computer.js";
 import { say } from "./labels.js";
@@ -543,6 +545,7 @@ function Files({ w }: ToolProps) {
 /** `opened` tells that the page asked for has been shown, so it does not open again when the list comes back. */
 export function Panels({ initialPageId, opened, ...props }: ToolProps & { initialPageId?: string; opened?: () => void }) {
   const [tab, select] = useState<"Paneles" | "Archivos">("Paneles");
+  const [money, nameMoney] = useState("Gastos");
   const [panel, setPanel] = useState({ id: initialPageId ?? "", nonce: 0 });
   useEffect(() => { if (initialPageId) opened?.(); }, [initialPageId, opened]);
   function choose(id: string, from?: number) {
@@ -553,7 +556,11 @@ export function Panels({ initialPageId, opened, ...props }: ToolProps & { initia
     <>
       <header className="page-head"><div><h1>Paneles</h1></div></header>
       <Tabs items={["Paneles", "Archivos"]} active={tab} select={select} />
-      {tab === "Archivos" ? <Files {...props} /> : <Pages {...props} {...panel} choose={choose} />}
+      {tab === "Archivos" ? <Files {...props} /> : <>
+        <ExpenseGlance w={props.w} open={() => choose(EXPENSES_PANEL)} />
+        <Pages {...props} {...panel} choose={choose} />
+      </>}
+      {panel.id === EXPENSES_PANEL && <PanelDialog key={panel.nonce} title={money} close={() => choose("", panel.nonce)}><ExpensePanel w={props.w} named={nameMoney} /></PanelDialog>}
     </>
   );
 }
@@ -574,7 +581,7 @@ function Pages({ id, nonce, choose, ...props }: ToolProps & {
               <button className="primary" onClick={() => choose("new")}><Plus /> Panel nuevo</button>
             </div>
             {!pages.length && <Siesta doll={dollOf(w, w.bot.id)} tint={roleOf(w.bot).tint} title="Ningún panel todavía">Crea el primero o pídeselo a {w.bot.name}.</Siesta>}
-            {id && id !== "new" && !page && <small role="status">Este panel ya no está.</small>}
+            {id && id !== "new" && id !== EXPENSES_PANEL && !page && <small role="status">Este panel ya no está.</small>}
             <div className="panel-grid">
               {pages.map((item) => {
                 const metric = item.blocks.find((block) => block.kind === "metric");

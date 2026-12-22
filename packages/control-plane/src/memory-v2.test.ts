@@ -90,7 +90,7 @@ describe("schema v12", () => {
       expect(controlPlane.getPage("p1")).toMatchObject({ pinnedToToday: false });
       expect(indexed()).toBe(2);
       await controlPlane.close();
-      expect(raw((database) => database.prepare("PRAGMA user_version").get())).toEqual({ user_version: 14 });
+      expect(raw((database) => database.prepare("PRAGMA user_version").get())).toEqual({ user_version: 15 });
       raw((database) => database.exec("PRAGMA user_version = 11"));
     }
   });
