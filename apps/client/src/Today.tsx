@@ -1,8 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { BookOpen, ChevronRight, CupSoda, Moon, Radar, RefreshCw, Repeat, ShieldCheck, Sparkles } from "lucide-react";
 import type { NotificationKind, TodaySnapshot } from "@requena-bots/shared";
+import { ChatMarkdown } from "./ChatMarkdown.js";
 import { stamp } from "./Controls.js";
 import { DayLine, dayMoments, RoutineList, useRoutines } from "./Day.js";
+import type { Place } from "./Home.js";
+import { findingTitle } from "./labels.js";
 import type { Panel } from "./Menu.js";
 import { ChartView, ChecklistView, PageIcon, type ToggleItem } from "./PageBlocks.js";
 import { BlockView, refreshPanel } from "./Pages.js";
@@ -80,8 +83,9 @@ function Numbers({ today }: { today: TodaySnapshot }) {
   );
 }
 
-export function Today({ w, tea, openPage, browse, open }: {
+export function Today({ w, tea, openPage, browse, open, enter }: {
   w: Workspace; tea: Tea; openPage: (id: string) => void; browse: () => void; open: (panel: Panel) => void;
+  enter: (place: Place) => void;
 }) {
   const [expanded, expand] = useState(false);
   const [busy, wait] = useState(false);
@@ -146,10 +150,19 @@ export function Today({ w, tea, openPage, browse, open }: {
           <div className="card-list">
             {visible.map((item) => {
               const [label, Icon] = findings[item.kind];
+              const chat = item.kind === "routine" ? w.sessions.find((session) => session.id === item.sessionId) : undefined;
+              const read = () => void update(() => api?.readNotification(item.id) ?? Promise.resolve());
               return <article key={item.id} className="finding" data-unread={!item.read}>
                 <span className="menu-icon"><Icon /></span>
-                <span><b>{item.title}</b><p>{item.body}</p><small>{label}, {shortWhen(item.createdAtIso)}</small></span>
-                {api && !item.read && <button type="button" className="link" onClick={() => void update(() => api.readNotification(item.id))}>Leído</button>}
+                <span><b>{findingTitle(item)}</b>
+                  {item.kind === "routine" ? <span className="finding-text"><ChatMarkdown text={item.body} /></span> : <p>{item.body}</p>}
+                  <small>{label}, {shortWhen(item.createdAtIso)}</small>
+                  {chat && <button type="button" className="link finding-chat" onClick={() => {
+                    if (!item.read) read();
+                    enter({ botId: item.botId ?? w.selected, room: chat });
+                  }}>Ver en el chat<ChevronRight /></button>}
+                </span>
+                {api && !item.read && <button type="button" className="link" onClick={read}>Leído</button>}
               </article>;
             })}
             {recent.length > SHOWN && <button type="button" className="card-more" aria-expanded={expanded} onClick={() => expand(!expanded)}>

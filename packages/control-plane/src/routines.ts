@@ -3,13 +3,16 @@ import {
   AUTOMATION_RATE_LIMIT_MESSAGE,
   CreateRoutineRequestSchema,
   CreateRoutineTriggerRequestSchema,
+  localTimeZone,
   MAX_ACCOUNT_RUNS_PER_HOUR,
   MAX_ROUTINE_RUNS_PER_HOUR,
   MAX_ROUTINES_PER_BOT,
   MAX_TRIGGERS_PER_ROUTINE,
   MAX_WATCH_TRIGGERS_ACCOUNT,
+  nextClockRun,
   PatchRoutineRequestSchema,
   StoredRoutineRecordSchema,
+  type ClockScheduleInput,
   type CreateRoutineRequest,
   type CreateRoutineTriggerRequest,
   type PatchRoutineRequest,
@@ -30,6 +33,7 @@ import { parseEgressUrl } from "./egress.js";
 import { ControlPlaneError, parseInput } from "./errors.js";
 import type { RuntimeLease } from "./runtime-lease.js";
 import type { NewNotification } from "./notifications.js";
+import type { RoutineScope } from "./routine-reads.js";
 import { requireUsableSkill } from "./skills.js";
 import type { SealedWebhookTrigger } from "./sqlite-store.js";
 import type { VaultCipher } from "./vault-cipher.js";
@@ -58,7 +62,11 @@ export interface RoutineEngineDeps {
   readonly lease: RuntimeLease;
   readonly assertBot: (botId: string) => void;
   readonly openSession: (routine: StoredRoutineRecord) => string;
-  readonly runTurn: (sessionId: string, content: string) => Promise<RoutineTurnOutcome>;
+  readonly runTurn: (
+    sessionId: string,
+    content: string,
+    scope: RoutineScope
+  ) => Promise<RoutineTurnOutcome>;
   readonly runScript: (
     routine: StoredRoutineRecord,
     sessionId: string,
@@ -66,6 +74,7 @@ export interface RoutineEngineDeps {
   ) => Promise<RoutineTurnOutcome>;
   readonly track: <T>(work: Promise<T>) => Promise<T>;
   readonly notify: (notification: NewNotification) => void;
+  readonly postToChat: (botId: string, content: string) => string;
 }
 
 interface RunCause {
@@ -98,6 +107,15 @@ function digest(value: string): Buffer {
 
 function addMinutes(from: Date, minutes: number): string {
   return new Date(from.getTime() + minutes * MINUTE_MS).toISOString();
+}
+
+function nextRunIso(trigger: RoutineTriggerRecord, now: Date): string | undefined {
+  if (trigger.kind === "clock") {
+    return nextClockRun(trigger, now)?.toISOString();
+  }
+  return trigger.kind === "webhook" || trigger.intervalMinutes === undefined
+    ? undefined
+    : addMinutes(now, trigger.intervalMinutes);
 }
 
 /** Renders a skill as instructions for a prompt. */
@@ -137,9 +155,15 @@ function rateLimited(): ControlPlaneError {
  * - A webhook authenticates with its own secret, which is sealed and shown once. Every failure
  *   looks the same to the caller, and whether a routine is disabled is told only after a match. The
  *   body of a webhook call is ignored, so a caller cannot put text in front of the bot.
- * - `tick` starts the due `schedule` and `watch` triggers. Each one waits a full interval from the
- *   tick that claimed it, even if a quota refused the run, and missed intervals never pile up.
- * - A run that succeeds with some output also leaves a notification, in the same transaction.
+ * - `tick` starts the due `schedule`, `clock`, and `watch` triggers. An interval starts again at the
+ *   tick that claimed it, even if a quota refused the run, and missed intervals never pile up. A `clock`
+ *   trigger that was missed, because the machine slept, runs once at the next tick and then waits for
+ *   its next time. Turning a routine back on skips the clock times that passed while it was off.
+ * - `createAtClock` creates a routine with its `clock` trigger, or nothing if either is refused.
+ * - The turn of a run can only read, and only what the `reads` of its routine allow when it starts.
+ * - A run that succeeds with some output also leaves a notification and a message in the chat of its
+ *   bot, in the same transaction, under the name and mode that the routine had when the run started.
+ *   The raw output of a script stays out of the chat.
  */
 export class RoutineEngine {
   private readonly tails = new Map<string, Promise<RoutineRunRecord>>();
@@ -190,6 +214,14 @@ export class RoutineEngine {
     });
   }
 
+  createAtClock(input: CreateRoutineRequest, schedule: ClockScheduleInput): StoredRoutineRecord {
+    return this.deps.context.store.transaction(() => {
+      const { id } = this.create(input);
+      this.addTrigger(id, { ...schedule, kind: "clock" });
+      return this.get(id);
+    });
+  }
+
   update(id: string, input: PatchRoutineRequest): StoredRoutineRecord {
     const patch = parseInput(PatchRoutineRequestSchema, input);
     const { store } = this.deps.context;
@@ -199,7 +231,8 @@ export class RoutineEngine {
       if (patch.skillId !== undefined) {
         this.assertSkill(skillId, current.botId);
       }
-      const { codeScript: currentScript, ...rest } = current;
+      const { codeScript: currentScript, reads: currentReads, ...rest } = current;
+      const reads = patch.reads === undefined ? currentReads : (patch.reads ?? undefined);
       const codeScript =
         patch.codeScript === undefined
           ? currentScript
@@ -210,6 +243,7 @@ export class RoutineEngine {
         ...rest,
         executionMode: patch.executionMode ?? current.executionMode,
         ...(codeScript === undefined ? {} : { codeScript }),
+        ...(reads === undefined ? {} : { reads }),
         name: patch.name ?? current.name,
         instructions: patch.instructions ?? current.instructions,
         enabled: patch.enabled ?? current.enabled,
@@ -219,6 +253,9 @@ export class RoutineEngine {
       store.updateRoutine(next);
       if (!next.enabled) {
         this.bump(this.withdrawEpochs, id);
+      }
+      if (next.enabled && !current.enabled) {
+        this.skipMissedClockRuns(current.triggers);
       }
       if (
         next.executionMode !== current.executionMode ||
@@ -230,8 +267,17 @@ export class RoutineEngine {
       this.auditChange(
         `Updated routine '${id}'${describeMode(next)}: ${Object.keys(patch).join(", ")}.`
       );
-      return next;
+      return this.get(id);
     });
+  }
+
+  private skipMissedClockRuns(triggers: readonly RoutineTriggerRecord[]): void {
+    const { store, now } = this.deps.context;
+    for (const trigger of triggers) {
+      if (trigger.kind === "clock") {
+        store.rescheduleRoutineTrigger(trigger.id, nextRunIso(trigger, now()));
+      }
+    }
   }
 
   delete(id: string): void {
@@ -287,6 +333,19 @@ export class RoutineEngine {
           "conflict",
           `This account already has ${MAX_WATCH_TRIGGERS_ACCOUNT} watch triggers.`
         );
+      }
+      if (request.kind === "clock") {
+        const clock = { ...base, ...request, timeZone: request.timeZone ?? localTimeZone() };
+        const nextRunAtIso = nextRunIso(clock, now);
+        if (nextRunAtIso === undefined) {
+          throw new ControlPlaneError("invalid", "That day and time are already over.");
+        }
+        const trigger: RoutineTriggerRecord = { ...clock, nextRunAtIso };
+        store.insertRoutineTrigger(trigger);
+        this.auditChange(
+          `Added clock trigger '${trigger.id}' to routine '${routineId}': ${clock.repeat} at ${clock.time} (${clock.timeZone}).`
+        );
+        return { trigger };
       }
       const trigger: RoutineTriggerRecord =
         request.kind === "schedule"
@@ -378,21 +437,17 @@ export class RoutineEngine {
     const started: RoutineRunRecord[] = [];
     const rateLimitedTriggers: { routineId: string; triggerId: string }[] = [];
     for (const trigger of store.listDueRoutineTriggers(tickedAtIso)) {
-      if (
-        trigger.kind === "webhook" ||
-        trigger.intervalMinutes === undefined ||
-        trigger.nextRunAtIso === undefined
-      ) {
+      if (trigger.kind === "webhook" || trigger.nextRunAtIso === undefined) {
         continue;
       }
-      const { nextRunAtIso, intervalMinutes } = trigger;
+      const { nextRunAtIso } = trigger;
       const claim = store.transaction(() =>
-        store.claimDueRoutineTrigger(trigger.id, nextRunAtIso, addMinutes(now, intervalMinutes))
+        store.claimDueRoutineTrigger(trigger.id, nextRunAtIso, nextRunIso(trigger, now))
           ? {
               reserved: this.reserve(
                 trigger.routineId,
                 {
-                  origin: trigger.kind === "schedule" ? "schedule" : "watch",
+                  origin: trigger.kind === "event" ? "watch" : "schedule",
                   trigger
                 },
                 now
@@ -563,7 +618,8 @@ export class RoutineEngine {
       run,
       reserved.executionMode === "code"
         ? await runScript(reserved.routine, run.sessionId, reserved.script)
-        : await runTurn(run.sessionId, reserved.content)
+        : await runTurn(run.sessionId, reserved.content, { reads: routine.reads }),
+      routine
     );
   }
 
@@ -571,7 +627,11 @@ export class RoutineEngine {
     epochs.set(id, (epochs.get(id) ?? 0) + 1);
   }
 
-  private finish(run: RoutineRunRecord, outcome: RoutineTurnOutcome): RoutineRunRecord {
+  private finish(
+    run: RoutineRunRecord,
+    outcome: RoutineTurnOutcome,
+    executed?: StoredRoutineRecord
+  ): RoutineRunRecord {
     const { store } = this.deps.context;
     const finished: RoutineRunRecord = {
       ...run,
@@ -587,21 +647,28 @@ export class RoutineEngine {
           finished,
           `Run '${run.id}' of routine '${run.routineId}' ${finished.status}${detail}`
         );
-        this.notifyResult(finished, outcome.output?.trim() ?? "");
+        if (executed !== undefined) {
+          this.notifyResult(finished, executed, outcome.output?.trim() ?? "");
+        }
       }
     });
     return finished;
   }
 
-  private notifyResult(run: RoutineRunRecord, output: string): void {
-    const routine = this.deps.context.store.getRoutine(run.routineId);
-    if (run.status === "succeeded" && output.length > 0 && routine !== undefined) {
+  private notifyResult(run: RoutineRunRecord, routine: StoredRoutineRecord, output: string): void {
+    const isKept = this.deps.context.store.getRoutine(routine.id) !== undefined;
+    if (run.status === "succeeded" && output.length > 0 && isKept) {
+      const isRawOutput =
+        routine.executionMode === "code" && routine.codeScript?.synthesizeOutput !== true;
+      const sessionId = isRawOutput
+        ? run.sessionId
+        : this.deps.postToChat(routine.botId, `**${routine.name}**\n\n${output}`);
       this.deps.notify({
         kind: "routine",
         title: `Routine: ${routine.name}`,
         body: output,
         botId: routine.botId,
-        sessionId: run.sessionId
+        sessionId
       });
     }
   }

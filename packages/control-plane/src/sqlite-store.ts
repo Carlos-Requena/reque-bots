@@ -729,6 +729,53 @@ function applyDailyApp(database: DatabaseSync): void {
   database.exec(DAILY_APP_SCHEMA_SQL);
 }
 
+const CLOCK_TRIGGERS_SCHEMA_SQL = `
+CREATE TABLE clock_routine_triggers (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  routine_id TEXT NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('schedule', 'clock', 'webhook', 'event')),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  source TEXT CHECK (source IN ('github', 'mail', 'watch')),
+  filter TEXT,
+  watch_url TEXT,
+  interval_minutes INTEGER,
+  local_time TEXT,
+  repeat TEXT CHECK (repeat IN ('daily', 'weekdays', 'once')),
+  local_date TEXT,
+  time_zone TEXT,
+  next_run_at_iso TEXT,
+  sealed_secret TEXT,
+  secret_rotated_at_iso TEXT,
+  created_at_iso TEXT NOT NULL,
+  CHECK ((kind = 'webhook') = (sealed_secret IS NOT NULL)),
+  CHECK ((kind = 'event') = (source IS NOT NULL)),
+  CHECK (kind != 'schedule' OR (interval_minutes >= 5 AND next_run_at_iso IS NOT NULL)),
+  CHECK ((kind = 'clock') =
+    (local_time IS NOT NULL AND repeat IS NOT NULL AND time_zone IS NOT NULL)),
+  CHECK ((repeat IS 'once') = (local_date IS NOT NULL)),
+  CHECK (source IS NOT 'watch' OR
+    (interval_minutes >= 15 AND next_run_at_iso IS NOT NULL AND watch_url IS NOT NULL))
+) STRICT;
+INSERT INTO clock_routine_triggers (seq, id, routine_id, kind, enabled, source, filter, watch_url,
+    interval_minutes, next_run_at_iso, sealed_secret, secret_rotated_at_iso, created_at_iso)
+  SELECT seq, id, routine_id, kind, enabled, source, filter, watch_url,
+    interval_minutes, next_run_at_iso, sealed_secret, secret_rotated_at_iso, created_at_iso
+  FROM routine_triggers;
+DROP TABLE routine_triggers;
+ALTER TABLE clock_routine_triggers RENAME TO routine_triggers;
+CREATE INDEX routine_triggers_by_routine ON routine_triggers (routine_id);
+CREATE INDEX routine_triggers_by_due_time ON routine_triggers (next_run_at_iso);
+`;
+
+function applyClockRoutines(database: DatabaseSync): void {
+  addTextColumn(database, "routines", "reads_json");
+  const columns = database.prepare("PRAGMA table_info(routine_triggers)").all();
+  if (!columns.some((info) => info["name"] === "local_time")) {
+    database.exec(CLOCK_TRIGGERS_SCHEMA_SQL);
+  }
+}
+
 /** One step per schema version. Released steps never change; add a new one instead. */
 export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(INITIAL_SCHEMA_SQL),
@@ -742,7 +789,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   (database) => addTextColumn(database, "messages", "action_kind"),
   applyAttachments,
   applySql(GENERATED_FILES_SCHEMA_SQL),
-  applyDailyApp
+  applyDailyApp,
+  applyClockRoutines
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -1079,6 +1127,15 @@ function toRoutineTrigger(row: Row): RoutineTriggerRecord {
         intervalMinutes: row["interval_minutes"],
         nextRunAtIso: row["next_run_at_iso"]
       });
+    case "clock":
+      return RoutineTriggerRecordSchema.parse({
+        ...base,
+        time: row["local_time"],
+        repeat: row["repeat"],
+        date: optional(row["local_date"]),
+        timeZone: row["time_zone"],
+        nextRunAtIso: optional(row["next_run_at_iso"])
+      });
     case "webhook":
       return RoutineTriggerRecordSchema.parse({
         ...base,
@@ -1098,6 +1155,7 @@ function toRoutineTrigger(row: Row): RoutineTriggerRecord {
 
 function toRoutine(row: Row, triggers: readonly RoutineTriggerRecord[]): StoredRoutineRecord {
   const codeScript = optional(row["code_script_json"]);
+  const reads = optional(row["reads_json"]);
   return StoredRoutineRecordSchema.parse({
     id: row["id"],
     botId: row["bot_id"],
@@ -1106,6 +1164,7 @@ function toRoutine(row: Row, triggers: readonly RoutineTriggerRecord[]): StoredR
     skillId: optional(row["skill_id"]),
     executionMode: row["execution_mode"],
     ...(codeScript === undefined ? {} : { codeScript: parseJson(codeScript) }),
+    ...(reads === undefined ? {} : { reads: parseJson(reads) }),
     enabled: row["enabled"] === 1,
     triggers,
     createdAtIso: row["created_at_iso"],
@@ -1229,6 +1288,10 @@ function flag(value: boolean): number {
 
 function dataBindingJson({ dataBinding }: PageRecord): string | null {
   return dataBinding === undefined ? null : JSON.stringify(dataBinding);
+}
+
+function readsJson({ reads }: StoredRoutineRecord): string | null {
+  return reads === undefined ? null : JSON.stringify(reads);
 }
 
 function scriptJson({ codeScript }: StoredRoutineRecord): string | null {
@@ -2732,8 +2795,8 @@ export class SqliteStore {
   insertRoutine(routine: StoredRoutineRecord): void {
     this.run(
       `INSERT INTO routines (id, bot_id, name, instructions, skill_id, execution_mode,
-         code_script_json, enabled, created_at_iso, updated_at_iso)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         code_script_json, reads_json, enabled, created_at_iso, updated_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       routine.id,
       routine.botId,
       routine.name,
@@ -2741,6 +2804,7 @@ export class SqliteStore {
       routine.skillId ?? null,
       routine.executionMode,
       scriptJson(routine),
+      readsJson(routine),
       flag(routine.enabled),
       routine.createdAtIso,
       routine.updatedAtIso
@@ -2750,13 +2814,14 @@ export class SqliteStore {
   updateRoutine(routine: StoredRoutineRecord): void {
     this.run(
       `UPDATE routines SET name = ?, instructions = ?, skill_id = ?, execution_mode = ?,
-         code_script_json = ?, enabled = ?, updated_at_iso = ?
+         code_script_json = ?, reads_json = ?, enabled = ?, updated_at_iso = ?
        WHERE id = ?`,
       routine.name,
       routine.instructions,
       routine.skillId ?? null,
       routine.executionMode,
       scriptJson(routine),
+      readsJson(routine),
       flag(routine.enabled),
       routine.updatedAtIso,
       routine.id
@@ -2783,7 +2848,7 @@ export class SqliteStore {
     const nextRunAtIso = this.row(
       `SELECT MIN(next_run_at_iso) AS next_run FROM routine_triggers
        JOIN routines ON routines.id = routine_triggers.routine_id
-       WHERE routine_triggers.kind = 'schedule' AND routine_triggers.enabled = 1
+       WHERE routine_triggers.kind IN ('schedule', 'clock') AND routine_triggers.enabled = 1
          AND routines.enabled = 1`
     )?.["next_run"];
     return {
@@ -2802,11 +2867,14 @@ export class SqliteStore {
 
   insertRoutineTrigger(trigger: RoutineTriggerRecord, sealedSecret?: string): void {
     const event = trigger.kind === "event" ? trigger : undefined;
+    const clock = trigger.kind === "clock" ? trigger : undefined;
+    const interval = trigger.kind === "schedule" ? trigger : event;
     const timed = trigger.kind === "webhook" ? undefined : trigger;
     this.run(
       `INSERT INTO routine_triggers (id, routine_id, kind, enabled, source, filter, watch_url,
-         interval_minutes, next_run_at_iso, sealed_secret, created_at_iso)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         interval_minutes, local_time, repeat, local_date, time_zone, next_run_at_iso,
+         sealed_secret, created_at_iso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       trigger.id,
       trigger.routineId,
       trigger.kind,
@@ -2814,7 +2882,11 @@ export class SqliteStore {
       event?.source ?? null,
       event?.filter ?? null,
       event?.watchUrl ?? null,
-      timed?.intervalMinutes ?? null,
+      interval?.intervalMinutes ?? null,
+      clock?.time ?? null,
+      clock?.repeat ?? null,
+      clock?.date ?? null,
+      clock?.timeZone ?? null,
       timed?.nextRunAtIso ?? null,
       sealedSecret ?? null,
       trigger.createdAtIso
@@ -2851,7 +2923,19 @@ export class SqliteStore {
     return this.count("SELECT COUNT(*) AS n FROM routine_triggers WHERE source = 'watch'");
   }
 
-  claimDueRoutineTrigger(triggerId: string, dueAtIso: string, nextRunAtIso: string): boolean {
+  rescheduleRoutineTrigger(triggerId: string, nextRunAtIso: string | undefined): void {
+    this.run(
+      "UPDATE routine_triggers SET next_run_at_iso = ? WHERE id = ?",
+      nextRunAtIso ?? null,
+      triggerId
+    );
+  }
+
+  claimDueRoutineTrigger(
+    triggerId: string,
+    dueAtIso: string,
+    nextRunAtIso: string | undefined
+  ): boolean {
     return (
       this.run(
         `UPDATE routine_triggers SET next_run_at_iso = ?
@@ -2859,7 +2943,7 @@ export class SqliteStore {
            AND EXISTS (
              SELECT 1 FROM routines WHERE id = routine_triggers.routine_id AND enabled = 1
            )`,
-        nextRunAtIso,
+        nextRunAtIso ?? null,
         triggerId,
         dueAtIso
       ) === 1

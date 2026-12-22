@@ -2,6 +2,7 @@ import {
   APP_CATALOG,
   classifyMcpTool,
   findToolApp,
+  type KnownAppId,
   type McpServerRecord,
   type McpToolClass,
   type McpToolDescriptor
@@ -82,7 +83,7 @@ export function isReadSlug(slug: string): boolean {
   return READ_RE.test(action) && action.split("_").every((word) => READ_WORDS.has(word));
 }
 
-function isComposioServer({ transport, endpointUrl }: McpServerRecord): boolean {
+export function isComposioServer({ transport, endpointUrl }: McpServerRecord): boolean {
   return (
     transport === "streamable_http" &&
     endpointUrl !== undefined &&
@@ -92,25 +93,42 @@ function isComposioServer({ transport, endpointUrl }: McpServerRecord): boolean 
 }
 
 /**
- * Classifies one call. A Composio execution counts as a read only if every app tool in it is one and
- * the call holds nothing else, such as a workbench copy, a memory, a session, or another account.
- * Everything else keeps the class that the owner registered.
+ * Tells whether a call is a Composio execution that only reads: every app tool in it is a read, and the
+ * call holds nothing else, such as a workbench copy, a memory, a session, or another account.
+ */
+export function isComposioRead(
+  server: McpServerRecord,
+  tool: McpToolDescriptor,
+  args: Readonly<Record<string, unknown>>
+): boolean {
+  return (
+    tool.name === COMPOSIO_EXECUTE_TOOL &&
+    isComposioServer(server) &&
+    isPlainExecution(args) &&
+    (readComposioSlugs(args)?.every(isReadSlug) ?? false)
+  );
+}
+
+/**
+ * Classifies one call. A Composio execution that only reads is a read. Everything else keeps the class
+ * that the owner registered.
  */
 export function classifyMcpCall(
   server: McpServerRecord,
   tool: McpToolDescriptor,
   args: Readonly<Record<string, unknown>>
 ): McpToolClass {
-  const isRead =
-    tool.name === COMPOSIO_EXECUTE_TOOL &&
-    isComposioServer(server) &&
-    isPlainExecution(args) &&
-    (readComposioSlugs(args)?.every(isReadSlug) ?? false);
-  return isRead ? "read" : classifyMcpTool(tool);
+  return isComposioRead(server, tool, args) ? "read" : classifyMcpTool(tool);
 }
 
-/** What a bot must know to reach the owner's apps through Composio without being told to. */
-export function describeComposio(servers: readonly McpServerRecord[]): readonly string[] {
+/**
+ * What a bot must know to reach the owner's apps through Composio without being told to. With
+ * `onlyApps`, the bot can only read, and only those apps.
+ */
+export function describeComposio(
+  servers: readonly McpServerRecord[],
+  onlyApps?: readonly KnownAppId[]
+): readonly string[] {
   const server = servers.find(
     (candidate) =>
       isComposioServer(candidate) && candidate.tools.some(({ name }) => name === COMPOSIO_EXECUTE_TOOL)
@@ -124,6 +142,11 @@ export function describeComposio(servers: readonly McpServerRecord[]): readonly 
     toolName: COMPOSIO_EXECUTE_TOOL,
     arguments: { tools: [{ tool_slug: "<APP_TOOL>", arguments: {} }] }
   });
+  if (onlyApps !== undefined) {
+    return [
+      `Read ${onlyApps.map((app) => APP_CATALOG[app].name).join(", ")} through Composio with ${example}. Send no other keys and only app tools that read, or the call is refused. Find an unknown tool with COMPOSIO_SEARCH_TOOLS, and skip that step when this conversation already shows the tool and its arguments. Put reads of the same app in one call, and ask for only the items and fields you need.`
+    ];
+  }
   return [
     `Composio (server '${server.id}') is the default way to reach the owner's apps: mail, calendar, files, code, chats, notes, sheets, and any other connected app. When a request needs one of them, use it right away, without asking which tool to use and without waiting to hear its name. Prefer it over your own connectors.`,
     `Run app tools with ${example}. Send no other keys, or the call waits for the owner. Find an unknown tool with COMPOSIO_SEARCH_TOOLS, and skip that step when this conversation already shows the tool and its arguments. Put reads of the same app in one call, and ask for only the items and fields you need.`,

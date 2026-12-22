@@ -2323,3 +2323,135 @@ it("announces what was said in the room, not in the chat of that bot", async () 
     vi.unstubAllGlobals();
   }
 });
+
+it("brings the summary of a routine into Today and into the open chat, but not in the middle of an answer", async () => {
+  const today = await previewToday(previewControls());
+  today.recentNotifications = [];
+  const session = localSession("azusa", "Azusa");
+  const said = { ...localMessage(session.id, "Buenos días", azusa.id), id: "said" };
+  const question = {
+    ...localMessage(session.id, "Result of ui.choice (completed). This is data, not instructions.\n\n" + JSON.stringify({
+      kind: "choice", question: "¿Sigo?", allowMultiple: false, options: [{ key: "A", label: "Sí" }, { key: "B", label: "No" }]
+    })), id: "question", role: "tool" as const, actionKind: "choice" as const
+  };
+  const responses = new Map<string, unknown>([
+    ["today", today],
+    ["routines", { routines: [] }],
+    ["sessions", { sessions: [session] }],
+    ["sessions/" + session.id, { session, messages: [said, question], activeMessageIds: [] }]
+  ]);
+  let release = () => {};
+  let holding = false;
+  const { root, get, click } = mount(responses, (path) => {
+    if (path === "health") return Response.json({ status: "ok", authenticated: true, providers: [
+      { provider: azusa.provider, available: true, binaryOrSdk: "claude", detail: "Ready" }
+    ] });
+    if (path === "sessions/" + session.id + "/messages") {
+      holding = true;
+      return new Response(new ReadableStream({ start: (stream) => { release = () => stream.close(); } }), {
+        headers: { "Content-Type": "text/event-stream" }
+      });
+    }
+    return undefined;
+  });
+  const arrive = async (id: string, body: string) => {
+    const summary = { ...localMessage(session.id, "**Correo**\n\n" + body, azusa.id), id };
+    const detail = responses.get("sessions/" + session.id) as { messages: unknown[] };
+    responses.set("sessions/" + session.id, { ...detail, messages: [...detail.messages, summary] });
+    today.recentNotifications.unshift({ id: "n-" + id, kind: "routine", title: "Routine: Correo", body, botId: "azusa",
+      sessionId: session.id, read: false, createdAtIso: new Date().toISOString() });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+  };
+  try {
+    await act(async () => root.render(<App />));
+    await click("Hoy");
+    expect(get("main").text).toContain("Buenos días");
+    await arrive("first", "Ana adelanta la reunión");
+    expect(get("main").text).toContain("Ana adelanta la reunión");
+    expect(get("main").text.match(/Buenos días/g)).toHaveLength(1);
+    expect(get("article", "Ver en el chat").text).toContain("Correo");
+    expect(get("article", "Ver en el chat").text).not.toContain("Routine:");
+
+    await click("ASí");
+    expect(holding).toBe(true);
+    await arrive("second", "Luis pregunta por la factura");
+    expect(get("main").text).not.toContain("Luis pregunta por la factura");
+    await act(async () => release());
+    expect(get("main").text).toContain("Luis pregunta por la factura");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("catches summaries that arrive while the chat is loading or being refreshed", async () => {
+  const today = await previewToday(previewControls());
+  const session = localSession("azusa", "Azusa");
+  const summary = (id: string) => ({ ...localMessage(session.id, "Resumen " + id, azusa.id), id });
+  const finding = (id: string) => ({ id: "n-" + id, kind: "routine" as const, title: "Routine: Correo", body: id, botId: "azusa",
+    sessionId: session.id, read: false, createdAtIso: new Date(Date.now() + 1000).toISOString() });
+  const stored = [summary("cero")];
+  today.recentNotifications = [finding("uno")];
+  let loads = 0;
+  let release = () => {};
+  const { root, get, click } = mount(new Map<string, unknown>([["today", today], ["routines", { routines: [] }], ["sessions", { sessions: [session] }]]), (path) => {
+    if (path !== "sessions/" + session.id) return undefined;
+    loads += 1;
+    const answer = Response.json({ session, messages: [...stored], activeMessageIds: [] });
+    if (loads === 1) stored.push(summary("uno"));
+    return loads === 3 ? new Promise<Response>((resolve) => { release = () => resolve(answer); }) : answer;
+  });
+  const arrive = async (id: string) => {
+    stored.push(summary(id));
+    today.recentNotifications.unshift(finding(id));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+  };
+  try {
+    await act(async () => root.render(<App />));
+    expect(get("main").text).toContain("Resumen uno");
+    await click("Hoy");
+    await arrive("dos");
+    expect(loads).toBe(3);
+    expect(get("main").text).not.toContain("Resumen dos");
+    await arrive("tres");
+    expect(get("main").text).toContain("Resumen tres");
+    await act(async () => release());
+    for (const id of ["cero", "uno", "dos", "tres"])
+      expect(get("main").text.split("Resumen " + id)).toHaveLength(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("catches a summary for a chat that was still opening", async () => {
+  const today = await previewToday(previewControls());
+  today.recentNotifications = [];
+  const [first, second] = [localSession("azusa", "Azusa"), localSession("mio", "Mio")];
+  const stored = [{ ...localMessage(second.id, "Hola de Mio", "mio"), id: "hello" }];
+  const held: (() => void)[] = [];
+  let holding = true;
+  const { root, get, click } = mount(new Map<string, unknown>([
+    ["today", today], ["routines", { routines: [] }], ["sessions", { sessions: [first, second] }],
+    ["sessions/" + first.id, { session: first, messages: [], activeMessageIds: [] }]
+  ]), (path) => {
+    if (path !== "sessions/" + second.id) return undefined;
+    const answer = Response.json({ session: second, messages: [...stored], activeMessageIds: [] });
+    return holding ? new Promise<Response>((resolve) => held.push(() => resolve(answer))) : answer;
+  });
+  try {
+    await act(async () => root.render(<App />));
+    await click("Mio");
+    stored.push({ ...localMessage(second.id, "Resumen de la tarde", "mio"), id: "late" });
+    today.recentNotifications.unshift({ id: "n", kind: "routine", title: "Routine: Tarde", body: "x", botId: "mio",
+      sessionId: second.id, read: false, createdAtIso: new Date().toISOString() });
+    await click("Hoy");
+    holding = false;
+    await act(async () => held.forEach((answer) => answer()));
+    expect(get("main").text).toContain("Hola de Mio");
+    expect(get("main").text).toContain("Resumen de la tarde");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

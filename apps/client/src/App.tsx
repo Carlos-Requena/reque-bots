@@ -250,7 +250,7 @@ export function App() {
           <Home w={live} unseen={unseen} open={open} needs={() => turnTo("Hoy")} enter={(place) => void enter(place)}
             activeId={chatShown ? live.session?.id ?? live.selected : undefined} />
         ) : name === "Hoy" ? (
-          <Today key={key} w={live} tea={tea} openPage={openPage} browse={() => turnTo("Paneles")} open={open} />
+          <Today key={key} w={live} tea={tea} openPage={openPage} browse={() => turnTo("Paneles")} open={open} enter={(place) => void enter(place)} />
         ) : (
           <Panels key={key + ":" + opening.nonce} initialPageId={opening.pageId} opened={pageOpened} w={live} settings={settings} />
         )}

@@ -13,13 +13,15 @@ import { BatchActionBar, Selection, useSelection } from "./BatchActionBar.js";
 import {
   buildInteractive, QueueHeading, IconField, InteractiveBlock, InteractiveFields, PageIcon, type ToggleItem
 } from "./PageBlocks.js";
+import { PageTable } from "./PageTable.js";
 import { DaemonError } from "./daemonClient.js";
 import { FileCard } from "./ChatFiles.js";
 import { toolOptions } from "./Computer.js";
 import { say } from "./labels.js";
 import { dollOf, roleOf } from "./look/cast.js";
 import { Siesta } from "./look/Siesta.js";
-import { countOf } from "./look/when.js";
+import { Face } from "./look/Face.js";
+import { countOf, longWhen } from "./look/when.js";
 import { useDialog } from "./useDialog.js";
 import {
   args,
@@ -94,31 +96,7 @@ export function BlockView({
         </div>
       );
     case "table":
-      return (
-        <div className="table-scroll" tabIndex={0}>
-          <table>
-            {block.title && <caption>{block.title}</caption>}
-            <thead>
-              <tr>
-                {block.columns.map((c, i) => (
-                  <th key={i} scope="col">
-                    {c}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {block.rows.map((row, i) => (
-                <tr key={i}>
-                  {row.map((c, j) => (
-                    <td key={j}>{c}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
+      return <PageTable block={block} />;
     case "action_button": {
       const action = block.action;
       const target = action.kind === "run_routine"
@@ -679,24 +657,36 @@ function PanelContent({ page, selectPage, refresh, ...props }: ToolProps & {
               <Builder targets={targets} />
             </Editor>
         );
+        const bot = w.bots.find((item) => item.id === page.botId);
         return (
               <div key={page.id} className="stack">
-                <div className="source-meta">
-                  <span><PageIcon name={page.icon} />De {w.bots.find((bot) => bot.id === page.botId)?.name ?? page.botId}
-                    {page.dataBinding && (", conectado a " + (page.dataBinding.kind === "mcp_read" ? page.dataBinding.toolName :
-                      page.dataBinding.kind === "web_watch" ? "Webs" : "Hoy"))}</span>
-                  <span>Al día: {stamp(page.lastRefreshedAtIso)}</span>
-                  <span>Versión {page.version}</span>
-                </div>
-                {page.summary && <p className="briefing">{page.summary}</p>}
-                <div className="actions wrap">
-                  <button className="pill" onClick={() => run(async () => {
+                <div className="panel-source">
+                  {bot && <Face w={w} bot={bot} size={38} still />}
+                  <span>
+                    <b>{bot?.name ?? page.botId}</b>
+                    <small>{longWhen(page.lastRefreshedAtIso)}{page.dataBinding && (", conectado a " + (page.dataBinding.kind === "mcp_read" ? page.dataBinding.toolName :
+                      page.dataBinding.kind === "web_watch" ? "Webs" : "Hoy"))}</small>
+                  </span>
+                  <button type="button" className="round" aria-label="Actualizar" title="Actualizar" onClick={() => run(async () => {
                     await refreshPanel(w, page);
                     actions.note("Panel al día.");
-                  })}>
-                    <RefreshCw />
-                    Actualizar
-                  </button>
+                  })}><RefreshCw /></button>
+                </div>
+                {page.summary && <p className="briefing">{page.summary}</p>}
+                <PanelBlocks page={page} w={w} run={run} targets={targets} />
+                <div className="actions wrap panel-foot">
+                  <Editor
+                    title="Añadir bloque"
+                    submit={(data) =>
+                      run((api) =>
+                        api.patchPage(page.id, {
+                          blocks: [...page.blocks, buildBlock(data, String(data.get("block")), targets)]
+                        })
+                      )
+                    }
+                  >
+                    <NewBlock targets={targets} />
+                  </Editor>
                   <Editor
                     title="Cambiar"
                     submit={(data) =>
@@ -721,20 +711,8 @@ function PanelContent({ page, selectPage, refresh, ...props }: ToolProps & {
                     await api.deletePage(page.id);
                     selectPage("");
                   }, false)} />
+                  <small>Versión {page.version}</small>
                 </div>
-                <PanelBlocks page={page} w={w} run={run} targets={targets} />
-                <Editor
-                  title="Añadir bloque"
-                  submit={(data) =>
-                    run((api) =>
-                      api.patchPage(page.id, {
-                        blocks: [...page.blocks, buildBlock(data, String(data.get("block")), targets)]
-                      })
-                    )
-                  }
-                >
-                  <NewBlock targets={targets} />
-                </Editor>
               </div>
         );
       }}

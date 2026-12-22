@@ -155,6 +155,8 @@ import {
   formatActionReply,
   parseBotAction,
   redactActionReply,
+  ROUTINE_ACTION_REFUSED,
+  withFixedTimeZone,
   type BotActionOutcome,
   type ParsedBotAction
 } from "./chat-bridge.js";
@@ -221,6 +223,7 @@ import { PageLibrary } from "./pages.js";
 import { ProactivityRunner } from "./proactivity.js";
 import { buildTurnPrompt, formatAttachments, type TurnPrompt } from "./prompt.js";
 import { ProviderEndpointManager } from "./provider-endpoints.js";
+import type { RoutineScope } from "./routine-reads.js";
 import { describeSkill, RoutineEngine, type RoutineTurnOutcome } from "./routines.js";
 import { selectRuleEviction } from "./rules.js";
 import { RuntimeLease } from "./runtime-lease.js";
@@ -279,13 +282,15 @@ export interface DurableControlPlaneOptions {
  * `acceptToolEvents`. With `allowVaultEndpoints: false`, vault-backed HTTP provider endpoints are
  * refused so ungoverned callers cannot spend stored API keys. With `allowAttachments: false`, no
  * provider sees the names, excerpts, or bytes of files that the session received or that its bots
- * created. All are on by default.
+ * created. All are on by default. `routine` marks a turn that runs on its own: it can only read, it
+ * never opens an approval, and it cannot search the web.
  * `signal` cancels a resumed turn, its provider call, and its running action as soon as it aborts.
  */
 export interface SendMessageOptions {
   readonly allowActions?: boolean;
   readonly allowVaultEndpoints?: boolean;
   readonly allowAttachments?: boolean;
+  readonly routine?: RoutineScope | undefined;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -327,6 +332,7 @@ interface ActiveTurn {
   readonly allowVaultEndpoints: boolean;
   readonly allowAttachments: boolean;
   readonly collaborationDepth: number;
+  readonly routine?: RoutineScope | undefined;
   readonly voice?: SendMessageRequest["voice"];
   readonly events: AsyncEventQueue<ChatStreamEvent>;
   readonly controller: AbortController;
@@ -413,11 +419,14 @@ const CHAT_TURN_STEP_INDEX = 0;
 const TODAY_NOTIFICATIONS = 20;
 const MAX_COMPACTION_ATTEMPTS = 3;
 const GATEWAY_ACTION_RE = /^\s*mcp\./i;
-const CHAT_ACTION_RE = /^\s*(?:sandbox|page)\./i;
+const CHAT_ACTION_RE = /^\s*(?:sandbox|page|routine)\./i;
 const CODE_BOT_ID = "mihari";
 const LEGACY_CODE_BOT_ID = "code";
 const INVALID_NATIVE_CALL = "The bot asked for an action that did not run: its tool call is not valid.";
 const NO_OUTPUT = "(no output)";
+const ROUTINE_READ_NEEDS_OWNER =
+  "A rule of the owner asks before this read, so a routine cannot do it on its own. Say so in your summary.";
+const NO_SUMMARY = "The bot finished without a summary.";
 const HELD_PROVIDER_FAILURE = "Provider execution failed under active response policy.";
 
 const GEN_AI_PROVIDER_NAME: Readonly<Record<SubscriptionProvider, string>> = {
@@ -457,6 +466,10 @@ function replayedEvaluation(approval: PendingApprovalRecord): PolicyEvaluationRe
     default:
       return { verdict: "deny", reason: `This tool call was already resolved: ${approval.status}.` };
   }
+}
+
+function canSearchWeb({ allowActions, routine }: ActiveTurn): boolean {
+  return allowActions && routine === undefined;
 }
 
 function describeUploads(count: number): string {
@@ -560,7 +573,8 @@ function summaryTokens(summary: string | null): number {
  *   `requena-action` block. Otherwise they can only talk. The block is read only after every `post_response` hook passed the reply, and runs through `ChatActionBridge`. Its
  *   result becomes a `tool` message and the bot answers again, at most `MAX_TOOL_ROUNDS` times per
  *   turn. An action that needs the owner ends the turn. Only the last reply is in `turn_completed`.
- *   Routine turns and their summaries cannot ask for actions.
+ *   A routine turn can only read, within the `reads` of its routine, and a write or an `ask_first`
+ *   rule refuses the action instead of waiting for the owner. The summary of a script has no actions.
  * - An action that needs the owner leaves its turn checkpoint `waiting_approval`, with the action and
  *   round, across restarts. `resumeApproval` claims that checkpoint once, runs the exact action
  *   through `ChatActionBridge` under the allowed approval, and lets the bot answer, act again,
@@ -578,6 +592,8 @@ function summaryTokens(summary: string | null): number {
  *   steps are not stored: the chat keeps one `CameoArtifact`. It can never open an approval.
  * - An HTTP endpoint also gets the actions as native tools. The first valid native call becomes the
  *   action block of the reply and is governed like any other one.
+ * - `routine_create` turns a request of the owner into a routine at a local time, once the owner allows
+ *   that exact routine. Its summaries reach the newest 1:1 chat of its bot.
  * - `tickRoutines` starts the due routines and then the due web watches, all in the background. Results
  *   that hold something reach `listNotifications`, and `getToday` puts the daily view together.
  * - `captureInbox` stores a quick capture in the newest 1:1 chat of its bot, or in its session, and
@@ -719,10 +735,11 @@ export class DurableControlPlane {
       lease: this.lease,
       openSession: ({ id, botId, name }) =>
         this.openAutomationSession("routine", id, botId, `Routine: ${name}`),
-      runTurn: (sessionId, content) => this.runRoutineTurn(sessionId, content),
+      runTurn: (sessionId, content, scope) => this.runRoutineTurn(sessionId, content, scope),
       runScript: (routine, sessionId, script) => scripts.run(routine, sessionId, script),
       track: (work) => this.track(work),
-      notify: (notification) => void this.notifications.publish(notification)
+      notify: (notification) => void this.notifications.publish(notification),
+      postToChat: (botId, content) => this.postToChat(botId, content)
     });
     this.proactivity = new ProactivityRunner({
       context,
@@ -759,6 +776,8 @@ export class DurableControlPlane {
       commentOnBlock: (pageId, blockId, comment) =>
         this.pages.commentOnBlock(pageId, blockId, comment),
       createPage: (page) => this.pages.create(page),
+      createRoutine: (botId, { schedule, ...routine }) =>
+        this.routines.createAtClock({ ...routine, botId }, schedule),
       checkWatch: (watchId, watchOptions) => this.watches.check(watchId, watchOptions)
     });
     this.seedDefaultFleet();
@@ -1431,7 +1450,7 @@ export class DurableControlPlane {
     if (CHAT_ACTION_RE.test(input.actionKey)) {
       throw new ControlPlaneError(
         "invalid",
-        "Only a bot in a chat requests approvals for 'sandbox.*' and 'page.*'."
+        "Only a bot in a chat requests approvals for 'sandbox.*', 'page.*', and 'routine.*'."
       );
     }
     return this.openApproval(input);
@@ -1477,6 +1496,14 @@ export class DurableControlPlane {
       }
       if (isHelper && evaluation.verdict === "ask") {
         throw new ControlPlaneError("forbidden", DELEGATED_ACTION_REFUSED);
+      }
+      if (this.activeTurns.get(request.turnId)?.routine !== undefined) {
+        if (!request.readOnlyHint) {
+          throw new ControlPlaneError("forbidden", ROUTINE_ACTION_REFUSED);
+        }
+        if (evaluation.verdict === "ask") {
+          throw new ControlPlaneError("forbidden", ROUTINE_READ_NEEDS_OWNER);
+        }
       }
       const approval =
         evaluation.verdict === "ask"
@@ -1639,20 +1666,45 @@ export class DurableControlPlane {
     });
   }
 
-  private async runRoutineTurn(sessionId: string, content: string): Promise<RoutineTurnOutcome> {
+  private postToChat(botId: string, text: string): string {
+    const content = redactSecrets(text);
+    const { id } = this.inboxSession(botId, undefined);
+    this.store.appendMessage({
+      id: newId("message"),
+      sessionId: id,
+      turnId: newId("turn"),
+      role: "assistant",
+      authorBotId: botId,
+      content,
+      estimatedTokens: estimateTokens(content),
+      createdAtIso: this.nowIso()
+    });
+    return id;
+  }
+
+  private async runRoutineTurn(
+    sessionId: string,
+    content: string,
+    routine?: RoutineScope
+  ): Promise<RoutineTurnOutcome> {
     let turnId: string | undefined;
     try {
       let output: string | undefined;
-      for await (const event of this.sendMessage(sessionId, { content }, { allowActions: false })) {
+      const events = this.sendMessage(
+        sessionId,
+        { content, acceptToolEvents: true },
+        { allowActions: routine !== undefined, routine }
+      );
+      for await (const event of events) {
         turnId = event.turnId;
         if (event.type === "turn_completed") {
-          output = event.message.content;
+          output = redactActionReply(event.message.content, { omitActions: true }).trim();
         }
         if (event.type === "error") {
           return { turnId, error: `The bot turn failed (${event.code}).` };
         }
       }
-      return { turnId, output };
+      return output === "" ? { turnId, error: NO_SUMMARY } : { turnId, output };
     } catch {
       return { turnId, error: "The bot turn could not start. Its session may be busy." };
     }
@@ -2510,7 +2562,8 @@ export class DurableControlPlane {
     {
       allowActions = true,
       allowVaultEndpoints = true,
-      allowAttachments = true
+      allowAttachments = true,
+      routine
     }: SendMessageOptions = {}
   ): AsyncGenerator<ChatStreamEvent, void, undefined> {
     const request = parseInput(SendMessageRequestSchema, input);
@@ -2531,6 +2584,7 @@ export class DurableControlPlane {
       allowVaultEndpoints,
       allowAttachments,
       collaborationDepth: 0,
+      routine,
       ...(request.voice ? { voice: request.voice } : {}),
       events: new AsyncEventQueue(),
       controller: new AbortController()
@@ -2786,7 +2840,7 @@ export class DurableControlPlane {
       this.appendMessage(stored, () =>
         this.auditTurn(turn, `Bot '${turn.bot.id}' asked for an action (${parsed.action.kind}).`)
       );
-      const result = await this.runAction(turn, parsed.action, {
+      const result = await this.runAction(turn, withFixedTimeZone(parsed.action), {
         reply: stored,
         round,
         usage,
@@ -2821,7 +2875,8 @@ export class DurableControlPlane {
         turnId: turn.id,
         user: turn.user,
         collaborationDepth: turn.collaborationDepth,
-        replyMessageId: asked.reply.id
+        replyMessageId: asked.reply.id,
+        routine: turn.routine
       },
       action,
       {
@@ -2996,7 +3051,7 @@ export class DurableControlPlane {
         conversationId: asConversationId(turn.session.id),
         turnId: asTurnId(turn.id),
         prompt: prompt.text,
-        webSearch: turn.allowActions,
+        webSearch: canSearchWeb(turn),
         signal: controller.signal
       },
       {
@@ -3304,7 +3359,7 @@ export class DurableControlPlane {
     return buildTurnPrompt({
       ...window,
       now: this.now(),
-      canSearchWeb: turn.allowActions,
+      canSearchWeb: canSearchWeb(turn),
       bot: turn.bot,
       accountFacts: this.store.listAccountFacts(),
       botMemory: this.listBotMemory(turn.bot.id),
@@ -3312,13 +3367,17 @@ export class DurableControlPlane {
         .listKnowledge()
         .filter((proposal) => proposal.status === "approved"),
       maxTokens: turn.bot.compaction.autoCompactAtTokens,
-      availableActions: canAct
-        ? this.actions.describeActions(turn.bot, turn.collaborationDepth)
-        : undefined,
+      availableActions: canAct ? this.describeActions(turn) : undefined,
       voiceCharacter,
       voicePersonaPrompt:
         voiceCharacter === undefined ? undefined : this.resolveVoicePrompt?.(voiceCharacter)
     });
+  }
+
+  private describeActions({ bot, collaborationDepth, routine }: ActiveTurn): string {
+    return routine === undefined
+      ? this.actions.describeActions(bot, collaborationDepth)
+      : this.actions.describeRoutineActions(bot, routine);
   }
 
   private async preparePrompt(
@@ -3379,7 +3438,7 @@ export class DurableControlPlane {
         turnId: asTurnId(turn.id),
         prompt,
         effort: turn.effort,
-        webSearch: turn.allowActions,
+        webSearch: canSearchWeb(turn),
         signal: turn.controller.signal
       },
       {

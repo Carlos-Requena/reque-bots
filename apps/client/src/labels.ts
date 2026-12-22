@@ -3,6 +3,11 @@ export function own<T>(map: Readonly<Record<string, T>>, key: string): T | undef
   return Object.hasOwn(map, key) ? map[key] : undefined;
 }
 
+/** The title of something found. The daemon puts an English word before the name of a routine. */
+export function findingTitle({ kind, title }: { kind: string; title: string }) {
+  return kind === "routine" ? title.replace(/^Routine: (?=\S)/, "") : title;
+}
+
 const names: Readonly<Record<string, string>> = {
   angry: "Enfadada", annoyed: "Molesta", bored: "Aburrida", celebrate: "Celebra", cheer: "Anima", clap: "Aplaude",
   confused: "Confundida", cry: "Llora", curious: "Curiosa", excited: "Emocionada", explain: "Explica", furious: "Furiosa",
@@ -14,7 +19,7 @@ const names: Readonly<Record<string, string>> = {
   allowlist_only: "Solo los sitios permitidos", approval_decision: "Permiso contestado", approval_required: "Pide permiso",
   approved: "Aceptado", ask_first: "Pregunta antes", automation_hub: "Rutinas", background: "En segundo plano",
   blocked: "Bloqueado", bot_handoff: "Se lo pasa a otra", bot_lifecycle: "Bot", browser_navigation: "Navegador",
-  calendar: "Calendario", chat: "Chat", code: "Con un programa", code_routine_executed: "Rutina con programa",
+  calendar: "Calendario", chat: "Chat", clock: "A una hora", code: "Con un programa", code_routine_executed: "Rutina con programa",
   completed: "Hecho", context_compaction: "Resumen del contexto", daily: "Del día", degraded: "Con problemas",
   delegate_to_bot: "Encargo a otra", delegation: "Encargo", deny_all: "Sin salida a internet", destructive: "Puede borrar",
   dismissed: "Descartado", drive: "Drive", error: "Error", event: "Aviso", expired: "Caducado", failed: "Ha fallado",
@@ -27,7 +32,7 @@ const names: Readonly<Record<string, string>> = {
   page_update: "Cambio en una página", pending: "Pendiente", pending_review: "Por revisar", policy_blocked: "No permitido",
   post_response: "Tras contestar", pre_model: "Antes de pensar", pre_tool: "Antes de usar una app", preference: "Preferencia",
   proactive: "Por iniciativa propia", proactive_check: "Iniciativa propia", proactivity: "Iniciativa propia",
-  provider_error: "Falla el modelo", read: "Solo mira", rejected: "Rechazado", routine: "Rutina", rule: "Norma",
+  provider_error: "Falla el modelo", read: "Solo mira", rejected: "Rechazado", routine: "Rutina", routine_create: "Rutina nueva", rule: "Norma",
   rule_change: "Cambio de permisos", running: "En marcha", sandbox_exec: "Comando en el ordenador",
   sandbox_lifecycle: "Zona del ordenador", schedule: "Horario", session_lifecycle: "Chat", shell_command: "Comando",
   skill_activated: "Habilidad", skipped: "Saltado", stopped: "Parada", succeeded: "Bien", system: "Sistema", team: "Equipo",
@@ -79,6 +84,7 @@ const reasons: readonly (readonly [RegExp, string])[] = [
   [/^Write or side-effecting tool requires explicit approval by default\.$/, "Cambia algo fuera de aquí, por eso te pregunta."],
   [/^Sandbox commands require explicit per-action approval/, "Ejecuta un programa en el ordenador, por eso te pregunta cada vez."],
   [/^Page buttons require explicit per-action approval/, "Los botones de un panel te preguntan cada vez."],
+  [/^New routines require explicit per-action approval/, "Una rutina nueva te pregunta siempre."],
   [/^Matched ask_first rule/, "Pediste que te preguntara antes de esto."]
 ];
 

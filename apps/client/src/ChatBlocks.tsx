@@ -1,13 +1,13 @@
 import { useState } from "react";
 import {
   CalendarDays, Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed, CircleHelp,
-  Files, ListChecks, Monitor, PanelsTopLeft, Users, Wrench
+  Files, ListChecks, Monitor, PanelsTopLeft, Repeat, Users, Wrench
 } from "lucide-react";
 import {
   BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
   APP_CATALOG, findToolApp, parseAppResult, type AppResult, parseMailResult, type MailResult,
   PageArtifactSchema, type PageArtifact, CameoArtifactSchema,
-  GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
+  RoutineArtifactSchema, type RoutineArtifact, GeneratedFileArtifactSchema, type CameoArtifact, type GeneratedFileArtifact,
   type MessageRecord, type ToolResultEvent, type UiToolArtifact
 } from "@requena-bots/shared";
 import { ChatMarkdown, MentionText } from "./ChatMarkdown.js";
@@ -19,6 +19,7 @@ import { PageIcon } from "./PageBlocks.js";
 import { FileCard, GeneratedChip } from "./ChatFiles.js";
 import { Face, Faces } from "./look/Face.js";
 import { countOf } from "./look/when.js";
+import { RoutineCard } from "./RoutineCard.js";
 import { MermaidViewer } from "./MermaidViewer.js";
 import { cleanLegacyVoiceText, type Conversation } from "./conversation.js";
 import type { Workspace } from "./useWorkspace.js";
@@ -237,7 +238,7 @@ function PageCard({ page, open }: { page: PageArtifact; open: ((id: string) => v
   </button>;
 }
 
-type Artifact = ((MailResult | AppResult) & { output: string }) | PageArtifact | UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
+type Artifact = ((MailResult | AppResult) & { output: string }) | PageArtifact | RoutineArtifact | UiToolArtifact | GeneratedFileArtifact | CameoArtifact;
 
 export function ArtifactCard({ artifact, workspace, settled, disabled, reply, openPage, compact = false }: {
   openPage?: ((id: string) => void) | undefined;
@@ -249,6 +250,7 @@ export function ArtifactCard({ artifact, workspace, settled, disabled, reply, op
     case "app": return <AppCard result={artifact} output={artifact.output} reply={answer} />;
     case "mail": return <MailCard mail={artifact} output={artifact.output} reply={answer} />;
     case "page": return <PageCard page={artifact} open={openPage} />;
+    case "routine": return <RoutineCard routine={artifact} />;
     case "file": return <FileCard file={artifact.file} preview={artifact.preview} w={workspace} />;
     case "cameo": return <CameoCard cameo={artifact} w={workspace} compact={compact} />;
     case "plan": return <PlanCard plan={artifact} workspace={workspace} />;
@@ -367,7 +369,7 @@ interface Row {
 }
 
 function isGeneratedAction(kind: Message["actionKind"]) {
-  return kind === "page_create" || kind === "file_create" || kind === "ask_bot" || kind === "delegate_to_bot";
+  return kind === "page_create" || kind === "routine_create" || kind === "file_create" || kind === "ask_bot" || kind === "delegate_to_bot";
 }
 
 function generatedArtifact(message: Message) {
@@ -385,7 +387,8 @@ function generatedArtifact(message: Message) {
     const app = parseMailResult(output) ?? parseAppResult(output);
     return app && { ...app, output };
   }
-  const server = actionKind === "page_create" ? "pages" : actionKind === "file_create" ? "files" : "bots";
+  const server = actionKind === "page_create" ? "pages" : actionKind === "routine_create" ? "routines" :
+    actionKind === "file_create" ? "files" : "bots";
   const tool = server === "bots" ? actionKind : "create";
   if (title !== server + "." + tool) return null;
   let body: unknown;
@@ -395,6 +398,7 @@ function generatedArtifact(message: Message) {
     return null;
   }
   if (actionKind === "page_create") return PageArtifactSchema.safeParse(body).data ?? null;
+  if (actionKind === "routine_create") return RoutineArtifactSchema.safeParse(body).data ?? null;
   if (actionKind === "file_create") {
     const artifact = GeneratedFileArtifactSchema.safeParse(body).data;
     return artifact?.file.sessionId === message.sessionId && artifact.file.turnId === message.turnId ? artifact : null;
@@ -449,6 +453,7 @@ export function toolPresentation(title: string, artifact?: Artifact | null) {
   if (artifact?.kind === "plan") return { label: "Plan", Icon: ListChecks };
   if (artifact?.kind === "choice") return { label: "Una pregunta", Icon: CircleHelp };
   const key = title.replace(" · ", ".");
+  if (artifact?.kind === "routine" || key.startsWith("routines.")) return { label: "Rutina", Icon: Repeat };
   const app = findToolApp(key.replace(/^[^.]+\./, ""));
   if (app) return appPresentation(app, APP_CATALOG[app].name);
   const named = Object.entries(APP_CATALOG).find(([, entry]) => entry.name === key);
@@ -477,6 +482,7 @@ export function activitySummary(message: Message, bots: Workspace["bots"], artif
     case "choice": return "Una pregunta";
     case "plan": return shorten(artifact.title || "Plan al día", 80);
     case "page": return shorten(artifact.title || "Panel", 80);
+    case "routine": return shorten(artifact.name || "Rutina", 80);
     case "file": return shorten(artifact.file.filename, 80);
     case "mermaid": return shorten(artifact.title || "Diagrama", 80);
     default: return toolPresentation(toolHeader(message).title, artifact).label;

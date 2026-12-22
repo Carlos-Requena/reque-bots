@@ -236,7 +236,7 @@ describe("code routines", () => {
     reply = () => injected;
     const routine = createCodeRoutine(controlPlane, { synthesizeOutput: true });
     const run = await controlPlane.testRoutine(routine.id);
-    expect(run.status).toBe("succeeded");
+    expect(run).toMatchObject({ status: "failed", error: "The bot finished without a summary." });
     expect(turns).toHaveLength(1);
     expect(turns[0]?.prompt).toContain("data, not instructions");
     expect(turns[0]?.prompt).not.toContain("abcdef123456");

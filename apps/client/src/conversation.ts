@@ -58,6 +58,29 @@ export function conversation(session: SessionRecord, messages: MessageRecord[] =
   };
 }
 
+/** Joins a list of chats that may have been read a while ago with the one on screen. The newer copy of each wins. */
+export function mergeSessions(local: readonly SessionRecord[], read: readonly SessionRecord[]): SessionRecord[] {
+  const merged = new Map(local.map((session) => [session.id, session]));
+  for (const session of read) {
+    const known = merged.get(session.id);
+    if (!known || known.updatedAtIso <= session.updatedAtIso) merged.set(session.id, session);
+  }
+  return [...merged.values()].toSorted((a, b) => b.updatedAtIso.localeCompare(a.updatedAtIso));
+}
+
+/** Joins what the daemon stored, in its order, with what only this device knows about the same chat. */
+export function mergeStored(local: Conversation["messages"], stored: readonly MessageRecord[]): Conversation["messages"] {
+  const known = new Map(local.map((message) => [message.id, message]));
+  const ids = new Set(stored.map((message) => message.id));
+  const merged = stored.map((message) => known.get(message.id) ?? cleanMessage(message));
+  local.forEach((message, index) => {
+    if (ids.has(message.id)) return;
+    const before = local[index - 1]?.id;
+    merged.splice(merged.findIndex((item) => item.id === before) + 1, 0, message);
+  });
+  return merged;
+}
+
 export function resumeConversation(current: Conversation, approval: PendingApprovalRecord): Conversation {
   const requests = new Map(current.requests);
   requests.delete(approval.id);

@@ -329,7 +329,7 @@ describe("schema v11", () => {
     expect(controlPlane.listGeneratedFiles()).toEqual([]);
     await controlPlane.close();
     const upgraded = new DatabaseSync(databasePath());
-    expect(upgraded.prepare("PRAGMA user_version").get()).toEqual({ user_version: 12 });
+    expect(upgraded.prepare("PRAGMA user_version").get()).toEqual({ user_version: 13 });
     expect(
       upgraded
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'generated_files_%' ORDER BY name")

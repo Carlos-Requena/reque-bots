@@ -12,10 +12,11 @@ The look, the motion and the navigation of the client. The interface is in Spani
 - **Chat pieces**: `apps/client/src/Composer.tsx`, `apps/client/src/Permission.tsx` (approval card), `apps/client/src/starters.ts` (first questions)
 - **Results by kind of data**: `apps/client/src/resultShapes.ts` (picks the drawing), `apps/client/src/ResultArt.tsx` (draws it), `apps/client/src/MailPile.tsx` (mail one by one)
 - **Day**: `apps/client/src/Day.tsx` (day line and routine switches), `apps/client/src/useTea.ts` (**Hora del té**)
+- **Routines**: `apps/client/src/RoutineCard.tsx` (approval of a new routine, its result and what it reads)
 - **Notices**: `apps/client/src/useNotices.tsx`, `apps/client/src/useUnseen.ts` (chats with something new on this device)
 - **Words**: `apps/client/src/labels.ts`, `apps/client/src/auditWords.ts`, `apps/client/src/steps.ts` and `apps/client/src/look/when.ts` turn daemon texts, statuses and dates into Spanish
 - **Screen size and saved folds**: `apps/client/src/useScreen.ts`
-- **Tests**: `apps/client/src/look/look.test.tsx`, `apps/client/src/handoff.test.tsx`, `apps/client/src/workspace.test.tsx`
+- **Tests**: `apps/client/src/look/look.test.tsx`, `apps/client/src/handoff.test.tsx`, `apps/client/src/workspace.test.tsx`, `apps/client/src/routines.test.tsx`
 
 ## Look
 

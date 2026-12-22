@@ -266,16 +266,18 @@ describe("MCP actions in a chat", () => {
     expect(results(events)[0]?.message.content).toContain('"appName":"GitHub"');
     expect(turns[0]?.prompt).toContain("Composio (server 'composio') is the default way");
     expect(controlPlane.listApprovals()).toHaveLength(0);
-    const background = await controlPlane.invokeMcpTool("composio", {
-      sessionId: id,
-      turnId: "t",
-      toolCallId: "c",
-      botId: "azusa",
-      toolName: "COMPOSIO_MULTI_EXECUTE_TOOL",
-      arguments: { tools: [{ tool_slug: "GITHUB_LIST_ISSUES" }] },
-      isBackgroundRoutine: true
-    }).catch((error: unknown) => error);
-    expect(background).not.toMatchObject({ status: "completed" });
+    controlPlane.setBotProactivity("azusa", { enabled: true });
+    await expect(
+      controlPlane.invokeMcpTool("composio", {
+        sessionId: id,
+        turnId: "t",
+        toolCallId: "c",
+        botId: "azusa",
+        toolName: "COMPOSIO_MULTI_EXECUTE_TOOL",
+        arguments: { tools: [{ tool_slug: "GITHUB_LIST_ISSUES" }] },
+        isProactiveBackground: true
+      })
+    ).rejects.toThrow("readOnlyHint: true");
 
     replies = [execute("GITHUB_LIST_ISSUES", "GITHUB_CREATE_AN_ISSUE")];
     expect(pending(await send(controlPlane, id))).toMatchObject({ toolClass: "destructive" });

@@ -2,7 +2,7 @@
 
 ## Entry Points
 
-- `apps/client/src/Today.tsx` displays the day, routines, findings, approvals and widgets. `apps/client/src/PageBlocks.tsx` renders and edits interactive blocks. `apps/client/src/Automations.tsx` groups schedules, opt-in proactivity, Web Watch and skills.
+- `apps/client/src/Today.tsx` displays the day, routines, findings, approvals and widgets. `apps/client/src/PageBlocks.tsx` renders and edits interactive blocks. `apps/client/src/PageTable.tsx` draws tables by what `apps/client/src/tableShape.ts` finds in their columns. `apps/client/src/Automations.tsx` groups schedules, opt-in proactivity, Web Watch and skills.
 - `apps/client/src/App.tsx` joins the [interface](interface.md): pages, chat, call, sheets and notices. Panels live in `apps/client/src/Inspectors.tsx` and `apps/client/src/Pages.tsx`. `apps/client/src/useDialog.ts` opens sheets and waits for their exit transition before unmounting.
 - `apps/client/src/useDesk.ts` keeps the drafts, files and hearts of every chat while the app is open. `apps/client/src/ChatFiles.tsx` handles previews and downloads. `apps/client/src/Composer.tsx` picks the files. `apps/client/src/attachments.ts` validates and encodes uploads. `apps/client/src/attachments.test.ts` checks sizes, types and encoding.
 - `apps/client/src/ShortcutCard.tsx` shows the iPhone Share Sheet setup. `apps/client/src/daemonClient.ts` fetches the template, downloads files and reads approval streams.
@@ -21,9 +21,11 @@ Videos pause when a sheet covers the chat, when the document is hidden and while
 
 **Hoy** starts with the first two pending approvals and a button for the rest. Each one is decided by itself, [holding its button](interface.md#controls). Review [app arguments and extra options](chat-and-compaction.md) there. Allowing an action once resumes the paused chat when possible. The badge of the page counts pending approvals.
 
-**El día** is one line with what already happened today and the routines that come next. **Rutinas** turns each one on or off with a switch. Below are the open checklists, the findings, the pinned panels, the watched sites and the totals of the week. Mark one finding or all as read, and optionally enable device alerts for the current session. If the platform lacks the Notification API, the in-app feed remains available.
+**El día** is one line with what already happened today and the routines that come next. **Rutinas** turns each one on or off with a switch and says when it runs, such as **Todos los días a las 20:00**. **Ver en el chat** opens the chat that holds the summary of a routine. Below are the open checklists, the findings, the pinned panels, the watched sites and the totals of the week. Mark one finding or all as read, and optionally enable device alerts for the current session. If the platform lacks the Notification API, the in-app feed remains available.
 
 **Hora del té** holds the notices back until you turn it off. This device remembers it. It does not pause routines or approvals.
+
+A table is drawn for what it holds. From the headings and values, `shapeTable` finds who, title, date, amount, level and next step, and every other column keeps its name. Rows with sentences, such as mail or tasks, are always a list, grouped by priority if there is one. Short data is a grid from 620px and a list below. Tables of two columns stay a grid. The heading of a panel shows its bot and when it was updated, with a button to refresh. **Añadir bloque**, **Cambiar** and **Borrar** are at the end.
 
 In a panel, place metrics or action buttons together to group them. Pair adjacent charts or an action queue and a checklist on wide screens. Focus or hover over a chart to read its values. Run a single action with the play button or select several and press **Enviar**. Requests for approval still require a separate decision.
 
@@ -41,6 +43,8 @@ The chat records the messages, cards and approvals present when a session opens.
 - Touch the composer and use **Foto** or **Archivo** to attach images, PDFs, plain text or Markdown. Remove a file by tapping its preview. Send with or without text. Each draft holds up to four files of at most 10 MiB each and 16 MiB combined. Validation runs before base64 encoding. The [daemon](runtime-core.md) checks the bytes.
 - The Shortcut card shows the decoded file limits and the 24 MiB limit for the encoded JSON request. Copy the endpoint and payload separately. Supply the paired credential in the Authorization header. Downloads use the same header and a temporary blob URL.
 - Allowing a paused action opens an authenticated stream for the original turn. The first result continues the existing transcript without repeating the user message. Stop closes that stream. A denial or background approval uses the decision endpoint directly. If the daemon reports no paused turn, the client sends a standalone decision.
+- The approval of a new routine shows its name, time, sources and full instructions before the technical details. If its parameters are not exactly those of a routine, the raw request opens with a warning. The result is a card, in the chat and in a call.
+- When a new routine notification arrives, the client reloads the list of chats and adds the summary to the open chat. If a turn is running there, it waits for its end.
 - If resuming fails or you tap **Parar** before the first event, the chat and **Hoy** refresh pending approvals immediately. If the refresh fails, the client keeps the last known list and shows the original error. An interrupted stream shows one alert.
 
 ## Verification

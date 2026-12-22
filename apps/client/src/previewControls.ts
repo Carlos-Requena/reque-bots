@@ -40,6 +40,10 @@ async function previewRoutine(input: S.RoutineRecord) {
   });
 }
 
+function firstRun(clock: S.ClockSchedule) {
+  return { timeZone: clock.timeZone, nextRunAtIso: S.nextClockRun(clock, new Date())?.toISOString() };
+}
+
 export async function previewToday(controls: Controls): Promise<S.TodaySnapshot> {
   const pages = await controls.pages();
   const time = Date.now();
@@ -404,6 +408,7 @@ export function previewControls(): Controls {
           enabled: patch.enabled ?? current.enabled,
           executionMode: patch.executionMode ?? current.executionMode,
           skillId: patch.skillId === null ? undefined : (patch.skillId ?? current.skillId),
+          reads: patch.reads === null ? undefined : (patch.reads ?? current.reads),
           codeScript: patch.codeScript === null ? undefined : (patch.codeScript ?? current.codeScript)
         })
       );
@@ -430,7 +435,8 @@ export function previewControls(): Controls {
         id: uid(),
         routineId: id,
         createdAtIso: now(),
-        ...(input.kind === "schedule" ? { nextRunAtIso: now() } : {})
+        ...(input.kind === "schedule" ? { nextRunAtIso: now() } : {}),
+        ...(input.kind === "clock" ? firstRun({ ...input, timeZone: input.timeZone ?? S.localTimeZone() }) : {})
       });
       routines.update(id, { triggers: [...routines.get(id).triggers, trigger] });
       return { trigger, webhookSecret: input.kind === "webhook" ? webhookSecret() : undefined };

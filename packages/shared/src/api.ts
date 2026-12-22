@@ -91,7 +91,8 @@ export const ToolActionKindSchema = z.enum([
   "ask_bot",
   "delegate_to_bot",
   "page_create",
-  "web_watch"
+  "web_watch",
+  "routine_create"
 ]);
 export type ToolActionKind = z.infer<typeof ToolActionKindSchema>;
 
@@ -409,10 +410,10 @@ const ToolActionFields = {
  * An action that a bot asked for in its reply has ended. `blocked` covers refusals and failures, and
  * `message` is the stored `tool` message, whose text is scrubbed and bounded. If the turn goes on,
  * the bot answers again with that message in view. Actions outside MCP use the server ids `sandbox`,
- * `pages`, `watches`, `ui`, `files`, and `bots`, and `kind` tells them apart from a real server of
- * that name. A completed `ui`, `files`, `bots`, or `page_create` result holds a `UiToolArtifact`, a
- * `GeneratedFileArtifact`, a `CameoArtifact`, or a `PageArtifact` as JSON after the first blank line of
- * its message.
+ * `pages`, `watches`, `routines`, `ui`, `files`, and `bots`, and `kind` tells them apart from a real
+ * server of that name. A completed `ui`, `files`, `bots`, `page_create`, or `routine_create` result
+ * holds a `UiToolArtifact`, a `GeneratedFileArtifact`, a `CameoArtifact`, a `PageArtifact`, or a
+ * `RoutineArtifact` as JSON after the first blank line of its message.
  */
 export const ToolResultEventSchema = z
   .object({

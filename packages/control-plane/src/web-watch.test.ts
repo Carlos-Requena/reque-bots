@@ -371,15 +371,18 @@ describe("the scheduler tick", () => {
     const { id: routineId } = controlPlane.createRoutine({ botId: "azusa", name: "Deploys", instructions: "Check." });
     replies = [`All green. password=${SECRET}`];
     await controlPlane.testRoutine(routineId);
-    const [run] = controlPlane.listRoutineRuns(routineId);
+    const chat = controlPlane.listSessions().find(({ sessionKind }) => sessionKind === "chat");
     expect(controlPlane.listNotifications()).toEqual([
       expect.objectContaining({
         kind: "routine",
         title: "Routine: Deploys",
         body: "All green. password=[REDACTED]",
         botId: "azusa",
-        sessionId: run?.sessionId
+        sessionId: chat?.id
       })
+    ]);
+    expect(controlPlane.getSession(chat?.id ?? "").messages).toMatchObject([
+      { role: "assistant", authorBotId: "azusa", content: "**Deploys**\n\nAll green. password=[REDACTED]" }
     ]);
   });
 });

@@ -1,5 +1,6 @@
 import {
   BotActionSchema,
+  ClockRepeatSchema,
   GeneratedFileFormatSchema,
   MAX_GENERATED_FILE_CONTENT_CHARS,
   PlanStepStatusSchema,
@@ -211,6 +212,41 @@ export const PAGE_CREATE_TOOL: NativeTool = builtIn(
     ["title", "blocks"]
   )
 );
+
+/** Asks the owner for a routine that reads only from `sources`. */
+export function routineTool(sources: readonly string[]): NativeTool {
+  return builtIn(
+    "routine_create",
+    "routine_create",
+    "Create a routine of yours that runs on its own at a local time. The owner approves it first. Its runs can only read, and their summary reaches the owner in this app.",
+    object(
+      {
+        name: text("Short plain-text name, in the owner's language."),
+        instructions: text(
+          "What to do on every run, self-contained and in the owner's language: what to read and what to summarize."
+        ),
+        schedule: object(
+          {
+            time: { type: "string", pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", description: "Local time, such as 20:00." },
+            repeat: {
+              type: "string",
+              enum: ClockRepeatSchema.options,
+              description: "weekdays is Monday to Friday."
+            },
+            date: text("Day of a routine that runs once, as YYYY-MM-DD. Leave it out otherwise.")
+          },
+          ["time", "repeat"]
+        ),
+        reads: {
+          type: "array",
+          items: { type: "string", ...(sources.length === 0 ? {} : { enum: sources }) },
+          description: "Everything that its runs may read, and nothing more. Empty if it reads nothing."
+        }
+      },
+      ["name", "instructions", "schedule", "reads"]
+    )
+  );
+}
 
 /** Checks one of the watches in `watchIds`, which the owner configured for the bot. */
 export function webWatchTool(watchIds: readonly string[]): NativeTool {

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { IdSchema, IsoTimestampSchema } from "./api.js";
+import { checkClockDate, ClockFields } from "./clock.js";
+import { McpServerIdSchema } from "./mcp.js";
 
 export const MAX_ROUTINES_PER_BOT = 50;
 export const MAX_TRIGGERS_PER_ROUTINE = 8;
@@ -13,8 +15,21 @@ export const MAX_TRIGGER_INTERVAL_MINUTES = 43_200;
 export const MAX_CODE_SCRIPT_CHARS = 32_768;
 export const AUTOMATION_RATE_LIMIT_MESSAGE = "Automation run rate limit exceeded";
 
-const RoutineNameSchema = z.string().trim().min(1).max(120);
-const RoutineInstructionsSchema = z.string().trim().min(1).max(20_000);
+/** What a routine reads through its web watches. */
+export const WEB_WATCH_READ = "web_watch";
+export const MAX_ROUTINE_READS = 20;
+
+/**
+ * What the runs of a routine may read: ids of `APP_CATALOG`, `web_watch`, or ids of other MCP servers.
+ * An empty list reads nothing, and a routine without one may use every read tool.
+ */
+export const RoutineReadsSchema = z
+  .array(McpServerIdSchema)
+  .max(MAX_ROUTINE_READS)
+  .refine((reads) => new Set(reads).size === reads.length, { message: "Reads must be unique." });
+
+export const RoutineNameSchema = z.string().trim().min(1).max(120);
+export const RoutineInstructionsSchema = z.string().trim().min(1).max(20_000);
 const ScheduleIntervalSchema = z
   .number()
   .int()
@@ -39,7 +54,8 @@ const EventFields = {
 
 /**
  * `watchUrl` must be an https URL on a public DNS name. It and `intervalMinutes` are required for
- * the `watch` source, and forbidden for the others.
+ * the `watch` source, and forbidden for the others. A `clock` trigger is due at a wall-clock time,
+ * and `once` needs its `date`. Without a `timeZone`, the control plane uses its own.
  */
 export const CreateRoutineTriggerRequestSchema = z
   .discriminatedUnion("kind", [
@@ -50,10 +66,21 @@ export const CreateRoutineTriggerRequestSchema = z
         enabled: z.boolean().default(true)
       })
       .strict(),
+    z
+      .object({
+        kind: z.literal("clock"),
+        ...ClockFields,
+        timeZone: ClockFields.timeZone.optional(),
+        enabled: z.boolean().default(true)
+      })
+      .strict(),
     z.object({ kind: z.literal("webhook"), enabled: z.boolean().default(true) }).strict(),
     z.object({ ...EventFields, enabled: z.boolean().default(true) }).strict()
   ])
   .superRefine((trigger, context) => {
+    if (trigger.kind === "clock") {
+      checkClockDate(trigger, context);
+    }
     if (trigger.kind !== "event") {
       return;
     }
@@ -76,7 +103,10 @@ const TriggerBase = {
   createdAtIso: IsoTimestampSchema
 } as const;
 
-/** Public view of a trigger. It never holds the secret of a webhook. */
+/**
+ * Public view of a trigger. It never holds the secret of a webhook. A `clock` trigger that runs once
+ * has no `nextRunAtIso` after that.
+ */
 export const RoutineTriggerRecordSchema = z.discriminatedUnion("kind", [
   z
     .object({
@@ -84,6 +114,14 @@ export const RoutineTriggerRecordSchema = z.discriminatedUnion("kind", [
       kind: z.literal("schedule"),
       intervalMinutes: ScheduleIntervalSchema,
       nextRunAtIso: IsoTimestampSchema
+    })
+    .strict(),
+  z
+    .object({
+      ...TriggerBase,
+      kind: z.literal("clock"),
+      ...ClockFields,
+      nextRunAtIso: IsoTimestampSchema.optional()
     })
     .strict(),
   z
@@ -170,6 +208,7 @@ export const StoredRoutineRecordSchema = z
     skillId: IdSchema.optional(),
     executionMode: RoutineExecutionModeSchema.default("llm"),
     codeScript: RoutineCodeScriptSchema.optional(),
+    reads: RoutineReadsSchema.optional(),
     enabled: z.boolean(),
     triggers: z.array(RoutineTriggerRecordSchema),
     createdAtIso: IsoTimestampSchema,
@@ -199,6 +238,7 @@ export const CreateRoutineRequestSchema = z
     skillId: IdSchema.optional(),
     executionMode: RoutineExecutionModeSchema.default("llm"),
     codeScript: RoutineCodeScriptInputSchema.optional(),
+    reads: RoutineReadsSchema.optional(),
     enabled: z.boolean().default(true)
   })
   .strict()
@@ -207,7 +247,8 @@ export type CreateRoutineRequest = z.input<typeof CreateRoutineRequestSchema>;
 
 /**
  * `skillId: null` detaches the skill, and `codeScript: null` deletes the script, which a `code`
- * routine cannot do without. The bot of a routine is fixed.
+ * routine cannot do without. `reads: null` lets the routine use every read tool. The bot of a routine
+ * is fixed.
  */
 export const PatchRoutineRequestSchema = z
   .object({
@@ -216,6 +257,7 @@ export const PatchRoutineRequestSchema = z
     skillId: IdSchema.nullable(),
     executionMode: RoutineExecutionModeSchema,
     codeScript: RoutineCodeScriptInputSchema.nullable(),
+    reads: RoutineReadsSchema.nullable(),
     enabled: z.boolean()
   })
   .partial()

@@ -105,6 +105,11 @@ const PER_ACTION_APPROVALS: readonly {
     covers: /^page\.update_action$/,
     isTargetedBy: /^page\.update_action\*?$/,
     reason: "Page buttons require explicit per-action approval (allow_once only)."
+  },
+  {
+    covers: /^routine\./,
+    isTargetedBy: /^routine[.*]/,
+    reason: "New routines require explicit per-action approval (allow_once only)."
   }
 ];
 
@@ -174,7 +179,7 @@ function matchesRule(rule: ApprovalRule, action: ToolActionDescriptor): boolean 
  * Evaluates deterministic governance rules before executing a tool call.
  * Enforces opt-in read-only proactivity limits and Grok Bot's Ask-First precedence. A standing
  * allow rule applies only if its skill hash and destination bindings equal those of the action, and
- * never to a sandbox command or a page button.
+ * never to a sandbox command, a page button, or a new routine.
  */
 export function evaluateApprovalRules(
   rules: readonly ApprovalRule[],

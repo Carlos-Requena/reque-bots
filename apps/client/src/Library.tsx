@@ -1,5 +1,8 @@
 import { useState } from "react";
 import {
+  ClockRepeatSchema,
+  localTimeZone,
+  nextClockRun,
   MAX_TRIGGERS_PER_ROUTINE,
   MAX_CODE_SCRIPT_CHARS,
   RoutineExecutionModeSchema,
@@ -14,6 +17,8 @@ import {
 import { rateLimit } from "./daemonClient.js";
 import { everyLabel } from "./Day.js";
 import { say, templateText } from "./labels.js";
+import { Reads } from "./RoutineCard.js";
+import { describe } from "./useWorkspace.js";
 import { dollOf, roleOf } from "./look/cast.js";
 import { Face } from "./look/Face.js";
 import { Siesta } from "./look/Siesta.js";
@@ -286,23 +291,86 @@ function ExecutionFields({ routine, run }: { routine: RoutineRecord | undefined;
   );
 }
 
+const repeats = { daily: "Todos los días", weekdays: "De lunes a viernes", once: "Una vez" };
+
+function localDay(date: Date) {
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
+}
+
+/** The time that a form asks for. It refuses a day that is over before anything is saved. */
+export function clockTrigger(data: FormData, now = new Date()) {
+  const repeat = ClockRepeatSchema.parse(data.get("repeat"));
+  const clock = {
+    kind: "clock" as const,
+    time: text(data, "time").slice(0, 5),
+    repeat,
+    ...(repeat === "once" ? { date: text(data, "date") } : {})
+  };
+  if (!nextClockRun({ ...clock, timeZone: localTimeZone() }, now)) throw new Error("Ese día y esa hora ya han pasado.");
+  return clock;
+}
+
+function TimeFields() {
+  const [repeat, choose] = useState<keyof typeof repeats>("daily");
+  return (
+    <div className="time-fields">
+      <label>
+        Hora
+        <input name="time" type="time" required defaultValue="20:00" />
+      </label>
+      <label>
+        Se repite
+        <select name="repeat" value={repeat} onChange={(e) => choose(ClockRepeatSchema.parse(e.target.value))}>
+          {ClockRepeatSchema.options.map((value) => (
+            <option key={value} value={value}>{repeats[value]}</option>
+          ))}
+        </select>
+      </label>
+      {repeat === "once" && (
+        <label>
+          Día
+          <input name="date" type="date" required min={localDay(new Date())} defaultValue={localDay(new Date())} />
+        </label>
+      )}
+    </div>
+  );
+}
+
+function FirstTime() {
+  const [when, choose] = useState("clock");
+  return (
+    <>
+      <label>
+        Cuándo
+        <select name="when" value={when} onChange={(e) => choose(e.target.value)}>
+          <option value="clock">A una hora</option>
+          <option value="later">Lo pongo luego</option>
+        </select>
+      </label>
+      {when === "clock" && <TimeFields />}
+    </>
+  );
+}
+
 function RoutineEditor({
   botId,
   skills,
   routine,
-  run
+  run,
+  note
 }: {
   botId: string;
   skills: SkillRecord[];
   routine?: RoutineRecord;
   run: Actions["run"];
+  note: Actions["note"];
 }) {
   return (
     <Editor
       title={routine ? "Cambiar" : "Nueva rutina"}
       primary={!routine}
       submit={(data) =>
-        run((api) => {
+        run(async (api) => {
           const executionMode = RoutineExecutionModeSchema.parse(data.get("executionMode"));
           const fields = {
             name: text(data, "name"),
@@ -319,14 +387,20 @@ function RoutineEditor({
               : {})
           };
           const skillId = text(data, "skill");
-          return routine
-            ? api.patchRoutine(routine.id, { ...fields, skillId: skillId || null })
-            : api.createRoutine({
-                ...fields,
-                botId,
-                skillId: skillId || undefined,
-                enabled: data.has("enabled")
-              });
+          if (routine) return api.patchRoutine(routine.id, { ...fields, skillId: skillId || null });
+          const trigger = data.get("when") === "clock" ? clockTrigger(data) : undefined;
+          const { id } = await api.createRoutine({
+            ...fields,
+            botId,
+            skillId: skillId || undefined,
+            enabled: data.has("enabled")
+          });
+          if (!trigger) return;
+          try {
+            await api.addTrigger(id, trigger);
+          } catch (error) {
+            note("La rutina está creada, pero sin hora. Pónsela en Añadir cuándo. " + describe(error));
+          }
         })
       }
     >
@@ -352,6 +426,7 @@ function RoutineEditor({
         </select>
       </label>
       <ExecutionFields routine={routine} run={run} />
+      {!routine && <FirstTime />}
       {!routine && (
         <label className="switch">
           Encendida
@@ -363,7 +438,7 @@ function RoutineEditor({
 }
 
 function TriggerEditor({ id, actions: { run, reveal } }: { id: string; actions: Actions }) {
-  const [kind, select] = useState("schedule");
+  const [kind, select] = useState("clock");
   const [source, choose] = useState("github");
   const watch = kind === "event" && source === "watch";
   return (
@@ -374,7 +449,7 @@ function TriggerEditor({ id, actions: { run, reveal } }: { id: string; actions: 
           const intervalMinutes = Number(data.get("minutes"));
           const response = await api.addTrigger(
             id,
-            kind === "schedule"
+            kind === "clock" ? clockTrigger(data) : kind === "schedule"
               ? { kind, intervalMinutes }
               : kind === "webhook"
                 ? { kind }
@@ -392,11 +467,13 @@ function TriggerEditor({ id, actions: { run, reveal } }: { id: string; actions: 
       <label>
         Cuándo
         <select value={kind} onChange={(e) => select(e.target.value)}>
+          <option value="clock">A una hora</option>
           <option value="schedule">Cada cierto tiempo</option>
           <option value="webhook">Cuando llame otro servicio</option>
           <option value="event">Cuando pase algo</option>
         </select>
       </label>
+      {kind === "clock" && <TimeFields />}
       {kind === "webhook" && <small>POST /api/webhooks/{id} con la clave de un solo uso.</small>}
       {kind === "event" && (
         <>
@@ -475,7 +552,7 @@ export function Routines(props: ToolProps) {
             {props.w.api && <SchedulerStatus scheduler={props.w.scheduler} />}
             <small>Hasta 50 por bot, 8 momentos por rutina, 200 veces por hora cada una y 300 en total</small>
             <div className="row wrap">
-              <RoutineEditor botId={bot.id} skills={skills} run={run} />
+              <RoutineEditor botId={bot.id} skills={skills} run={run} note={note} />
               <button
                 className="pill"
                 onClick={() =>
@@ -524,10 +601,14 @@ export function Routines(props: ToolProps) {
                     Habilidad · {skills.find((s) => s.id === r.skillId)?.title ?? r.skillId}
                   </span>
                 )}
+                {r.executionMode !== "code" && <div className="row wrap routine-reads">
+                  <small>Puede leer: <Reads reads={r.reads} /></small>
+                  {r.reads && <Confirm label="Dejar que lea todo" onConfirm={() => run((api) => api.patchRoutine(r.id, { reads: null }))} />}
+                </div>}
                 {r.triggers.map((t) => (
                   <div key={t.id} className="item stack">
                     <b>
-                      {t.kind === "schedule"
+                      {t.kind === "schedule" || t.kind === "clock"
                         ? everyLabel({ triggers: [t] })
                         : t.kind === "event"
                           ? "Aviso · " +
@@ -569,7 +650,7 @@ export function Routines(props: ToolProps) {
                   {r.triggers.length < MAX_TRIGGERS_PER_ROUTINE && (
                     <TriggerEditor id={r.id} actions={actions} />
                   )}
-                  <RoutineEditor botId={bot.id} routine={r} skills={skills} run={run} />
+                  <RoutineEditor botId={bot.id} routine={r} skills={skills} run={run} note={note} />
                   <Confirm onConfirm={() => run((api) => api.deleteRoutine(r.id))} />
                 </div>
                 <div className="actions wrap">

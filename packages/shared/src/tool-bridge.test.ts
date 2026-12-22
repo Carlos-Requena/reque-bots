@@ -96,7 +96,8 @@ describe("UI actions", () => {
       "ask_bot",
       "delegate_to_bot",
       "page_create",
-      "web_watch"
+      "web_watch",
+      "routine_create"
     ]);
   });
 
@@ -244,7 +245,7 @@ describe("file and bot actions", () => {
     ]) {
       expect(BotActionSchema.safeParse(refused).success).toBe(false);
     }
-    expect([...RESERVED_MCP_SERVER_IDS]).toEqual(["ui", "files", "bots", "pages", "watches"]);
+    expect([...RESERVED_MCP_SERVER_IDS]).toEqual(["ui", "files", "bots", "pages", "watches", "routines"]);
   });
 });
 

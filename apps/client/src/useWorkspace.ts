@@ -8,6 +8,7 @@ import {
   type GeneratedFileRecord,
   type BotPatch,
   type BotVisualMood,
+  type NotificationRecord,
   type PendingApprovalRecord,
   type ProviderHealthStatus,
   type ProactivityState,
@@ -31,6 +32,8 @@ import {
   applyEvent,
   cleanLegacyVoiceText,
   cleanMessage,
+  mergeSessions,
+  mergeStored,
   resumeConversation,
   conversation,
   groupRequest,
@@ -56,7 +59,7 @@ import {
 import { encodeFiles, previewAttachment } from "./attachments.js";
 import { previewControls, previewToday } from "./previewControls.js";
 import { markdownSnippet } from "./ChatMarkdown.js";
-import { roleName } from "./labels.js";
+import { findingTitle, roleName } from "./labels.js";
 import { fleet, primary, updateTokens } from "./preview.js";
 
 export const providers = { codex: "Codex", claude: "Claude", antigravity: "Antigravity" };
@@ -130,6 +133,7 @@ interface WorkspaceData {
   current: Conversation | null;
   sampleGroup?: Conversation;
   activity: Map<string, ProactivityState>;
+  routineRevision?: number;
 }
 
 export function preferenceStorage() {
@@ -373,12 +377,55 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     const fresh = feed.slice(0, firstKnown < 0 ? feed.length : firstKnown).find((item) => !item.read);
     if (!fresh) return;
     try {
-      if (Notification.permission === "granted") new Notification(fresh.title, { tag: fresh.id });
+      if (Notification.permission === "granted") new Notification(findingTitle(fresh), { tag: fresh.id });
     } catch {
       setNotify(false);
       setError("Este aparato no puede avisarte. Lo tienes todo en Hoy.");
     }
   }, [data.today]);
+
+  const findings = useRef<{ api: Daemon; ids: ReadonlySet<string> }>(undefined);
+  const [behind, setBehind] = useState<ReadonlyMap<string, string>>(new Map());
+  useEffect(() => {
+    const feed = data.today?.recentNotifications;
+    const before = findings.current;
+    findings.current = api && feed ? { api, ids: new Set(feed.map((item) => item.id)) } : undefined;
+    if (!api || !feed) return;
+    const isNew = (item: NotificationRecord) => before?.api === api ? !before.ids.has(item.id) :
+      item.createdAtIso >= (sessions.find((known) => known.id === item.sessionId)?.updatedAtIso ?? "");
+    const fresh = feed.filter((item) => item.kind === "routine" && item.sessionId && isNew(item));
+    if (!fresh.length) return;
+    setSnippets((old) => {
+      const next = new Map(old);
+      for (const { sessionId, body } of fresh.toReversed()) if (sessionId) next.set(sessionId, markdownSnippet(body));
+      return next;
+    });
+    void api.sessions().then((read) => {
+      setData((d) => d.api === api ? { ...d, sessions: mergeSessions(d.sessions, read), routineRevision: (d.routineRevision ?? 0) + 1 } : d);
+      setBehind((old) => new Map([...old, ...fresh.flatMap(({ id, sessionId }) => sessionId ? [[sessionId, id] as const] : [])]));
+    }).catch(() => {
+      findings.current = before;
+    });
+  }, [api, data.today]);
+  const openId = session?.id ?? (current ? undefined : latest(sessions, selected)?.id);
+  const answering = busy || connecting || deciding || (talking !== null && talking === openId);
+  const arrived = openId && behind.get(openId);
+  useEffect(() => {
+    if (!api || !openId || !arrived || answering) return;
+    let active = true;
+    void api.session(openId).then((detail) => {
+      if (!active) return;
+      setData((d) => {
+        if (d.api !== api || (d.current && d.current.session.id !== openId)) return d;
+        if (!d.current) return d.selected === selected ? { ...d, current: conversation(detail.session, detail.messages) } : d;
+        return { ...d, current: { ...d.current, session: detail.session, messages: mergeStored(d.current.messages, detail.messages) } };
+      });
+      setBehind((old) => new Map([...old].filter(([id]) => id !== openId)));
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [api, arrived, openId, answering, selected, data.today]);
 
   useEffect(() => {
     if (connecting) return;
@@ -542,6 +589,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     const approval = event.type === "approval_required" || event.type === "tool_approval_required"
       ? event.approval : undefined;
     if (resumed || approval) revision.current++;
+    const created = event.type === "tool_result" && event.status === "completed" && event.kind === "routine_create";
     if (event.type === "tool_result" && event.status === "completed" &&
       (event.kind === "file_create" || event.kind === "delegate_to_bot" || event.kind === "ask_bot") &&
       event.message.actionKind === event.kind) void refreshFiles();
@@ -550,12 +598,13 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     if (event.type === "error" && id !== session?.id) setError(event.message);
     setData((d) => {
       if (d.api !== api) return d;
+      const routineRevision = (d.routineRevision ?? 0) + Number(created);
       let approvals = resumed ? d.approvals.filter((a) => a.id !== resumed.id) : d.approvals;
       if (approval) approvals = [approval, ...approvals.filter((a) => a.id !== approval.id)];
-      if (!d.current || d.current.session.id !== id) return { ...d, approvals };
+      if (!d.current || d.current.session.id !== id) return { ...d, approvals, routineRevision };
       const current = applyEvent(resumed ? resumeConversation(d.current, resumed) : d.current, event);
       return {
-        ...d, approvals, current,
+        ...d, approvals, routineRevision, current,
         selected: current.speaker ?? d.selected,
         sessions: event.type === "turn_completed" ? replaceSession(d.sessions, current.session) : d.sessions
       };

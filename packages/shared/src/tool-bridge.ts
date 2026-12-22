@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { IdSchema, MAX_GROUP_CHAT_BOTS, MAX_HANDOFF_DEPTH } from "./api.js";
+import { IdSchema, IsoTimestampSchema, MAX_GROUP_CHAT_BOTS, MAX_HANDOFF_DEPTH } from "./api.js";
+import { ClockScheduleInputSchema, ClockScheduleSchema } from "./clock.js";
 import {
   GeneratedFileFormatSchema,
   MAX_GENERATED_FILE_CONTENT_CHARS,
@@ -14,6 +15,7 @@ import {
   pageText,
   requiredPageText
 } from "./pages.js";
+import { RoutineInstructionsSchema, RoutineNameSchema, RoutineReadsSchema } from "./routines.js";
 import { SandboxExecCommandSchema } from "./sandbox.js";
 import { EffortSchema } from "./subscription.js";
 import { VoiceReplyRequestSchema } from "./voice.js";
@@ -32,13 +34,15 @@ export const FILES_SERVER_ID = "files";
 export const BOTS_SERVER_ID = "bots";
 export const PAGES_SERVER_ID = "pages";
 export const WATCHES_SERVER_ID = "watches";
+export const ROUTINES_SERVER_ID = "routines";
 /** The server ids that events of built-in actions use. No MCP server may ever take one. */
 export const RESERVED_MCP_SERVER_IDS: ReadonlySet<string> = new Set([
   UI_SERVER_ID,
   FILES_SERVER_ID,
   BOTS_SERVER_ID,
   PAGES_SERVER_ID,
-  WATCHES_SERVER_ID
+  WATCHES_SERVER_ID,
+  ROUTINES_SERVER_ID
 ]);
 
 /** Mermaid diagram headers that a `mermaid` action may start with. */
@@ -324,11 +328,38 @@ export const WebWatchActionSchema = z
 export type WebWatchAction = z.output<typeof WebWatchActionSchema>;
 
 /**
+ * Creates a routine of the bot that runs at a wall-clock time and is on from the start. `reads` is all
+ * that its runs may read. The owner approves every one of them.
+ */
+export const CreateRoutineActionSchema = z
+  .object({
+    kind: z.literal("routine_create"),
+    name: RoutineNameSchema,
+    instructions: RoutineInstructionsSchema,
+    schedule: ClockScheduleInputSchema,
+    reads: RoutineReadsSchema
+  })
+  .strict();
+export type CreateRoutineAction = z.output<typeof CreateRoutineActionSchema>;
+
+/** The parameters of a `routine.create` approval: exactly the routine that an approval creates. */
+export const RoutineApprovalParametersSchema = z
+  .object({
+    name: RoutineNameSchema,
+    instructions: RoutineInstructionsSchema,
+    schedule: ClockScheduleSchema,
+    reads: RoutineReadsSchema
+  })
+  .strict();
+export type RoutineApprovalParameters = z.output<typeof RoutineApprovalParametersSchema>;
+
+/**
  * An action that a bot asks for in a fenced `requena-action` block of its reply. It carries no
  * authority: the gateway, the sandbox, or the page library checks it again before it runs. The UI
  * kinds `mermaid`, `plan`, and `choice` only present inert content in the chat, `file_create` saves a
  * private download, `ask_bot` and `delegate_to_bot` involve one other bot, `page_create` adds a page
- * of the bot, and `web_watch` checks a watch that the owner configured.
+ * of the bot, `web_watch` checks a watch that the owner configured, and `routine_create` adds a routine
+ * once the owner allows it.
  */
 export const BotActionSchema = z.discriminatedUnion("kind", [
   z
@@ -357,7 +388,8 @@ export const BotActionSchema = z.discriminatedUnion("kind", [
   AskBotActionSchema,
   DelegateToBotActionSchema,
   CreatePageActionSchema,
-  WebWatchActionSchema
+  WebWatchActionSchema,
+  CreateRoutineActionSchema
 ]);
 export type BotAction = z.output<typeof BotActionSchema>;
 
@@ -433,6 +465,19 @@ export const PageArtifactSchema = z
   })
   .strict();
 export type PageArtifact = z.output<typeof PageArtifactSchema>;
+
+/** The JSON body of the `tool` message that `routine_create` stores. */
+export const RoutineArtifactSchema = z
+  .object({
+    kind: z.literal("routine"),
+    routineId: IdSchema,
+    name: z.string(),
+    schedule: ClockScheduleSchema,
+    reads: RoutineReadsSchema,
+    nextRunAtIso: IsoTimestampSchema
+  })
+  .strict();
+export type RoutineArtifact = z.output<typeof RoutineArtifactSchema>;
 
 const NoteSchema = inertText(400).optional();
 

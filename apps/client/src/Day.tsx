@@ -4,7 +4,8 @@ import type { RoutineRecord, TodaySnapshot } from "@requena-bots/shared";
 import type { Panel } from "./Menu.js";
 import { Doll, dollOf, roleOf } from "./look/cast.js";
 import { Switch } from "./look/controls.js";
-import { clock, isToday } from "./look/when.js";
+import { findingTitle } from "./labels.js";
+import { clock, clockLabel, isToday } from "./look/when.js";
 import { describe, type Workspace } from "./useWorkspace.js";
 
 export function everyLabel(routine: Pick<RoutineRecord, "triggers">): string {
@@ -13,6 +14,7 @@ export function everyLabel(routine: Pick<RoutineRecord, "triggers">): string {
   if (trigger.kind === "webhook") return "Cuando llega un aviso";
   if (trigger.kind === "event") return trigger.source === "mail" ? "Cuando llega un correo" :
     trigger.source === "github" ? "Cuando hay novedades en GitHub" : "Cuando cambia una web";
+  if (trigger.kind === "clock") return clockLabel(trigger) + (trigger.nextRunAtIso ? "" : ". Ya pasó");
   const next = new Date(trigger.nextRunAtIso);
   const { intervalMinutes: minutes } = trigger;
   if (minutes === 1440) return "Cada día a las " + clock(next);
@@ -23,7 +25,7 @@ export function everyLabel(routine: Pick<RoutineRecord, "triggers">): string {
 }
 
 export function useRoutines(w: Workspace) {
-  const { controls } = w;
+  const { controls, routineRevision } = w;
   const [routines, set] = useState<readonly RoutineRecord[]>();
   const [saving, save] = useState<string>();
   const load = useCallback(async () => {
@@ -33,10 +35,8 @@ export function useRoutines(w: Workspace) {
       set([]);
     }
   }, [controls]);
-  useEffect(() => {
-    set(undefined);
-    void load();
-  }, [load]);
+  useEffect(() => set(undefined), [controls]);
+  useEffect(() => void load(), [load, routineRevision]);
   async function toggle(routine: RoutineRecord, enabled: boolean) {
     save(routine.id);
     set((old) => old?.map((item) => item.id === routine.id ? { ...item, enabled } : item));
@@ -62,7 +62,7 @@ interface Moment {
 
 export function dayMoments(today: TodaySnapshot | undefined, routines: readonly RoutineRecord[], now: Date): readonly Moment[] {
   const past = (today?.recentNotifications ?? []).filter((item) => isToday(item.createdAtIso, now))
-    .map((item) => ({ id: item.id, at: new Date(item.createdAtIso), title: item.title, botId: item.botId }));
+    .map((item) => ({ id: item.id, at: new Date(item.createdAtIso), title: findingTitle(item), botId: item.botId }));
   const next = routines.filter((routine) => routine.enabled).flatMap((routine) => routine.triggers.flatMap((trigger) =>
     trigger.enabled && trigger.kind !== "webhook" && trigger.nextRunAtIso && isToday(trigger.nextRunAtIso, now)
       ? [{ id: trigger.id, at: new Date(trigger.nextRunAtIso), title: routine.name, botId: routine.botId }] : []));

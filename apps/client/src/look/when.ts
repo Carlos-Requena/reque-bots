@@ -1,3 +1,5 @@
+import { localTimeZone, type ClockSchedule } from "@requena-bots/shared";
+
 const DAY = 86_400_000;
 
 function midnight(date: Date) {
@@ -20,11 +22,11 @@ export function shortWhen(iso: string, now = new Date()) {
   });
 }
 
-/** Heading between messages: "Hoy, 9:38", "Ayer, 18:20" or the full day. */
+/** A day and its time: "Hoy, 9:38", "Ayer, 18:20", "Mañana, 20:00" or the full day. */
 export function longWhen(iso: string, now = new Date()) {
   const date = new Date(iso);
   const days = Math.round((midnight(now) - midnight(date)) / DAY);
-  const day = days === 0 ? "Hoy" : days === 1 ? "Ayer" :
+  const day = days === 0 ? "Hoy" : days === 1 ? "Ayer" : days === -1 ? "Mañana" :
     date.toLocaleDateString("es", { weekday: "long", day: "numeric", month: "long" }).replace(/^./, (c) => c.toUpperCase());
   return day + ", " + clock(date);
 }
@@ -33,4 +35,15 @@ export const isToday = (iso: string, now = new Date()) => midnight(new Date(iso)
 
 export function countOf(count: number, one: string, many: string) {
   return count + " " + (count === 1 ? one : many);
+}
+
+/** When a routine runs: "Todos los días a las 20:00", "El 24 de diciembre a las 9:30". */
+export function clockLabel({ time, repeat, date, timeZone }: ClockSchedule, now = new Date()) {
+  const [hours = "", minutes = ""] = time.split(":");
+  const day = date && new Date(date + "T00:00:00Z").toLocaleDateString("es", {
+    timeZone: "UTC", day: "numeric", month: "long", ...(date.startsWith(now.getFullYear() + "-") ? {} : { year: "numeric" })
+  });
+  const days = repeat === "daily" ? "Todos los días" : repeat === "weekdays" ? "De lunes a viernes" : "El " + day;
+  const zone = timeZone === localTimeZone() ? "" : " (hora de " + (timeZone.split("/").at(-1) ?? timeZone).replaceAll("_", " ") + ")";
+  return days + (Number(hours) === 1 ? " a la " : " a las ") + Number(hours) + ":" + minutes + zone;
 }

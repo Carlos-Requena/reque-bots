@@ -115,6 +115,8 @@
 .permission > p { margin-top: 3px; color: var(--dim); font-size: 15px; white-space: pre-wrap; }
 .permission-from { display: flex; align-items: center; gap: 9px; margin-bottom: 9px; color: var(--dim); font-size: 15px; }
 .permission-warn { color: var(--amber); font-weight: 620; }
+.permission-kind { color: var(--dim); font-weight: 620; }
+.routine-promise { margin-top: 11px; color: var(--dim); font-size: 15px; }
 .permission > .hold { margin-top: 14px; }
 .permission-more { display: flex; justify-content: center; flex-wrap: wrap; gap: 4px; margin: 6px 0 -6px; }
 .permission-more .split { background: none; padding: 0 11px; font-size: 15px; font-weight: 620; }
@@ -145,7 +147,7 @@
 .request-scroll pre { max-height: none; }
 .request-more { margin-top: 6px; text-align: center; color: var(--dim); font-size: 14px; }
 
-.result, .plan-card, .choice-card, .file-card, .cameo-card, .page-card, .mermaid-card, .call-tool, .tool-result {
+.result, .plan-card, .choice-card, .file-card, .cameo-card, .page-card, .routine-card, .mermaid-card, .call-tool, .tool-result {
   width: min(100%, 460px);
   border-radius: var(--r3);
   background: var(--card);
@@ -302,6 +304,12 @@
 .page-card > span:first-of-type { flex: 1; min-width: 0; }
 .page-card strong { display: block; font: 700 17.5px/1.25 var(--display); }
 .page-card .badge { margin-left: 7px; }
+.routine-card { display: flex; align-items: start; gap: 13px; padding: 15px; }
+.routine-card > svg { flex: none; width: 44px; height: 44px; padding: 11px; border-radius: 50%; background: var(--soft); color: var(--say); }
+.routine-card > div { flex: 1; min-width: 0; }
+.routine-card strong { display: block; font: 700 17.5px/1.25 var(--display); }
+.routine-card small { display: block; }
+.routine-card .badge { flex: none; }
 .page-card > span:last-child { display: flex; align-items: center; color: var(--say); font-weight: 620; font-size: 15px; }
 .page-card > span:last-child svg { width: 17px; height: 17px; }
 .call-tool { padding: 13px 15px; }

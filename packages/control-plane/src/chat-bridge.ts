@@ -11,18 +11,25 @@ import {
   DelegateToBotActionSchema,
   FILES_SERVER_ID,
   isInertPageText,
+  isKnownApp,
   isUiToolAction,
+  localTimeZone,
   MAX_COLLABORATION_DEPTH,
   MAX_DELEGATED_TOOL_ROUNDS,
   MAX_TOOL_ROUNDS,
   McpApprovalParametersSchema,
+  nextClockRun,
   PageArtifactSchema,
   PAGES_SERVER_ID,
   parseAppResult,
   parseMailResult,
   RESERVED_MCP_SERVER_IDS,
+  RoutineApprovalParametersSchema,
+  RoutineArtifactSchema,
+  ROUTINES_SERVER_ID,
   UI_SERVER_ID,
   WATCHES_SERVER_ID,
+  WEB_WATCH_READ,
   type BotAction,
   type BotProfile,
   type CommentOnPageBlockRequest,
@@ -37,6 +44,8 @@ import {
   type PageRecord,
   type PendingApprovalRecord,
   type PolicyEvaluationResult,
+  type RoutineApprovalParameters,
+  type StoredRoutineRecord,
   type ToolActionDescriptor,
   type ToolActionKind,
   type UiToolAction,
@@ -48,7 +57,7 @@ import {
   validateMermaidSource
 } from "@requena-bots/shared";
 import { describeAppResult } from "./app-results.js";
-import { describeComposio } from "./composio.js";
+import { describeComposio, isComposioServer } from "./composio.js";
 import { canonicalJson } from "./canonical.js";
 import { SANDBOX_UNAVAILABLE, type SandboxExecutor } from "./code-mode.js";
 import {
@@ -72,11 +81,21 @@ import {
   mcpTool,
   PAGE_CREATE_TOOL,
   PAGE_TOOL,
+  routineTool,
   SANDBOX_TOOL,
   webWatchTool,
+  type NativeTool,
   type NativeToolset
 } from "./native-tools.js";
 import { isSecretKey, REDACTED, redactSecrets, sanitizeShellExcerpt } from "./observability.js";
+import {
+  isCallInScope,
+  isInScope,
+  isRoutineRead,
+  isRoutineTool,
+  listServerReads,
+  type RoutineScope
+} from "./routine-reads.js";
 import { requireUsableSkill } from "./skills.js";
 import { describeMcpResult, estimateTokens, truncateUtf8 } from "./text.js";
 import { describeWatch } from "./web-watch.js";
@@ -88,6 +107,10 @@ export const SANDBOX_EXEC_ACTION = "sandbox.exec";
 export const PAGE_UPDATE_ACTION = "page.update";
 /** The action key of a page update that touches, adds, or removes an action button. */
 export const PAGE_BUTTON_ACTION = "page.update_action";
+/** The action key of a routine that a bot asks for. */
+export const ROUTINE_CREATE_ACTION = "routine.create";
+export const ROUTINE_ACTION_REFUSED =
+  "This routine runs on its own, so it can only read. Nothing was changed. Say in your summary what you propose, so that the owner can ask you for it in the chat.";
 
 export interface ChatActionBridgeDeps {
   readonly context: GovernanceContext;
@@ -118,12 +141,14 @@ export interface ChatActionBridgeDeps {
     watchId: string,
     options: { readonly signal: AbortSignal | undefined; readonly correlation: CorrelationInput }
   ) => Promise<WebWatchCheckResult>;
+  readonly createRoutine: (botId: string, routine: RoutineApprovalParameters) => StoredRoutineRecord;
   readonly files: GeneratedFileLibrary;
 }
 
 /**
  * `collaborationDepth` is 0, the default, for a bot that talks to the owner and 1 for a bot that works
- * for another bot. `replyMessageId` is the message whose action runs.
+ * for another bot. `replyMessageId` is the message whose action runs. `routine` marks a turn that runs
+ * on its own, which can only read.
  */
 export interface BotActionScope {
   readonly bot: BotProfile;
@@ -132,6 +157,7 @@ export interface BotActionScope {
   readonly user: string;
   readonly collaborationDepth?: number;
   readonly replyMessageId?: string;
+  readonly routine?: RoutineScope | undefined;
 }
 
 /**
@@ -219,6 +245,10 @@ interface PageEffect extends GovernedEffect {
   readonly request: CommentOnPageBlockRequest;
 }
 
+interface RoutineEffect extends GovernedEffect {
+  readonly request: RoutineApprovalParameters;
+}
+
 interface Authorization {
   readonly status: "authorized";
   readonly request: CreateApprovalRequest;
@@ -246,6 +276,32 @@ const PAGE_BUTTON_REFUSED =
   "A new page cannot hold action buttons. Create it without them, then ask the owner for each one with page_update.";
 const MAX_LISTED_BOTS = 12;
 const MAX_COLLABORATOR_ID_CHARS = 64;
+
+function describeTool({ description }: McpToolDescriptor): string {
+  return truncateUtf8(description.replace(/\s+/g, " ").trim(), MAX_DESCRIPTION_BYTES);
+}
+
+function nativeMcpTools(tools: readonly OfferedMcpTool[]): readonly NativeTool[] {
+  return tools.map(({ serverId, tool, about }, index) =>
+    mcpTool(index, {
+      serverId,
+      toolName: tool.name,
+      description: `[${serverId}, ${classifyMcpTool(tool)}] ${about}`.trim()
+    })
+  );
+}
+
+function fitManifest(entries: readonly string[]): readonly string[] {
+  let remaining = MANIFEST_BUDGET_TOKENS;
+  return entries.filter((entry) => {
+    remaining -= estimateTokens(entry);
+    return remaining >= 0;
+  });
+}
+
+function describeOmitted(count: number): readonly string[] {
+  return count === 0 ? [] : [`(${count} more actions omitted)`];
+}
 
 function describeRawOutput(output: string): string {
   const text = sanitizeShellExcerpt(output);
@@ -279,6 +335,16 @@ export function parseBotAction(reply: string): ParsedBotAction {
     }
   }
   return { kind: blocks.length === 0 ? "none" : "invalid" };
+}
+
+/**
+ * Fixes the time zone of a routine at the moment that a bot asks for it, so the action that a paused
+ * turn stores equals the one that the owner approves, wherever the Mac is by then.
+ */
+export function withFixedTimeZone(action: BotAction): BotAction {
+  return action.kind === "routine_create" && action.schedule.timeZone === undefined
+    ? { ...action, schedule: { ...action.schedule, timeZone: localTimeZone() } }
+    : action;
 }
 
 /** The largest UTF-8 size of the JSON that an artifact action stores in its `tool` message. */
@@ -466,12 +532,17 @@ function isSameEffect(
  *   button needs `page.update_action`.
  * - `web_watch` checks a watch that the owner configured for this bot, never another URL. Hooks see it as
  *   the read tool `check` of the server `watches`.
+ * - `routine_create` adds a routine of the bot after the owner allowed exactly that name, those
+ *   instructions, that local time, and those reads. No standing rule replaces that.
+ * - A turn with a `routine` scope runs on its own. It can only check watches and call MCP tools that
+ *   read, and only what its scope allows. Anything else is refused, and no approval is ever opened.
  * - `ask_bot` and `delegate_to_bot` involve one other bot and store its answer as a `CameoArtifact`.
  *   Hooks see them as read tools of the server `bots`. At `MAX_COLLABORATION_DEPTH` a bot can only use
  *   read tools and artifacts: anything else is refused before any approval exists.
  *
  * `describeActions` lists what a bot may ask for right now, and `buildNativeTools` gives the same
- * actions as tool definitions for an HTTP endpoint.
+ * actions as tool definitions for an HTTP endpoint. `describeRoutineActions` lists what the turn of a
+ * routine may read, which is all that it can do.
  */
 export class ChatActionBridge {
   constructor(private readonly deps: ChatActionBridgeDeps) {}
@@ -481,16 +552,13 @@ export class ChatActionBridge {
     const entries = [
       ...(isHelping ? [] : [...this.describeSandbox(bot), ...this.describePages(bot)]),
       ...ARTIFACT_ACTION_ENTRIES,
-      ...(isHelping ? [] : [PAGE_CREATE_ENTRY, ...this.describeBots(bot)]),
+      ...(isHelping
+        ? []
+        : [this.describeRoutineEntry(bot), PAGE_CREATE_ENTRY, ...this.describeBots(bot)]),
       ...this.describeWatches(bot),
       ...this.describeMcp(isHelping)
     ];
-    let remaining = MANIFEST_BUDGET_TOKENS;
-    const included = entries.filter((entry) => {
-      remaining -= estimateTokens(entry);
-      return remaining >= 0;
-    });
-    const omitted = entries.length - included.length;
+    const included = fitManifest(entries);
     return [
       `To act, end your reply with one block like this, holding one JSON object from the list below. One action per reply, and at most ${isHelping ? MAX_DELEGATED_TOOL_ROUNDS : MAX_TOOL_ROUNDS} per turn. You then get its result and answer again.`,
       `\`\`\`${BOT_ACTION_FENCE}\n{"kind":"..."}\n\`\`\``,
@@ -499,14 +567,48 @@ export class ChatActionBridge {
         : "Read tools run at once. Anything else waits for the owner. After the owner allows it, send exactly the same block again to run it. Never claim that an action ran before you see its result.",
       ...(isHelping ? [] : describeComposio(this.listCallableServers())),
       ...included,
-      ...(omitted === 0 ? [] : [`(${omitted} more actions omitted)`])
+      ...describeOmitted(entries.length - included.length)
+    ].join("\n");
+  }
+
+  describeRoutineActions(bot: BotProfile, scope: RoutineScope): string {
+    const servers = this.listCallableServers();
+    const apps = servers
+      .filter(isComposioServer)
+      .flatMap(listServerReads)
+      .filter(isKnownApp)
+      .filter((app) => isInScope(scope, app));
+    const entries = [
+      ...(isInScope(scope, WEB_WATCH_READ) ? this.describeWatches(bot) : []),
+      ...this.describeMcpTools(this.listRoutineTools(scope))
+    ];
+    const included = fitManifest(entries);
+    return [
+      "This routine runs on its own, without the owner. You can only read: anything that sends, writes, or changes something is refused. Finish with a short summary for the owner, in their language. It is the only thing they see, so put any action you propose there.",
+      ...(entries.length === 0
+        ? ["Nothing can be read in this run."]
+        : [
+            `To read, end your reply with one block like this, holding one JSON object from the list below. One action per reply, and at most ${MAX_TOOL_ROUNDS} per run. You then get its result and answer again.`,
+            `\`\`\`${BOT_ACTION_FENCE}\n{"kind":"..."}\n\`\`\``,
+            ...(apps.length === 0 ? [] : describeComposio(servers, apps)),
+            ...included,
+            ...describeOmitted(entries.length - included.length)
+          ])
     ].join("\n");
   }
 
   buildNativeTools({
     bot,
-    collaborationDepth = 0
-  }: Pick<BotActionScope, "bot" | "collaborationDepth">): NativeToolset {
+    collaborationDepth = 0,
+    routine
+  }: Pick<BotActionScope, "bot" | "collaborationDepth" | "routine">): NativeToolset {
+    if (routine !== undefined) {
+      const ids = isInScope(routine, WEB_WATCH_READ) ? this.listWatches(bot).map(({ id }) => id) : [];
+      return createNativeToolset([
+        ...(ids.length === 0 ? [] : [webWatchTool(ids)]),
+        ...nativeMcpTools(this.listRoutineTools(routine))
+      ]);
+    }
     const isHelping = collaborationDepth >= MAX_COLLABORATION_DEPTH;
     const botIds = this.listCollaborators(bot).map(({ id }) => id);
     const watchIds = this.listWatches(bot).map(({ id }) => id);
@@ -517,17 +619,12 @@ export class ChatActionBridge {
         : [
             ...(botIds.length === 0 ? [] : collaborationTools(botIds)),
             ...(this.describeSandbox(bot).length === 0 ? [] : [SANDBOX_TOOL]),
+            routineTool(this.listReadSources(bot)),
             PAGE_CREATE_TOOL,
             ...(this.deps.context.store.listPages(bot.id).length === 0 ? [] : [PAGE_TOOL])
           ]),
       ...(watchIds.length === 0 ? [] : [webWatchTool(watchIds)]),
-      ...this.listMcpTools(isHelping).map(({ serverId, tool, about }, index) =>
-        mcpTool(index, {
-          serverId,
-          toolName: tool.name,
-          description: `[${serverId}, ${classifyMcpTool(tool)}] ${about}`.trim()
-        })
-      )
+      ...nativeMcpTools(this.listMcpTools(isHelping))
     ]);
   }
 
@@ -540,6 +637,8 @@ export class ChatActionBridge {
     try {
       if (this.isHelping(scope)) {
         this.assertHelperMayRun(action);
+      } else if (scope.routine !== undefined) {
+        this.assertRoutineMayRun(action, scope.routine);
       } else {
         identity =
           claimedApproval === undefined
@@ -553,7 +652,7 @@ export class ChatActionBridge {
       if (result.status !== "completed") {
         return { ...target, ...result };
       }
-      const text = isArtifactAction(action)
+      const text = isArtifactAction(action) || action.kind === "routine_create"
         ? result.text
         : ((action.kind === "mcp" && !result.isError ? describeAppResult(action, result.text) : undefined) ??
           describeRawOutput(result.text));
@@ -591,6 +690,31 @@ export class ChatActionBridge {
     }
   }
 
+  private assertRoutineMayRun(action: BotAction, scope: RoutineScope): void {
+    let isInside = true;
+    if (action.kind === "web_watch") {
+      isInside = isInScope(scope, WEB_WATCH_READ);
+    } else if (action.kind === "mcp") {
+      const server = this.deps.context.store.getMcpServer(action.serverId);
+      const tool = server?.tools.find(({ name }) => name === action.toolName);
+      if (server === undefined || tool === undefined) {
+        return;
+      }
+      if (!isRoutineRead(server, tool, action.arguments)) {
+        throw new ControlPlaneError("forbidden", ROUTINE_ACTION_REFUSED);
+      }
+      isInside = isCallInScope(scope, server, tool, action.arguments);
+    } else {
+      throw new ControlPlaneError("forbidden", ROUTINE_ACTION_REFUSED);
+    }
+    if (!isInside) {
+      throw new ControlPlaneError(
+        "forbidden",
+        `The owner allowed this routine to read only: ${scope.reads?.join(", ") || "nothing"}.`
+      );
+    }
+  }
+
   private isReadOrUnknownTool({ serverId, toolName }: Effect<"mcp">): boolean {
     const tool = this.deps.context.store
       .getMcpServer(serverId)
@@ -621,6 +745,8 @@ export class ChatActionBridge {
         return this.createPage(scope, action, identity, signal);
       case "web_watch":
         return this.checkWatch(scope, action, identity, signal);
+      case "routine_create":
+        return this.createRoutine(scope, action, identity, signal);
     }
   }
 
@@ -637,6 +763,8 @@ export class ChatActionBridge {
         return { kind, serverId: PAGES_SERVER_ID, toolName: "create", toolCallId };
       case "web_watch":
         return { kind, serverId: WATCHES_SERVER_ID, toolName: "check", toolCallId };
+      case "routine_create":
+        return { kind, serverId: ROUTINES_SERVER_ID, toolName: "create", toolCallId };
       case "mermaid":
       case "plan":
       case "choice":
@@ -656,12 +784,24 @@ export class ChatActionBridge {
         covers: (approval) => this.coversMcpCall(approval, bot, action)
       };
     }
-    if (action.kind !== "sandbox_exec" && action.kind !== "page_update") {
+    const effect = this.describeEffect(bot, action);
+    if (effect === undefined) {
       return undefined;
     }
-    const effect =
-      action.kind === "sandbox_exec" ? describeCommand(bot, action) : this.describePageUpdate(bot, action);
     return { actionKey: effect.actionKey, covers: (approval) => isSameEffect(approval, effect) };
+  }
+
+  private describeEffect(bot: BotProfile, action: BotAction): GovernedEffect | undefined {
+    switch (action.kind) {
+      case "sandbox_exec":
+        return describeCommand(bot, action);
+      case "page_update":
+        return this.describePageUpdate(bot, action);
+      case "routine_create":
+        return this.describeRoutine(bot, action);
+      default:
+        return undefined;
+    }
   }
 
   private findOpenApproval(
@@ -729,7 +869,8 @@ export class ChatActionBridge {
         toolName: action.toolName,
         arguments: action.arguments,
         skillId: action.skillId,
-        originatingUser: scope.user
+        originatingUser: scope.user,
+        isBackgroundRoutine: scope.routine !== undefined
       },
       signal
     );
@@ -1066,6 +1207,66 @@ export class ChatActionBridge {
     return { status: "completed", toolClass: "read", text };
   }
 
+  private describeRoutine(bot: BotProfile, action: Effect<"routine_create">): RoutineEffect {
+    const { kind: _kind, ...parameters } = action;
+    const request = parseInput(RoutineApprovalParametersSchema, parameters);
+    const sources = this.listReadSources(bot);
+    const unknown = request.reads.filter((read) => !sources.includes(read));
+    if (unknown.length > 0) {
+      throw new ControlPlaneError(
+        "invalid",
+        `A routine cannot read ${unknown.join(", ")}. It can read: ${sources.join(", ") || "nothing yet"}.`
+      );
+    }
+    if (nextClockRun(request.schedule, this.deps.context.now()) === undefined) {
+      throw new ControlPlaneError("invalid", "That day and time are already over.");
+    }
+    return {
+      actionKey: ROUTINE_CREATE_ACTION,
+      parameters: { ...request },
+      toolClass: "write",
+      target: { host: bot.id, path: "/routines", method: "CREATE" },
+      request
+    };
+  }
+
+  private async createRoutine(
+    scope: BotActionScope,
+    action: Effect<"routine_create">,
+    identity: ActionIdentity,
+    signal: AbortSignal | undefined
+  ): Promise<EffectResult> {
+    const { context } = this.deps;
+    const { bot } = scope;
+    const effect = this.describeRoutine(bot, action);
+    const authorization = this.authorize(scope, identity, effect);
+    if (authorization.status !== "authorized") {
+      return authorization;
+    }
+    const { correlation } = authorization;
+    await this.checkToolHooks({ ...scope, signal }, correlation, ROUTINES_SERVER_ID, "create", effect.toolClass, {
+      ...effect.request
+    });
+    const text = context.store.transaction(() => {
+      assertNotAborted(signal, "The turn was cancelled before this routine was created.");
+      this.spend(authorization, effect);
+      const { id, name, reads, triggers } = this.deps.createRoutine(bot.id, effect.request);
+      const [trigger] = triggers;
+      context.audit("tool_call", correlation, `Bot '${bot.id}' created its routine '${id}'.`);
+      return JSON.stringify(
+        parseInput(RoutineArtifactSchema, {
+          kind: "routine",
+          routineId: id,
+          name: redactSecrets(name),
+          schedule: effect.request.schedule,
+          reads,
+          nextRunAtIso: trigger?.kind === "clock" ? trigger.nextRunAtIso : undefined
+        })
+      );
+    });
+    return { status: "completed", toolClass: effect.toolClass, text };
+  }
+
   private async checkWatch(
     scope: BotActionScope,
     action: Effect<"web_watch">,
@@ -1205,13 +1406,39 @@ export class ChatActionBridge {
         .map((tool) => ({
           serverId: id,
           tool,
-          about: truncateUtf8(tool.description.replace(/\s+/g, " ").trim(), MAX_DESCRIPTION_BYTES)
+          about: describeTool(tool)
         }))
     );
   }
 
+  private listRoutineTools(scope: RoutineScope): readonly OfferedMcpTool[] {
+    return this.listCallableServers().flatMap((server) =>
+      server.tools
+        .filter((tool) => isRoutineTool(scope, server, tool))
+        .map((tool) => ({ serverId: server.id, tool, about: describeTool(tool) }))
+    );
+  }
+
+  private listReadSources(bot: BotProfile): readonly string[] {
+    return [
+      ...new Set([
+        ...this.listCallableServers().flatMap(listServerReads),
+        ...(this.listWatches(bot).length === 0 ? [] : [WEB_WATCH_READ])
+      ])
+    ];
+  }
+
+  private describeRoutineEntry(bot: BotProfile): string {
+    const sources = this.listReadSources(bot);
+    return `- [routines, always asks the owner] {"kind":"routine_create","name":"<short name>","instructions":"<what to read and summarize on every run>","schedule":{"time":"20:00","repeat":"daily"},"reads":[${sources.length === 0 ? "" : '"<id>"'}]} Creates a routine of yours that runs on its own at that local time, when the owner asks for something regular or for later. Repeat: daily, weekdays (Monday to Friday), or once with "date":"YYYY-MM-DD". Its runs can only read, and only what reads names: ${sources.join(", ") || "nothing is connected yet, so leave it empty"}. Their summary reaches the owner in this app. Write the name and the instructions in the owner's language.`;
+  }
+
   private describeMcp(onlyReads: boolean): readonly string[] {
-    return this.listMcpTools(onlyReads).map(({ serverId, tool, about }) => {
+    return this.describeMcpTools(this.listMcpTools(onlyReads));
+  }
+
+  private describeMcpTools(tools: readonly OfferedMcpTool[]): readonly string[] {
+    return tools.map(({ serverId, tool, about }) => {
       const example = JSON.stringify({ kind: "mcp", serverId, toolName: tool.name, arguments: {} });
       const tags = `${classifyMcpTool(tool)}, readOnlyHint: ${tool.readOnlyHint}`;
       return `- [${tags}] ${example}${about.length === 0 ? "" : ` ${about}`}`;
