@@ -225,6 +225,15 @@ describe("the ledger", () => {
     expect(controlPlane.listExpenses({ search: "mercadona" }).map((item) => item.category)).toEqual(["Supermercado", "Supermercado"]);
   });
 
+  it("skips a row whose fee it cannot read, and takes it once it is right without repeating its twin", () => {
+    const controlPlane = open();
+    const row = (fee: string) => `ATM,Current,2026-12-11 10:00:00,2026-12-11 10:00:01,Cajero,-20.00,${fee},EUR,COMPLETED,1.00`;
+    const read = (...fees: string[]) => controlPlane.importExpenses({ text: [HEADER, ...fees.map(row)].join("\n") });
+    expect(read("2.5O", "2.50")).toMatchObject({ added: 1, unreadable: 1 });
+    expect(read("", "2.50")).toMatchObject({ added: 1, known: 1, unreadable: 0 });
+    expect(controlPlane.listExpenses({}).map((item) => item.amountCents).toSorted()).toEqual([2000, 2250]);
+  });
+
   it("finds a doubt behind thousands of payments that compete for one row in little time", () => {
     const controlPlane = open();
     controlPlane.addExpense({ merchant: "Regalo", amount: 9, date: "2026-12-05" });

@@ -176,18 +176,18 @@ export function parseRevolutStatement(text: string): Statement {
       continue;
     }
     const { date, time } = moment;
-    const fee = Math.abs(readCents(read("fee")) ?? 0);
-    if (fee > MAX_ROW_CENTS) {
-      unreadable += 1;
-      continue;
-    }
     const key = [kind, date, time, plain(merchant), amount, currency].join("\n");
     const repeats = seen.get(key) ?? 0;
     seen.set(key, repeats + 1);
+    const fee = read("fee") === "" ? 0 : readCents(read("fee"));
+    if (fee === undefined || Math.abs(fee) > MAX_ROW_CENTS) {
+      unreadable += 1;
+      continue;
+    }
     rows.push({
       externalId: createHash("sha256").update(`${key}\n${repeats}`).digest("hex"),
       date,
-      amountCents: -amount + fee,
+      amountCents: -amount + Math.abs(fee),
       currency,
       merchant,
       kind
