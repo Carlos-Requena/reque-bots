@@ -47,7 +47,7 @@ function view(now = new Date()): S.ExpenseView {
     currency: "EUR", today, categories: [...S.DEFAULT_EXPENSE_CATEGORIES], board: S.DEFAULT_EXPENSE_BOARD, canRestoreBoard: false, firstMonth: month,
     goals: { monthlyCents: GOAL, categoryCents: budgets },
     status: {
-      month, spentCents, goalCents: GOAL, expectedCents: Math.round(GOAL * day / days), projectedCents: Math.round(spentCents / day * days),
+      month, spentCents, goalCents: GOAL, expectedCents: Math.round(GOAL * day / days), scheduledCents: 0, projectedCents: Math.round(spentCents / day * days),
       previousCents: MONTHS.at(-1) ?? 0, day, days, count: items.length, others: []
     },
     data: {
@@ -66,6 +66,6 @@ export function previewExpenses() {
     expenses: async () => view(),
     expenseItems: async () => sample(new Date()).items,
     addExpense: refuse, patchExpense: refuse, deleteExpense: refuse,
-    setExpenseGoals: refuse, restoreExpenseBoard: refuse, importExpenses: refuse
+    setExpenseGoals: refuse, restoreExpenseBoard: refuse, mergeExpenses: refuse, importExpenses: refuse
   };
 }

@@ -1,5 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { ProviderRegistry } from "@requena-bots/providers";
 import {
@@ -361,6 +362,26 @@ describe("editing before allowing", () => {
     controlPlane.editApproval(onlyPending(controlPlane).id, { data: edited }, "owner");
     const written = controlPlane.getSession(id).messages.find(({ role }) => role === "assistant")?.content;
     expect(written).toBe(reply.with(5, ask({ ...SEND, arguments: edited })).join("\n"));
+  });
+
+  it("finds the block of a pause that an earlier build stored, and leaves the text alone if it cannot", async () => {
+    const other = { ...SEND, arguments: { to: "leo@example.com", body: "Voy a las 9" } };
+    for (const [second, isFound] of [[other, true], [SEND, false]] as const) {
+      const controlPlane = open();
+      if (controlPlane.listMcpServers().length === 0) controlPlane.registerMcpServer(MAIL);
+      const { id } = controlPlane.createSession({ botIds: ["azusa"] });
+      replies = [`${ask(SEND)}\n${ask(second)}`, "Hecho."];
+      await send(controlPlane, id);
+      await collect(controlPlane.resumeApproval(id, onlyPending(controlPlane).id, { action: "allow_once" }));
+      const approval = onlyPending(controlPlane);
+      const database = new DatabaseSync(join(directory, "state.sqlite"));
+      database.prepare("UPDATE checkpoints SET state_json = json_remove(state_json, '$.blocks') WHERE turn_id = ?").run(approval.turnId);
+      database.close();
+      const { id: editedId } = controlPlane.editApproval(approval.id, { data: edited }, "owner");
+      const written = controlPlane.getSession(id).messages.find(({ role }) => role === "assistant")?.content;
+      expect(written).toBe(`${ask(SEND)}\n${ask(isFound ? { ...SEND, arguments: edited } : SEND)}`);
+      controlPlane.decideApproval(editedId, "deny", "owner");
+    }
   });
 
   it("works for what a routine proposed, and refuses what cannot be edited", async () => {

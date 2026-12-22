@@ -2067,6 +2067,11 @@ export class SqliteStore {
     this.run("DELETE FROM expenses WHERE id = ?", id);
   }
 
+  mergeExpenses(ownId: string, importedId: string, externalId: string): void {
+    this.run("DELETE FROM expenses WHERE id = ?", importedId);
+    this.linkExpense(ownId, externalId);
+  }
+
   listExpenses({ from, to }: { readonly from: string; readonly to: string }): readonly StoredExpense[] {
     return this.rows(
       "SELECT * FROM expenses WHERE spent_on BETWEEN ? AND ? ORDER BY spent_on DESC, seq DESC",

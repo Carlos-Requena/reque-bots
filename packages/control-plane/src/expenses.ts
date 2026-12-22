@@ -35,6 +35,8 @@ import { parseRevolutStatement, type StatementRow } from "./revolut.js";
 const DAY_MS = 86_400_000;
 const DEFAULT_CURRENCY = "EUR";
 const MATCH_DAYS = 4;
+const SAME_CATEGORY_DAYS = 1;
+const MIN_WORD_CHARS = 3;
 const MAX_CATEGORIES = 60;
 const MAX_POINTS = 31;
 const OTHER = "Otros";
@@ -44,15 +46,15 @@ const ALERTS = [
 ] as const;
 
 const KNOWN_MERCHANTS: readonly (readonly [RegExp, string])[] = [
-  [/mercadona|carrefour|lidl|aldi|\bdia\b|eroski|consum|alcampo|hipercor|supermerc|froiz|coviran|ahorramas|bonpreu|fruteria|carniceria|panaderia|pescaderia/, "Supermercado"],
-  [/uber ?eats|glovo|just ?eat|deliveroo|mcdonald|burger|kfc|telepizza|domino|restaur|cafe|cafeteria|\bbar\b|pizzer|starbucks|kebab|sushi/, "Restaurantes"],
-  [/renfe|uber|cabify|bolt|alsa|metro|\bemt\b|taxi|repsol|cepsa|galp|\bbp\b|shell|gasolin|parking|blablacar|bicimad|\btmb\b/, "Transporte"],
-  [/netflix|spotify|hbo|\bmax\b|disney|prime video|youtube|icloud|apple\.com|google one|openai|chatgpt|anthropic|claude|github|notion|patreon|crunchyroll|dazn|twitch/, "Suscripciones"],
-  [/ikea|leroy|endesa|iberdrola|naturgy|movistar|vodafone|orange|digi|pepephone|alquiler|\bluz\b|\bagua\b|\bgas\b/, "Casa"],
-  [/farmacia|dentista|clinica|hospital|optica|gimnasio|\bgym\b|basic.?fit/, "Salud"],
-  [/cine|cinesa|yelmo|teatro|ticketmaster|entradas|steam|playstation|nintendo|xbox|epic games/, "Ocio"],
-  [/booking|airbnb|ryanair|vueling|iberia|easyjet|hotel|hostal|kayak|skyscanner/, "Viajes"],
-  [/amazon|zara|\bh&m\b|corte ingles|mediamarkt|pccomponentes|decathlon|aliexpress|shein|primark|fnac|temu/, "Compras"]
+  [/\b(?:mercadona|carrefour|lidl|aldi|dia|eroski|consum|alcampo|hipercor|supermerc\w*|froiz|coviran|ahorramas|bonpreu|fruteria|carniceria|panaderia|pescaderia)\b/, "Supermercado"],
+  [/\b(?:uber ?eats|glovo|just ?eat|deliveroo|mcdonald\w*|burger|kfc|telepizza|domino\w*|restaur\w*|cafe|cafeteria|bar|pizz\w*|starbucks|kebab|sushi)\b/, "Restaurantes"],
+  [/\b(?:renfe|uber|cabify|bolt|alsa|metro|emt|taxi|repsol|cepsa|galp|bp|shell|gasolin\w*|parking|blablacar|bicimad|tmb)\b/, "Transporte"],
+  [/\b(?:netflix|spotify|hbo|max|disney|prime video|youtube|icloud|apple\.com|google one|openai|chatgpt|anthropic|claude|github|notion|patreon|crunchyroll|dazn|twitch)\b/, "Suscripciones"],
+  [/\b(?:ikea|leroy|endesa|iberdrola|naturgy|movistar|vodafone|orange|digi|pepephone|alquiler|luz|agua|gas)\b/, "Casa"],
+  [/\b(?:farmacia|dentista|clinica|hospital|optica|gimnasio|gym|basic.?fit)\b/, "Salud"],
+  [/\b(?:cines?|cinesa|yelmo|teatro|ticketmaster|entradas|steam|steamgames|playstation|nintendo|xbox|epic games)\b/, "Ocio"],
+  [/\b(?:booking|airbnb|ryanair|vueling|iberia|easyjet|hotel|hostal|kayak|skyscanner)\b/, "Viajes"],
+  [/\b(?:amazon|amzn|zara|h&m|corte ingles|mediamarkt|media markt|pccomponentes|decathlon|aliexpress|shein|primark|fnac|temu)\b/, "Compras"]
 ];
 const KIND_CATEGORIES: Readonly<Record<StatementRow["kind"], string | undefined>> = {
   card: undefined,
@@ -63,6 +65,8 @@ const KIND_CATEGORIES: Readonly<Record<StatementRow["kind"], string | undefined>
 
 const plain = (text: string): string =>
   text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+const wordsOf = (merchant: string): readonly string[] =>
+  plain(merchant).split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= MIN_WORD_CHARS);
 const toCents = (amount: number): number => Math.round(amount * 100);
 const sum = (records: readonly ExpenseRecord[]): number =>
   records.reduce((total, { amountCents }) => total + amountCents, 0);
@@ -98,13 +102,16 @@ export interface ExpenseLedgerDeps {
  * The payments of the owner, their goals, and the board that shows them. Every total is worked out here,
  * never by a model.
  *
+ * - Totals stop at today. A payment with a later date is listed, but it only counts as scheduled.
  * - Only payments in the currency of the ledger count towards totals and goals. Others are listed apart
  *   and never converted.
  * - A payment without a category gets the one that somebody last chose for its merchant, then one from a
  *   list of known merchants, then `Otros`. Categories that differ only in case or accents are the same.
  * - Adding a payment with the merchant, day, and amount of a known one skips it, unless asked.
- * - An import never adds a statement row twice, nor one that was deleted. A row that matches a payment logged by hand, with the
- *   same amount within four days, links to it and keeps its category and note.
+ * - An import never adds a statement row twice, nor one that was deleted. A row links to a payment logged
+ *   by hand, which keeps its category and note, if the amount is the same within four days and they share a
+ *   word of their names, or their category within one day. One with only the amount in common is added and
+ *   reported as similar, because only the owner can tell.
  * - Crossing 80% or 100% of a goal of the present month leaves one notification.
  * - The board keeps the one before, so a change can be undone.
  */
@@ -208,8 +215,10 @@ export class ExpenseLedger {
       const settings = this.settings();
       const { monthlyCents: currentMonthly, categoryCents } = settings.goals;
       const nextCategories = new Map(Object.entries(categoryCents));
+      const nameOf = (name: string): string =>
+        [...nextCategories.keys()].find((known) => plain(known) === plain(name)) ?? this.canonicalCategory(name);
       for (const [name, goal] of Object.entries(categories)) {
-        const category = this.canonicalCategory(name);
+        const category = nameOf(name);
         if (goal === null) {
           nextCategories.delete(category);
         } else {
@@ -226,8 +235,10 @@ export class ExpenseLedger {
         categoryCents: Object.fromEntries(nextCategories)
       };
       const changed = [
-        ...(monthly === undefined ? [] : [""]),
-        ...Object.keys(categories).map((name) => plain(this.canonicalCategory(name)))
+        ...(monthlyCents === currentMonthly ? [] : [""]),
+        ...[...new Set([...Object.keys(categoryCents), ...nextCategories.keys()])]
+          .filter((name) => categoryCents[name] !== nextCategories.get(name))
+          .map(plain)
       ];
       const alerts = settings.alerts.filter(
         (key) => !changed.includes(key.split(":").slice(2).join(":"))
@@ -269,11 +280,12 @@ export class ExpenseLedger {
 
   importStatement(input: string): ExpenseImportResult {
     const { text } = parseInput(ImportExpensesRequestSchema, { text: input });
-    const { rows, ignored } = parseRevolutStatement(text);
+    const { rows, ignored, unreadable } = parseRevolutStatement(text);
     return this.store.transaction(() => {
       const { currency } = this.settings();
-      const claimed = new Set<string>();
+      const manual = this.manualPayments(rows);
       const added: ExpenseRecord[] = [];
+
       let known = 0;
       let matched = 0;
       for (const row of rows) {
@@ -281,33 +293,41 @@ export class ExpenseLedger {
           known += 1;
           continue;
         }
-        const manual = this.findManual(row, claimed);
-        if (manual !== undefined) {
-          claimed.add(manual.id);
-          this.store.linkExpense(manual.id, row.externalId);
+        const merchant = redactSecrets(row.merchant);
+        const category = this.categoryFor(merchant, { fallback: KIND_CATEGORIES[row.kind] });
+        const { same } = this.findManual({ ...row, category }, manual);
+        if (same !== undefined) {
+          manual.delete(same.id);
+          this.store.linkExpense(same.id, row.externalId);
           matched += 1;
           continue;
         }
-        const merchant = redactSecrets(row.merchant);
         const record: ExpenseRecord = {
           id: newId("expense"),
           date: row.date,
           amountCents: row.amountCents,
           currency: row.currency,
           merchant,
-          category: this.categoryFor(merchant, { fallback: KIND_CATEGORIES[row.kind] }),
+          category,
           source: "revolut",
           createdAtIso: this.nowIso()
         };
         this.store.insertExpense({ record, externalId: row.externalId });
-        claimed.add(record.id);
         added.push(record);
+      }
+      const similar: ExpenseImportResult["similar"] = [];
+      for (const imported of added) {
+        const { close } = this.findManual(imported, manual);
+        if (close !== undefined && similar.length < MAX_LISTED_EXPENSES) {
+          manual.delete(close.id);
+          similar.push({ own: close, imported });
+        }
       }
       const dates = rows.map(({ date }) => date).toSorted();
       const [from] = dates;
       const to = dates.at(-1);
       this.audit(
-        `Imported a Revolut statement: ${added.length} added, ${known} known, ${matched} matched, ${ignored} ignored.`
+        `Imported a Revolut statement: ${added.length} added, ${known} known, ${matched} matched, ${ignored} ignored, ${unreadable} unreadable.`
       );
       this.alert();
       return {
@@ -315,11 +335,34 @@ export class ExpenseLedger {
         known,
         matched,
         ignored,
+        unreadable,
+        similar,
         addedCents: sum(added.filter((record) => record.currency === currency)),
         currency,
         ...(from === undefined ? {} : { from }),
         ...(to === undefined ? {} : { to })
       };
+    });
+  }
+
+  merge(ownId: string, importedId: string): ExpenseRecord {
+    return this.store.transaction(() => {
+      const own = this.store.getExpense(ownId);
+      const imported = this.store.getExpense(importedId);
+      const externalId = imported?.externalId;
+      if (own === undefined || imported === undefined || externalId === undefined) {
+        throw new ControlPlaneError("not_found", "One of those payments is not there anymore.");
+      }
+      const isSame =
+        own.externalId === undefined &&
+        own.record.amountCents === imported.record.amountCents &&
+        own.record.currency === imported.record.currency;
+      if (!isSame) {
+        throw new ControlPlaneError("conflict", "Those payments are not the same.");
+      }
+      this.store.mergeExpenses(ownId, importedId, externalId);
+      this.audit(`Joined expense '${ownId}' with its row of the statement.`);
+      return own.record;
     });
   }
 
@@ -332,8 +375,9 @@ export class ExpenseLedger {
     const day = month === present ? Number(today.slice(8)) : month < present ? days : 0;
     const all = this.list({ from: `${month}-01`, to: `${month}-${days}` });
     const own = all.filter((record) => record.currency === currency);
-    const spentCents = sum(own);
-    const soFar = sum(own.filter(({ date }) => date <= today));
+    const posted = own.filter(({ date }) => date <= today);
+    const spentCents = sum(posted);
+    const scheduledCents = sum(own) - spentCents;
     const before = shiftMonth(month, -1);
     const sameDay = String(Math.min(day === 0 ? 31 : day, daysIn(before))).padStart(2, "0");
     const others = new Map<string, number>();
@@ -349,12 +393,15 @@ export class ExpenseLedger {
       ...(goalCents === undefined
         ? {}
         : { goalCents, expectedCents: Math.round((goalCents * day) / days) }),
-      projectedCents:
-        day === 0 || day === days ? spentCents : Math.max(spentCents, Math.round((soFar / day) * days)),
+      scheduledCents,
+      projectedCents: Math.max(
+        spentCents + scheduledCents,
+        day === 0 ? 0 : Math.round((spentCents / day) * days)
+      ),
       previousCents: this.total({ from: `${before}-01`, to: `${before}-${sameDay}` }),
       day,
       days,
-      count: own.length,
+      count: posted.length,
       others: [...others].map(([other, cents]) => ({ currency: other, cents }))
     };
   }
@@ -382,7 +429,8 @@ export class ExpenseLedger {
         (wanted === undefined || plain(record.category) === wanted) &&
         (term === undefined || plain(`${record.merchant} ${record.note ?? ""}`).includes(term))
     );
-    const own = items.filter((record) => record.currency === currency);
+    const today = this.today();
+    const own = items.filter((record) => record.currency === currency && record.date <= today);
     return { points: this.group(own, by, range, limit), totalCents: sum(own), items };
   }
 
@@ -408,20 +456,26 @@ export class ExpenseLedger {
       month,
       items = [],
       skipped = [],
+      page = 1,
       ...rest
     }: {
+      readonly page?: number;
       readonly month?: string | undefined;
       readonly items?: readonly ExpenseRecord[];
       readonly skipped?: readonly ExpenseRecord[];
     } & Pick<ExpenseArtifact, "split" | "imported" | "goals" | "board"> = {}
   ): ExpenseArtifact {
+    const listed = items.slice((page - 1) * MAX_LISTED_EXPENSES, page * MAX_LISTED_EXPENSES);
     return {
       kind: "expenses",
       did,
       currency: this.settings().currency,
       status: this.status(month),
-      items: items.slice(0, MAX_LISTED_EXPENSES),
-      omitted: Math.max(0, items.length - MAX_LISTED_EXPENSES),
+      items: listed,
+      omitted: items.length - listed.length,
+      ...(did === "read" && items.length > MAX_LISTED_EXPENSES
+        ? { page, pages: Math.ceil(items.length / MAX_LISTED_EXPENSES) }
+        : {}),
       ...(skipped.length === 0 ? {} : { skipped: skipped.slice(0, MAX_LISTED_EXPENSES) }),
       ...rest
     };
@@ -472,16 +526,23 @@ export class ExpenseLedger {
 
   private budgetsOf(month: string): ExpenseWidgetData {
     const { categoryCents } = this.settings().goals;
-    const { points } = this.split({ by: "category", period: "month" }, month);
-    const spent = new Map(points.map(({ key, cents }) => [key, cents]));
+    const spent = this.spentByCategory(month);
     const budgets = Object.entries(categoryCents)
-      .map(([key, compareCents]) => ({ key, cents: spent.get(key) ?? 0, compareCents }))
+      .map(([key, compareCents]) => ({ key, cents: spent.get(plain(key)) ?? 0, compareCents }))
       .toSorted((a, b) => b.cents / b.compareCents - a.cents / a.compareCents);
     return {
       kind: "series",
       points: budgets,
       totalCents: budgets.reduce((total, { cents }) => total + cents, 0)
     };
+  }
+
+  private spentByCategory(month?: string): ReadonlyMap<string, number> {
+    const { points } = this.split(
+      { by: "category", period: "month", limit: Number.MAX_SAFE_INTEGER },
+      month
+    );
+    return new Map(points.map(({ key, cents }) => [plain(key), cents]));
   }
 
   private group(
@@ -491,8 +552,8 @@ export class ExpenseLedger {
     limit = MAX_POINTS
   ): readonly ExpensePoint[] {
     const totals = new Map<string, number>();
-    const newest = records.reduce((last, { date }) => (date > last ? date : last), this.today());
-    const end = to < newest ? to : newest;
+    const today = this.today();
+    const end = to < today ? to : today;
     if (by === "month") {
       for (let month = from.slice(0, 7); month <= end.slice(0, 7); month = shiftMonth(month, 1)) {
         totals.set(month, 0);
@@ -555,30 +616,51 @@ export class ExpenseLedger {
     }
   }
 
-  private findManual(row: StatementRow, claimed: ReadonlySet<string>): ExpenseRecord | undefined {
-    const near = this.store
-      .listExpenses({ from: addDays(row.date, -MATCH_DAYS), to: addDays(row.date, MATCH_DAYS) })
+  private manualPayments(rows: readonly StatementRow[]): Map<string, ExpenseRecord> {
+    const dates = rows.map(({ date }) => date).toSorted();
+    const [from] = dates;
+    const to = dates.at(-1);
+    if (from === undefined || to === undefined) {
+      return new Map();
+    }
+    return new Map(
+      this.store
+        .listExpenses({ from: addDays(from, -MATCH_DAYS), to: addDays(to, MATCH_DAYS) })
+        .filter(({ externalId }) => externalId === undefined)
+        .map(({ record }) => [record.id, record])
+    );
+  }
+
+  private findManual(
+    row: Pick<ExpenseRecord, "merchant" | "date" | "amountCents" | "currency" | "category">,
+    manual: ReadonlyMap<string, ExpenseRecord>
+  ): { readonly same?: ExpenseRecord | undefined; readonly close?: ExpenseRecord | undefined } {
+    const words = wordsOf(row.merchant);
+    const distance = ({ date }: ExpenseRecord): number =>
+      Math.abs(toTime(date) - toTime(row.date)) / DAY_MS;
+    const near = [...manual.values()]
       .filter(
-        ({ record, externalId }) =>
-          externalId === undefined &&
-          !claimed.has(record.id) &&
+        (record) =>
           record.amountCents === row.amountCents &&
-          record.currency === row.currency
+          record.currency === row.currency &&
+          distance(record) <= MATCH_DAYS
       )
-      .map(({ record }) => record);
-    const distance = ({ date }: ExpenseRecord): number => Math.abs(toTime(date) - toTime(row.date));
-    return near.toSorted((a, b) => distance(a) - distance(b))[0];
+      .toSorted((a, b) => distance(a) - distance(b));
+    const same = near.find(
+      (record) =>
+        wordsOf(record.merchant).some((word) => words.includes(word)) ||
+        (row.category !== OTHER &&
+          plain(record.category) === plain(row.category) &&
+          distance(record) <= SAME_CATEGORY_DAYS)
+    );
+    return { same, close: near[0] };
   }
 
   private alert(): void {
     const settings = this.settings();
     const status = this.status();
     const { categoryCents, monthlyCents } = settings.goals;
-    const spent = new Map(
-      this.split({ by: "category", period: "month", limit: Number.MAX_SAFE_INTEGER }).points.map(
-        ({ key, cents }) => [plain(key), cents]
-      )
-    );
+    const spent = this.spentByCategory();
     const goals = [
       ...(monthlyCents === undefined
         ? []
@@ -636,7 +718,13 @@ export class ExpenseLedger {
   }
 
   private categories(): readonly string[] {
-    return [...new Set([...DEFAULT_EXPENSE_CATEGORIES, ...this.store.listExpenseCategories()])];
+    return [
+      ...new Set([
+        ...DEFAULT_EXPENSE_CATEGORIES,
+        ...this.store.listExpenseCategories(),
+        ...Object.keys(this.settings().goals.categoryCents)
+      ])
+    ];
   }
 
   private list(range: Range): readonly ExpenseRecord[] {

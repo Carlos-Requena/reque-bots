@@ -1,6 +1,7 @@
 import {
   BOT_ACTION_FENCE,
   CameoArtifactSchema,
+  EXPENSE_ACTION_KINDS,
   GENERATED_FILE_MIME_TYPES,
   GeneratedFileArtifactSchema,
   GeneratedFileFormatSchema,
@@ -9,6 +10,7 @@ import {
   MAX_GENERATED_FILE_PREVIEW_CHARS,
   MAX_GENERATED_FILE_TITLE_LENGTH,
   type CreateFileAction,
+  type ExpenseActionKind,
   type GeneratedFileArtifact,
   type GeneratedFileFormat,
   type GeneratedFileRecord,
@@ -24,6 +26,7 @@ import { PrivateFileStore } from "./private-files.js";
 const FALLBACK_NAME = "file";
 const PRIVATE_FILE_PLACEHOLDER = "[A bot created a private file here.]";
 const PRIVATE_PAGE_PLACEHOLDER = "[A bot created a private page here.]";
+const PRIVATE_EXPENSES_PLACEHOLDER = "[A bot used the private expenses of the owner here.]";
 const EXTENSION_RE = new RegExp(`\\.(?:${GeneratedFileFormatSchema.options.join("|")})$`, "i");
 
 /** `storagePath` is relative to the private `artifacts` directory beside the database. */
@@ -196,7 +199,9 @@ function isCameoWithFiles({ role, actionKind, content }: MessageRecord): boolean
   return cameo !== undefined && cameo.fileIds.length > 0;
 }
 
-function asksFor(message: MessageRecord, kind: "file_create" | "page_create"): boolean {
+type PrivateActionKind = "file_create" | "page_create" | ExpenseActionKind;
+
+function asksFor(message: MessageRecord, kind: PrivateActionKind): boolean {
   return (
     message.actionKind === kind ||
     (message.role === "assistant" &&
@@ -206,18 +211,17 @@ function asksFor(message: MessageRecord, kind: "file_create" | "page_create"): b
   );
 }
 
-/** The kind of private file or page that a message asks for, also when its action block is not valid. */
-export function privateActionKind(message: MessageRecord): "file_create" | "page_create" | undefined {
-  if (asksFor(message, "file_create")) {
-    return "file_create";
-  }
-  return asksFor(message, "page_create") ? "page_create" : undefined;
+const PRIVATE_KINDS: readonly PrivateActionKind[] = ["file_create", "page_create", ...EXPENSE_ACTION_KINDS];
+
+/** The kind of private file, page, or expense that a message asks for, also when its block is not valid. */
+export function privateActionKind(message: MessageRecord): PrivateActionKind | undefined {
+  return PRIVATE_KINDS.find((kind) => asksFor(message, kind));
 }
 
 /**
  * A message as a caller without governed access may see it: no attachments, and a placeholder instead
- * of the result of a `file_create` or `page_create` action, of the reply that asked for one, or of the
- * cameo of a bot that created files, because each holds the id, name, or text of a private file or page.
+ * of the result of a `file_create`, `page_create`, or `expense_*` action, of the reply that asked for one,
+ * or of the cameo of a bot that created files, because each holds private data of the owner.
  */
 export function withoutPrivateFiles(message: MessageRecord): MessageRecord {
   const { attachments: _attachments, ...visible } = message;
@@ -225,9 +229,13 @@ export function withoutPrivateFiles(message: MessageRecord): MessageRecord {
   if (kind === "file_create" || isCameoWithFiles(message)) {
     return { ...visible, content: PRIVATE_FILE_PLACEHOLDER };
   }
-  return kind === "page_create"
-    ? { ...visible, content: PRIVATE_PAGE_PLACEHOLDER }
-    : visible;
+  if (kind === undefined) {
+    return visible;
+  }
+  return {
+    ...visible,
+    content: kind === "page_create" ? PRIVATE_PAGE_PLACEHOLDER : PRIVATE_EXPENSES_PLACEHOLDER
+  };
 }
 
 /**

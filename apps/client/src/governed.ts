@@ -134,6 +134,8 @@ export function governed(json: JsonRequest, segment: (id: string) => string) {
     setExpenseGoals: async (input: S.ExpenseGoalsInput) =>
       S.ExpenseGoalsSchema.parse(await json("expenses/goals", "PUT", S.ExpenseGoalsInputSchema.parse(input))),
     restoreExpenseBoard: async () => S.ExpenseBoardSchema.parse(await json("expenses/board/restore", "POST")),
+    mergeExpenses: async (input: S.MergeExpensesRequest) =>
+      S.ExpenseRecordSchema.parse(await json("expenses/merge", "POST", S.MergeExpensesRequestSchema.parse(input))),
     importExpenses: async (text: string) =>
       S.ExpenseImportResultSchema.parse(await json("expenses/import", "POST", S.ImportExpensesRequestSchema.parse({ text }))),
     pages: (botId?: string) => list("pages" + filter(botId), "pages", S.PageRecordSchema.array()),

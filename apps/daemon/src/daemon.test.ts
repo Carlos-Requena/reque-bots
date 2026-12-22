@@ -1385,7 +1385,7 @@ describe("generated files over HTTP", () => {
       await readJson(await send(`${url}/api/sessions`, "POST", { botIds: ["mio"] }, auth))
     );
     replyWith(
-      act({ kind: "file_create", filename: "severance ñ.pdf", title: "Severance", format: "pdf", content: "owed 4242", ...fields }),
+      act({ kind: "file_create", filename: "severance ñ.pdf", title: "Severance", format: "pdf", content: "owed 42x42", ...fields }),
       "Saved."
     );
     const stream = await send(
@@ -1460,7 +1460,7 @@ describe("generated files over HTTP", () => {
     const first = await start({ bearerToken: TOKEN });
     const { sessionId } = await createFile(first);
     const governed = await (await fetch(`${first}/api/sessions/${sessionId}`, { headers: auth })).text();
-    expect(governed).toMatch(/severance[\s\S]*4242/);
+    expect(governed).toMatch(/severance[\s\S]*42x42/);
     await daemons.pop()?.close();
 
     const url = await start();
@@ -1472,11 +1472,11 @@ describe("generated files over HTTP", () => {
     replyWith("Hi.");
     await sendMessage(url, sessionId, "What was in the file?");
     expect(turns[0]?.prompt).toContain("What was in the file?");
-    expect(turns[0]?.prompt).not.toMatch(/severance|4242/i);
+    expect(turns[0]?.prompt).not.toMatch(/severance|42x42/i);
     await send(`${url}/api/sessions/${sessionId}/compact`, "POST");
     for (const path of [`sessions/${sessionId}`, "sessions", "audit", "telemetry"]) {
       const body = await (await fetch(`${url}/api/${path}`)).text();
-      expect(body, path).not.toMatch(/severance|4242/i);
+      expect(body, path).not.toMatch(/severance|42x42/i);
     }
     const detail = SessionDetailSchema.parse(
       await readJson(await fetch(`${url}/api/sessions/${sessionId}`))
@@ -1497,8 +1497,8 @@ describe("generated files over HTTP", () => {
     const sessionUrl = `/api/sessions/${session.id}`;
     replyWith(
       act({ kind: "delegate_to_bot", targetBotId: "mihari", task: "Write it." }),
-      act({ kind: "file_create", filename: "a.md", format: "md", content: "owed 4242" }),
-      "Severance is 4242.",
+      act({ kind: "file_create", filename: "a.md", format: "md", content: "owed 42x42" }),
+      "Severance is 42x42.",
       "Saved."
     );
     const stream = await send(
@@ -1510,7 +1510,7 @@ describe("generated files over HTTP", () => {
     await stream.text();
     const governed = await (await fetch(`${first}${sessionUrl}`, { headers: auth })).text();
     const fileId = /file_[A-Za-z0-9-]+/.exec(governed)?.[0] ?? "";
-    expect(governed).toContain("Severance is 4242.");
+    expect(governed).toContain("Severance is 42x42.");
     expect((await fetch(`${first}/api/files/${fileId}`, { headers: auth })).status).toBe(200);
     await daemons.pop()?.close();
 
@@ -1524,7 +1524,7 @@ describe("generated files over HTTP", () => {
     const compacted = await (await send(`${url}${sessionUrl}/compact`, "POST")).text();
     expect(compacted).toContain("private file");
     for (const text of [before, turns[0]?.prompt ?? "", compacted, await open()]) {
-      expect(text).not.toMatch(/Severance|4242|fileIds/);
+      expect(text).not.toMatch(/Severance|42x42|fileIds/);
       expect(text).not.toContain(fileId);
     }
   });

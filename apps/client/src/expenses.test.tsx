@@ -20,7 +20,7 @@ vi.mock("./avatar/VideoAvatar.js", () => ({ VideoAvatar: () => null }));
 
 const NOW = new Date(2026, 11, 22, 10, 0);
 const status: ExpenseStatus = {
-  month: "2026-12", spentCents: 54_124, goalCents: 80_000, expectedCents: 56_774, projectedCents: 76_266, previousCents: 56_620,
+  month: "2026-12", spentCents: 54_124, goalCents: 80_000, expectedCents: 56_774, scheduledCents: 0, projectedCents: 76_266, previousCents: 56_620,
   day: 22, days: 31, count: 23, others: []
 };
 const { goalCents: _goal, expectedCents: _expected, ...free } = status;
@@ -56,6 +56,7 @@ describe("the words of the month", () => {
 
   it("compares with the month before if there is no goal", () => {
     expect(says({}, free)).toBe("calm | 24,96 € menos que el mes pasado a estas alturas | A este paso acabas en 763 €.");
+    expect(says({ spentCents: -2000, projectedCents: -2800 }, free)).not.toContain("acabas en");
     expect(says({ previousCents: 0 }, free)).toContain("23 pagos");
     expect(says({ count: 0, spentCents: 0 }, free)).toBe("calm | Sin gastos apuntados | ");
   });
@@ -77,10 +78,11 @@ describe("the words of the month", () => {
   });
 
   it("tells what an import did", () => {
-    const none = { added: 0, known: 0, matched: 0, ignored: 0, addedCents: 0, currency: "EUR" };
+    const none = { added: 0, known: 0, matched: 0, ignored: 0, unreadable: 0, similar: [], addedCents: 0, currency: "EUR" };
     expect(importText({ ...none, added: 12, known: 1, matched: 2, ignored: 1 })).toBe(
       "12 pagos nuevos, 2 que ya habías apuntado tú, 1 que ya estaba. 1 movimiento no era un gasto."
     );
+    expect(importText({ ...none, unreadable: 2 })).toBe("No había ningún pago. 2 filas no se han podido leer.");
     expect(importText(none)).toBe("No había ningún pago.");
   });
 
@@ -107,8 +109,18 @@ describe("the charts", () => {
     expect(clean(ring)).toContain("30 %");
     const months = [{ key: "2026-11", cents: 0 }, { key: "2026-12", cents: 9000 }];
     const columns = renderToStaticMarkup(<Columns title="Mes a mes" by="month" points={months} currency="EUR" goalCents={8000} />);
-    expect(columns).toContain('data-empty="true"');
+    expect(columns).toContain("height:0%");
     expect(columns).toContain("<table");
+  });
+
+  it("draw refunds below zero and say what the ring leaves out", () => {
+    const back = [{ key: "2026-11", cents: -2000 }, { key: "2026-12", cents: 8000 }];
+    const columns = renderToStaticMarkup(<Columns title="x" by="month" points={back} currency="EUR" />);
+    expect(columns).toContain('data-back="true"');
+    const line = renderToStaticMarkup(<LineChart title="x" by="month" points={back} currency="EUR" />);
+    expect(line).not.toContain("NaN");
+    const ring = renderToStaticMarkup(<Ring title="x" by="category" points={[{ key: "Casa", cents: 10_000 }, { key: "Compras", cents: -2000 }]} currency="EUR" />);
+    expect(clean(ring)).toContain("Sin contar 20 € que te devolvieron.");
   });
 
   it("survive a month without data, a single day, and a goal that is over", () => {

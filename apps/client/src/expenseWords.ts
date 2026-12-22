@@ -101,7 +101,7 @@ export function monthHeadline(status: ExpenseStatus, currency: string, now = new
       tone: "calm",
       title: !count ? "Sin gastos apuntados" : previousCents <= 0 ? countOf(count, "pago", "pagos") :
         change === 0 ? "Lo mismo " + since : say(change) + (change > 0 ? " más " : " menos ") + since,
-      detail: isPast || !count || left === 1 ? "" : "A este paso acabas en " + say(projectedCents) + "."
+      detail: isPast || !count || left === 1 || projectedCents <= 0 ? "" : "A este paso acabas en " + say(projectedCents) + "."
     };
   }
   const rest = goalCents - spentCents;
@@ -119,13 +119,14 @@ export function monthHeadline(status: ExpenseStatus, currency: string, now = new
 }
 
 /** What an import did, in one or two sentences. */
-export function importText({ added, known, matched, ignored }: ExpenseImportResult) {
+export function importText({ added, known, matched, ignored, unreadable }: ExpenseImportResult) {
   const parts = [
     added && countOf(added, "pago nuevo", "pagos nuevos"),
     matched && countOf(matched, "que ya habías apuntado tú", "que ya habías apuntado tú"),
     known && countOf(known, "que ya estaba", "que ya estaban")
   ].filter(Boolean);
-  return (parts.length ? parts.join(", ") + "." : "No había ningún pago.") + (ignored ? " " + countOf(ignored, "movimiento no era un gasto.", "movimientos no eran gastos.") : "");
+  return (parts.length ? parts.join(", ") + "." : "No había ningún pago.") + (ignored ? " " + countOf(ignored, "movimiento no era un gasto.", "movimientos no eran gastos.") : "") +
+    (unreadable ? " " + countOf(unreadable, "fila no se ha podido leer.", "filas no se han podido leer.") : "");
 }
 
 const NOTICE = /^Expenses: (near|over)(?: · (.+))?$/;

@@ -9,14 +9,14 @@
 - **Results in a chat or a call, and the approval to delete**: `apps/client/src/ExpenseCard.tsx`
 
 ## Core Invariants
-- **The daemon does the sums.** Models get totals, pace, and projection already worked out, in cents. Only payments in the currency of the ledger (EUR) count towards totals and goals. Others are listed apart and never converted.
+- **The daemon does the sums.** Models get totals, pace, and projection already worked out, in cents. Only payments in the currency of the ledger (EUR) count towards totals and goals. Others are listed apart and never converted. Totals stop at today: a payment with a later date is listed and counts as scheduled, without a notice, until its day comes.
 - **Categories**: a payment without one gets the one that somebody last chose for its merchant, then the usual one of its kind (a transfer, cash), then one from a list of known merchants, then `Otros`.
-- **No doubles**: the same merchant, day, and amount is skipped unless `allowDuplicates` says that it is another payment. An import links a row to a payment logged by hand with the same amount within four days, never adds a row twice, and never brings back a deleted one.
-- **Revolut**: a CSV statement in English or Spanish. Only completed payments that leave the account and their refunds count, with their fees. Top-ups, exchanges, moves to an own pocket, and money received are ignored. There is no bank connection. The client sends a `.csv` attachment as `text/plain`, and `expense_import` reads the newest statement of the session.
+- **No doubles**: the same merchant, day, and amount is skipped unless `allowDuplicates` says that it is another payment. An import never adds a row twice, whatever its balance or its language, and never brings back a deleted one. It does not revise a row that it already has. It links a row to a payment logged by hand with the same amount within four days if they share a word of their names, or their category within one day. If only the amount is alike it keeps both and lists the pair as `similar`, and the panel asks the owner whether they are the same.
+- **Revolut**: a CSV statement in English or Spanish. Only completed payments that leave the account and their refunds count, with their fees. Top-ups, exchanges, moves to an own pocket, and money received are ignored. A row with an impossible day or amount counts as `unreadable` and is not stored. There is no bank connection. The client sends a `.csv` attachment as `text/plain`, and `expense_import` reads the newest statement of the session.
 - **What needs the owner**: every action runs at once, because the ledger is private and local, except deleting, which is `expense.delete` and accepts only `allow_once`. A routine may only query, and only with `expenses` in its `reads`. A delegated bot has no access.
-- **Goals**: one for the month and one for each category. Crossing 80% or 100% leaves one `proactive` notification each per month. Changing a goal starts over for that goal.
-- **Board**: at most 12 widgets of six kinds (`goal`, `pace`, `breakdown`, `budgets`, `recent`, `note`), which `expense_board` replaces as a whole. `expense_query` returns the present one. The board before is kept, and the owner or a bot can put it back.
-- **Private data**: every `/api/expenses` route needs governed access.
+- **Goals**: one for the month and one for each category. Crossing 80% or 100% leaves one `proactive` notification each per month. Changing the amount of a goal starts over for that goal only.
+- **Board**: at most 12 widgets of six kinds (`goal`, `pace`, `breakdown`, `budgets`, `recent`, `note`), which `expense_board` replaces as a whole. `expense_query` returns the present one, and the payments in pages of 25. The board before is kept, and the owner or a bot can put it back. A stored board that no longer fits falls back to the first one, and never blocks the payments.
+- **Private data**: every `/api/expenses` route needs governed access. Without it, a chat shows a placeholder instead of each `expense_*` request and result. Secrets are scrubbed before a hook, a payment, or the board sees them.
 
 ## Use
 

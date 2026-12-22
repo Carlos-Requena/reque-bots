@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { ChevronLeft, ChevronRight, FileUp, Plus, Search, Target, Undo2, Wallet, X } from "lucide-react";
-import type { ExpenseRecord, ExpenseView, ExpenseWidget } from "@requena-bots/shared";
+import type { ExpenseImportResult, ExpenseRecord, ExpenseView, ExpenseWidget } from "@requena-bots/shared";
 import { text } from "./Controls.js";
+import { PaymentLine } from "./ExpenseCard.js";
 import { Bars, Budgets, Columns, LineChart, MonthBar, Ring } from "./ExpenseCharts.js";
 import {
   categoryLook, dayName, GROUPS, importText, money, monthHeadline, monthName, parseAmount, PERIODS, shiftMonth
@@ -16,19 +17,23 @@ export function useExpenses({ controls, expenseRevision }: Pick<Workspace, "cont
   const [view, show] = useState<ExpenseView>();
   const [error, fail] = useState("");
   const turn = useRef(0);
+  const wanted = useRef(month);
   const load = useCallback(async () => {
     const mine = ++turn.current;
     try {
-      const next = await controls.expenses(month);
+      const next = await controls.expenses(wanted.current);
       if (mine !== turn.current) return;
       show(next);
       fail("");
     } catch (failure) {
       if (mine === turn.current) fail(describe(failure));
     }
-  }, [controls, month]);
+  }, [controls]);
   useEffect(() => () => { turn.current++; }, []);
-  useEffect(() => void load(), [load, expenseRevision]);
+  useEffect(() => {
+    wanted.current = month;
+    void load();
+  }, [load, month, expenseRevision]);
   return { view, error, load };
 }
 
@@ -55,6 +60,9 @@ function PaymentForm({ payment, view, save, remove, close }: {
   save: (data: FormData) => Promise<boolean>; remove?: () => Promise<boolean>;
 }) {
   const [busy, wait] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  const isNew = !payment;
+  useEffect(() => { if (!isNew) form.current?.focus({ preventScroll: true }); }, [isNew]);
   const usual = !payment || view.categories.includes(payment.category) ? view.categories : [payment.category, ...view.categories];
   async function settle(work: Promise<boolean>) {
     wait(true);
@@ -66,7 +74,7 @@ function PaymentForm({ payment, view, save, remove, close }: {
     void settle(save(new FormData(event.currentTarget)));
   }
   return (
-    <form className="payment-form" onSubmit={submit} aria-label={payment ? "Cambiar " + payment.merchant : "Apuntar un gasto"}>
+    <form className="payment-form" ref={form} tabIndex={-1} onSubmit={submit} aria-label={payment ? "Cambiar " + payment.merchant : "Apuntar un gasto"}>
       <label className="payment-amount"><span className="sr-only">Importe</span>
         <input name="amount" inputMode="decimal" required autoFocus={!payment} placeholder="0,00" autoComplete="off"
           defaultValue={payment && (payment.amountCents / 100).toFixed(2).replace(".", ",")} /><span aria-hidden="true">{payment && payment.currency !== view.currency ? payment.currency : money(0, view.currency).replace(/[\d\s]/g, "")}</span>
@@ -115,6 +123,11 @@ function GoalsForm({ view, save, close }: { view: ExpenseView; save: (data: Form
 
 function Payments({ items, view, act }: { items: readonly ExpenseRecord[]; view: ExpenseView; act: Acts }) {
   const [editing, edit] = useState<string>();
+  const left = useRef<string>(undefined);
+  function close() {
+    left.current = editing;
+    edit(undefined);
+  }
   const days = [...new Set(items.map(({ date }) => date))];
   return <div className="payments">{days.map((date) => (
     <section key={date}>
@@ -122,9 +135,13 @@ function Payments({ items, view, act }: { items: readonly ExpenseRecord[]; view:
       <ul>{items.filter((item) => item.date === date).map((item) => {
         const { Icon, color } = categoryLook(item.category);
         return <li key={item.id}>
-          {editing === item.id ? <PaymentForm payment={item} view={view} close={() => edit(undefined)}
+          {editing === item.id ? <PaymentForm payment={item} view={view} close={close}
             save={(data) => act.change(item, data)} remove={() => act.remove(item)} /> : (
-            <button type="button" onClick={() => edit(item.id)}>
+            <button type="button" onClick={() => edit(item.id)} ref={(row) => {
+              if (!row || left.current !== item.id) return;
+              left.current = undefined;
+              row.focus({ preventScroll: true });
+            }}>
               <span className="money-icon" style={{ "--money": color } as CSSProperties}><Icon aria-hidden="true" /></span>
               <span><b dir="auto">{item.merchant}</b><small dir="auto">{item.category}{item.note && " · " + item.note}</small></span>
               <strong data-back={item.amountCents < 0}>{item.amountCents < 0 && "+"}{money(Math.abs(item.amountCents), item.currency)}</strong>
@@ -134,6 +151,26 @@ function Payments({ items, view, act }: { items: readonly ExpenseRecord[]; view:
       })}</ul>
     </section>
   ))}</div>;
+}
+
+type Pair = ExpenseImportResult["similar"][number];
+
+function Similar({ pairs, view, settle }: { pairs: readonly Pair[]; view: ExpenseView; settle: (pair: Pair, isSame: boolean) => void }) {
+  return (
+    <section className="dash-card similar" aria-label="Pagos que se parecen">
+      <h3>¿Son el mismo pago?</h3>
+      <ul>{pairs.map((pair) => (
+        <li key={pair.imported.id}>
+          <PaymentLine payment={pair.own} today={view.today} />
+          <PaymentLine payment={pair.imported} today={view.today} />
+          <div className="actions wrap">
+            <button type="button" className="primary" onClick={() => settle(pair, true)}>Es el mismo</button>
+            <button type="button" className="pill" onClick={() => settle(pair, false)}>Son dos</button>
+          </div>
+        </li>
+      ))}</ul>
+    </section>
+  );
 }
 
 interface Acts {
@@ -151,6 +188,7 @@ function Hero({ view, goals }: { view: ExpenseView; goals: () => void }) {
     <MonthBar status={status} currency={currency} />
     <p className="expense-says" data-tone={tone}><b>{title}</b>{detail}</p>
     {status.goalCents === undefined && <button type="button" className="pill" onClick={goals}><Target />Poner un objetivo</button>}
+    {status.scheduledCents !== 0 && <small>Y {money(status.scheduledCents, currency)} con fecha de más adelante.</small>}
     {status.others.map(({ currency: other, cents }) => <small key={other}>Y {money(cents, other)} aparte, sin convertir.</small>)}
   </>;
 }
@@ -209,7 +247,7 @@ function AllPayments({ w, view, act, find, look, back }: {
   }, [w.controls, w.setError, month, view]);
   const term = plain(find.trim());
   const shown = items?.filter((item) => plain([item.merchant, item.category, item.note].join(" ")).includes(term));
-  const sum = shown?.reduce((all, item) => all + (item.currency === view.currency ? item.amountCents : 0), 0) ?? 0;
+  const sum = shown?.reduce((all, item) => all + (item.currency === view.currency && item.date <= view.today ? item.amountCents : 0), 0) ?? 0;
   return <section className="expense-all" aria-label="Todos los pagos">
     <div className="row"><button type="button" className="link" onClick={back}><ChevronLeft />Panel</button>
       {shown && <small role="status">{shown.length} · <b>{money(sum, view.currency)}</b></small>}</div>
@@ -232,6 +270,7 @@ export function ExpensePanel({ w, named }: { w: Workspace; named?: (title: strin
   const [form, setForm] = useState<"add" | "goals">();
   const [find, setFind] = useState<string>();
   const [status, note] = useState("");
+  const [similar, doubt] = useState<ExpenseImportResult["similar"]>([]);
   const file = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const { controls } = w;
@@ -269,7 +308,9 @@ export function ExpensePanel({ w, named }: { w: Workspace; named?: (title: strin
     let result = "";
     return run(async () => {
       if (chosen.size > MAX_CSV_BYTES) throw new Error("Ese archivo es demasiado grande. Exporta menos meses.");
-      result = importText(await controls.importExpenses(await chosen.text()));
+      const done = await controls.importExpenses(await chosen.text());
+      result = importText(done);
+      doubt(done.similar);
     }).then((read) => { if (read) note(result); });
   }
   const toTop = () => root.current?.closest("dialog")?.scrollTo({ top: 0 });
@@ -303,6 +344,11 @@ export function ExpensePanel({ w, named }: { w: Workspace; named?: (title: strin
       </div>
       {w.error && <p role="alert">{w.error}</p>}
       {status && <p className="expense-status" role="status">{status}</p>}
+      {!!similar.length && <Similar pairs={similar} view={view} settle={(pair, isSame) => {
+        const drop = () => doubt((old) => old.filter((item) => item !== pair));
+        if (!isSame) return drop();
+        void run(() => controls.mergeExpenses({ ownId: pair.own.id, importedId: pair.imported.id }), "Juntados en uno.").then((done) => { if (done) drop(); });
+      }} />}
       {form === "add" && <div className="dash-card"><PaymentForm view={view} save={act.add} close={() => open(undefined)} /></div>}
       {form === "goals" && <div className="dash-card"><GoalsForm view={view} save={saveGoals} close={() => open(undefined)} /></div>}
       {find !== undefined ? <AllPayments w={w} view={view} act={act} find={find} look={look} back={() => look(undefined)} /> : (

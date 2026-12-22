@@ -33,13 +33,25 @@ const plainText = (maxChars: number) =>
     .max(maxChars)
     .refine((value) => !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value), { message: "One line of plain text." });
 
-export const ExpenseDateSchema = z.string().date();
+/** A day of the calendar, such as 2026-12-22. A day that no month has is refused. */
+export const ExpenseDateSchema = z
+  .string()
+  .date()
+  .refine((value) => {
+    const time = Date.parse(`${value}T00:00:00.000Z`);
+    return Number.isFinite(time) && new Date(time).toISOString().startsWith(value);
+  }, { message: "That day does not exist." });
 export const ExpenseMonthSchema = z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/, "Months look like 2026-12.");
 export const CurrencySchema = z.string().regex(/^[A-Z]{3}$/, "Currencies look like EUR.");
 const CentsSchema = z.number().int().safe();
-const CategorySchema = plainText(40);
+const CategorySchema = plainText(40).refine((value) => value !== "__proto__", {
+  message: "That name cannot be used."
+});
 const MerchantSchema = plainText(120);
 const NoteSchema = plainText(300);
+
+const hasCents = (value: number): boolean => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
+const PRECISION = { message: "Use at most two decimals." };
 
 /** Money in units, such as 12.5. A negative amount is a refund. */
 export const AmountSchema = z
@@ -47,7 +59,8 @@ export const AmountSchema = z
   .finite()
   .min(-MAX_AMOUNT)
   .max(MAX_AMOUNT)
-  .refine((value) => Math.round(value * 100) !== 0, { message: "The amount cannot be zero." });
+  .refine((value) => value !== 0, { message: "The amount cannot be zero." })
+  .refine(hasCents, PRECISION);
 
 export const ExpenseSourceSchema = z.enum(["chat", "manual", "revolut"]);
 export type ExpenseSource = z.infer<typeof ExpenseSourceSchema>;
@@ -110,7 +123,7 @@ export const PatchExpenseSchema = z
   });
 export type PatchExpense = z.infer<typeof PatchExpenseSchema>;
 
-const GoalSchema = z.number().finite().positive().max(MAX_AMOUNT);
+const GoalSchema = z.number().finite().positive().max(MAX_AMOUNT).refine(hasCents, PRECISION);
 
 /** Monthly goals in units. `null` removes one. */
 export const ExpenseGoalsInputSchema = z
@@ -197,13 +210,16 @@ export const DEFAULT_EXPENSE_BOARD: ExpenseBoard = ExpenseBoardSchema.parse({
   ]
 });
 
-/** What the ledger keeps besides the payments. `alerts` holds the notices already sent this month. */
+/**
+ * What the ledger keeps besides the payments. `alerts` holds the notices already sent this month. A stored
+ * board that no longer fits falls back, so it never blocks the payments.
+ */
 export const ExpenseSettingsSchema = z
   .object({
     currency: CurrencySchema,
     goals: ExpenseGoalsSchema,
-    board: ExpenseBoardSchema,
-    previousBoard: ExpenseBoardSchema.optional(),
+    board: ExpenseBoardSchema.catch(DEFAULT_EXPENSE_BOARD),
+    previousBoard: ExpenseBoardSchema.optional().catch(undefined),
     alerts: z.array(z.string())
   })
   .strict();
@@ -215,7 +231,8 @@ const SeriesPointSchema = z
 export type ExpensePoint = z.infer<typeof SeriesPointSchema>;
 
 /**
- * Where a month stands. `expectedCents` is what an even pace would have spent by now, and
+ * Where a month stands. `spentCents` and `count` stop at today, and `scheduledCents` holds the payments
+ * with a later date. `expectedCents` is what an even pace would have spent by now, and
  * `projectedCents` where the month ends at the present pace.
  */
 export const ExpenseStatusSchema = z
@@ -224,6 +241,7 @@ export const ExpenseStatusSchema = z
     spentCents: CentsSchema,
     goalCents: CentsSchema.optional(),
     expectedCents: CentsSchema.optional(),
+    scheduledCents: CentsSchema,
     projectedCents: CentsSchema,
     previousCents: CentsSchema,
     day: z.number().int().min(0).max(31),
@@ -264,8 +282,10 @@ export const ImportExpensesRequestSchema = z
 export type ImportExpensesRequest = z.infer<typeof ImportExpensesRequestSchema>;
 
 /**
- * What an import did. `matched` counts the payments that the owner had already logged by hand, and
- * `ignored` what is not spending, such as top-ups, exchanges, and declined payments.
+ * What an import did. `matched` counts the payments that the owner had already logged by hand, `ignored`
+ * what is not spending, such as top-ups, exchanges, and declined payments, and `unreadable` the rows with
+ * an impossible day or amount. `similar` pairs an imported payment with one logged by hand that may be the
+ * same: only the owner can tell.
  */
 export const ExpenseImportResultSchema = z
   .object({
@@ -273,6 +293,10 @@ export const ExpenseImportResultSchema = z
     known: z.number().int().nonnegative(),
     matched: z.number().int().nonnegative(),
     ignored: z.number().int().nonnegative(),
+    unreadable: z.number().int().nonnegative(),
+    similar: z
+      .array(z.object({ own: ExpenseRecordSchema, imported: ExpenseRecordSchema }).strict())
+      .max(MAX_LISTED_EXPENSES),
     addedCents: CentsSchema,
     currency: CurrencySchema,
     from: ExpenseDateSchema.optional(),
@@ -280,6 +304,10 @@ export const ExpenseImportResultSchema = z
   })
   .strict();
 export type ExpenseImportResult = z.infer<typeof ExpenseImportResultSchema>;
+
+/** Joins a payment logged by hand and an imported one that are the same. The one by hand stays. */
+export const MergeExpensesRequestSchema = z.object({ ownId: IdSchema, importedId: IdSchema }).strict();
+export type MergeExpensesRequest = z.infer<typeof MergeExpensesRequestSchema>;
 
 /** Logs payments of the owner. */
 export const AddExpensesActionSchema = z
@@ -289,7 +317,7 @@ export const AddExpensesActionSchema = z
     allowDuplicates: z.boolean().default(false)
   })
   .strict();
-/** Reads the ledger: where the month stands, one split of a period, and the payments that match. */
+/** Reads the ledger: where the month stands, one split of a period, and one page of the payments that match. */
 export const QueryExpensesActionSchema = z
   .object({
     kind: z.literal("expense_query"),
@@ -297,7 +325,8 @@ export const QueryExpensesActionSchema = z
     period: ExpensePeriodSchema.default("month"),
     by: ExpenseGroupSchema.default("category"),
     category: CategorySchema.optional(),
-    search: plainText(80).optional()
+    search: plainText(80).optional(),
+    page: z.number().int().min(1).max(10_000).default(1)
   })
   .strict();
 /** Corrects one payment with `patch`, or deletes it with `isDeleted`, which the owner approves. */
@@ -323,6 +352,17 @@ export const SetExpenseBoardActionSchema = z
 /** Imports the Revolut statement that the owner attached to this chat. */
 export const ImportExpensesActionSchema = z.object({ kind: z.literal("expense_import") }).strict();
 
+/** Every action on the expense ledger. */
+export const ExpenseActionSchema = z.discriminatedUnion("kind", [
+  AddExpensesActionSchema,
+  QueryExpensesActionSchema,
+  ChangeExpenseActionSchema,
+  SetExpenseGoalsActionSchema,
+  SetExpenseBoardActionSchema,
+  ImportExpensesActionSchema
+]);
+export type ExpenseAction = z.output<typeof ExpenseActionSchema>;
+
 /** The parameters of an `expense.delete` approval: the payment that it deletes. */
 export const ExpenseDeletionParametersSchema = ExpenseRecordSchema.pick({
   id: true,
@@ -346,7 +386,7 @@ export type ExpenseActionKind = (typeof EXPENSE_ACTION_KINDS)[number];
 
 /**
  * The JSON body of the `tool` message that every `expense_*` action stores. Every amount in it is in
- * cents. `items` holds the newest payments that match, and `omitted` counts the rest.
+ * cents. `items` holds the newest payments that match, or one page of them, and `omitted` counts the rest.
  */
 export const ExpenseArtifactSchema = z
   .object({
@@ -356,6 +396,8 @@ export const ExpenseArtifactSchema = z
     status: ExpenseStatusSchema,
     items: z.array(ExpenseRecordSchema).max(MAX_LISTED_EXPENSES),
     omitted: z.number().int().nonnegative(),
+    page: z.number().int().positive().optional(),
+    pages: z.number().int().positive().optional(),
     skipped: z.array(ExpenseRecordSchema).max(MAX_LISTED_EXPENSES).optional(),
     split: z
       .object({

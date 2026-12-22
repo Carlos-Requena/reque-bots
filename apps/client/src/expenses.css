@@ -37,6 +37,7 @@
 .month-bar { position: relative; padding-bottom: 21px; }
 .month-track { display: block; height: 14px; border-radius: 7px; overflow: hidden; background: color-mix(in oklab, var(--bar, var(--accent)) 18%, transparent); }
 .month-track > span { display: block; width: var(--fill); min-width: 14px; height: 100%; border-radius: 7px; background: var(--bar, var(--accent)); }
+.month-bar[data-empty="true"] .month-track > span { min-width: 0; }
 .month-bar[data-tone="warn"] { --bar: var(--money-warn); }
 .month-bar[data-tone="over"] { --bar: var(--money-over); }
 .month-bar > i { position: absolute; top: -4px; display: flex; flex-direction: column; align-items: center; gap: 1px; width: 0; font-size: 13px; line-height: 16px; color: var(--dim); white-space: nowrap; }
@@ -107,11 +108,12 @@
 
 .money-columns figcaption b { font: 900 26px/1.1 var(--display); letter-spacing: -.03em; }
 .money-columns figcaption small { display: inline; }
-.money-columns > div:first-of-type { position: relative; display: flex; align-items: stretch; height: 132px; margin-top: 14px; border-bottom: 1px solid var(--line); }
-.money-columns button { flex: 1; min-width: 0; align-items: end; justify-content: center; }
-.money-columns button > span { width: min(24px, 62%); min-height: 3px; border-radius: 5px 5px 0 0; background: color-mix(in oklab, var(--accent) 34%, var(--card)); transition: background .15s; }
+.money-columns > div:first-of-type { position: relative; display: flex; align-items: stretch; height: 132px; margin-top: 14px; }
+.columns-zero { position: absolute; left: 0; right: 0; height: 1px; background: var(--line); }
+.money-columns button { position: relative; flex: 1; min-width: 0; }
+.money-columns button > span { position: absolute; left: 50%; translate: -50%; width: min(24px, 62%); border-radius: 5px 5px 0 0; background: color-mix(in oklab, var(--accent) 34%, var(--card)); transition: background .15s; }
 .money-columns[data-many="true"] button > span { width: calc(100% - 2px); border-radius: 3px 3px 0 0; }
-.money-columns button > [data-empty="true"] { min-height: 0; }
+.money-columns button > [data-back="true"] { border-radius: 0 0 5px 5px; }
 .money-columns [data-on="true"] > span { background: var(--accent); }
 .columns-goal { position: absolute; z-index: 1; left: 0; right: 0; height: 0; border-top: 1.5px dashed var(--dim); pointer-events: none; }
 .columns-goal small { position: absolute; left: 0; bottom: 3px; font-size: 13px; }
@@ -160,6 +162,10 @@
 .payments li > button small, .payment-line small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .payments strong, .payment-line strong { flex: none; font-variant-numeric: tabular-nums; font-size: 16.5px; }
 .payments [data-back="true"] { color: var(--good); }
+.payment-form:focus { outline: none; }
+.similar { display: grid; gap: 12px; }
+.similar li { display: grid; gap: 2px; }
+.similar ul { list-style: none; padding: 0; display: grid; gap: 16px; }
 .payment-form { display: grid; gap: 13px; }
 .payments .payment-form { padding: 14px 0; }
 .payment-amount { display: flex; align-items: baseline; gap: 8px; border-bottom: 2px solid var(--line); }

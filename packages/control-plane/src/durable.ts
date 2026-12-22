@@ -99,6 +99,7 @@ import {
   type ExpenseView,
   type ImportExpensesRequest,
   type ListExpensesQuery,
+  type MergeExpensesRequest,
   type PatchExpense,
   type GeneratedFileRecord,
   type InboxCaptureRequest,
@@ -501,6 +502,18 @@ function replayedEvaluation(approval: PendingApprovalRecord): PolicyEvaluationRe
 
 function canSearchWeb({ allowActions, routine }: ActiveTurn): boolean {
   return allowActions && routine === undefined;
+}
+
+function findRequest(message: MessageRecord | undefined, action: BotAction): number | undefined {
+  const written = message === undefined ? undefined : parseBotActions(message.content);
+  if (written?.kind !== "action") {
+    return undefined;
+  }
+  const target = canonicalJson(action);
+  const [position, ...others] = written.actions.flatMap((candidate, index) =>
+    canonicalJson(withFixedTimeZone(candidate)) === target ? (written.blocks[index] ?? []) : []
+  );
+  return others.length === 0 ? position : undefined;
 }
 
 function isDirectRequest({ routine, sharedLinks, handoff }: ActiveTurn): boolean {
@@ -2085,12 +2098,11 @@ export class DurableControlPlane {
   }
 
   private rewriteRequest(
-    { replyMessageId: messageId, blocks = [] }: SuspendedChatTurnState,
+    { replyMessageId: messageId, blocks, action }: SuspendedChatTurnState,
     edited: BotAction
   ): void {
     const message = this.store.getMessage(messageId);
-    const written = message === undefined ? undefined : parseBotActions(message.content);
-    const position = blocks[0] ?? (written?.kind === "action" ? written.blocks[0] : undefined);
+    const position = blocks?.[0] ?? findRequest(message, action);
     if (message === undefined || position === undefined) {
       return;
     }
@@ -2793,6 +2805,10 @@ export class DurableControlPlane {
 
   restoreExpenseBoard(): ExpenseBoard {
     return this.expenses.restoreBoard();
+  }
+
+  mergeExpenses({ ownId, importedId }: MergeExpensesRequest): ExpenseRecord {
+    return this.expenses.merge(ownId, importedId);
   }
 
   importExpenses({ text }: ImportExpensesRequest): ExpenseImportResult {

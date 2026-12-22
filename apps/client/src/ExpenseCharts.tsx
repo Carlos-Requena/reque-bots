@@ -11,7 +11,7 @@ export function MonthBar({ status, currency }: { status: ExpenseStatus; currency
   const { tone } = monthHeadline(status, currency);
   const today = day > 0 && day < days ? share(day, days) : undefined;
   return (
-    <div className="month-bar" data-tone={tone} style={{ "--fill": share(spentCents, goalCents) + "%" } as CSSProperties}
+    <div className="month-bar" data-tone={tone} style={{ "--fill": share(spentCents, goalCents) + "%" } as CSSProperties} data-empty={spentCents <= 0}
       role="img" aria-label={money(spentCents, currency) + " de " + money(goalCents, currency)}>
       <span className="month-track"><span /></span>
       {today !== undefined && <i style={{ left: today + "%" }} data-side={today > 80 ? "left" : today < 12 ? "right" : undefined}>hoy</i>}
@@ -49,7 +49,8 @@ export function LineChart({ title, by, points, currency, slots = points.length, 
   const { index, isReading, pick, keys } = useReading(points.length, points.length - 1);
   const top = Math.max(goalCents ?? 0, 100, ...points.map(({ cents }) => cents)) * 1.08;
   const x = (at: number) => slots < 2 ? 50 : at / (slots - 1) * 100;
-  const y = (cents: number) => 100 - Math.max(0, cents) / top * 100;
+  const low = Math.min(0, ...points.map(({ cents }) => cents)) * 1.08;
+  const y = (cents: number) => (top - cents) / (top - low) * 100;
   const line = points.map(({ cents }, at) => (at ? "L" : "M") + x(at) + " " + y(cents)).join("");
   const point = points[index];
   if (!point) return null;
@@ -66,8 +67,8 @@ export function LineChart({ title, by, points, currency, slots = points.length, 
           pick(Math.min(points.length - 1, Math.max(0, Math.round((event.clientX - left) / width * (slots - 1)))));
         }}>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-          <path className="money-grid" d="M0 100H100M0 50H100" />
-          <path className="money-area" d={line + "L" + end + " 100L0 100Z"} />
+          <path className="money-grid" d={"M0 " + y(0) + "H100M0 " + y(top / 2) + "H100"} />
+          <path className="money-area" d={line + "L" + end + " " + y(0) + "L" + x(0) + " " + y(0) + "Z"} />
           {goalCents !== undefined && <path className="money-goal" d={"M0 " + y(goalCents / slots) + "L100 " + y(goalCents)} />}
           <path className="money-stroke" d={line} />
           {isReading && <path className="money-hair" d={"M" + x(index) + " 0V100"} />}
@@ -92,17 +93,20 @@ export function Columns({ title, by, points, currency, goalCents }: {
   const highest = points.reduce((best, { cents }, at) => cents > (points[best]?.cents ?? 0) ? at : best, 0);
   const { index, pick } = useReading(points.length, by === "weekday" ? highest : points.length - 1);
   const top = Math.max(goalCents ?? 0, 100, ...points.map(({ cents }) => cents)) * 1.04;
+  const low = Math.min(0, ...points.map(({ cents }) => cents)) * 1.04;
+  const base = share(-low, top - low);
   const every = points.length > 12 ? 5 : 1;
   const read = points[index];
   return (
     <figure className="money-columns" data-many={points.length > 12}>
       {read && <figcaption><b>{money(read.cents, currency, true)}</b> <small>{pointName(by, read.key, true)}</small></figcaption>}
       <div onPointerLeave={() => pick(undefined)}>
-        {goalCents !== undefined && <span className="columns-goal" style={{ bottom: share(goalCents, top) + "%" }}><small>{money(goalCents, currency, true)}</small></span>}
+        <span className="columns-zero" style={{ bottom: base + "%" }} />
+        {goalCents !== undefined && <span className="columns-goal" style={{ bottom: base + share(goalCents, top - low) + "%" }}><small>{money(goalCents, currency, true)}</small></span>}
         {points.map(({ key, cents }, at) => (
           <button type="button" key={key} data-on={at === index} aria-label={pointName(by, key, true) + ": " + money(cents, currency)}
             onPointerEnter={() => pick(at)} onFocus={() => pick(at)} onClick={() => pick(at)}>
-            <span data-empty={cents <= 0} style={{ height: share(cents, top) + "%" }} />
+            <span data-back={cents < 0} style={{ height: share(Math.abs(cents), top - low) + "%", bottom: (cents < 0 ? base - share(-cents, top - low) : base) + "%" }} />
           </button>
         ))}
       </div>
@@ -145,6 +149,7 @@ const colorOf = (by: ExpenseGroup, key: string, at: number) =>
 /** The parts of a whole. Every part says its name, amount, and share beside the ring. */
 export function Ring({ title, by, points, currency }: { title: string; by: ExpenseGroup; points: readonly ExpensePoint[]; currency: string }) {
   const parts = points.filter(({ cents }) => cents > 0);
+  const back = points.reduce((sum, { cents }) => sum + Math.min(0, cents), 0);
   const whole = parts.reduce((sum, { cents }) => sum + cents, 0);
   const starts = parts.map((_, at) => parts.slice(0, at).reduce((sum, { cents }) => sum + share(cents, whole), 0));
   return (
@@ -161,7 +166,7 @@ export function Ring({ title, by, points, currency }: { title: string; by: Expen
       <ul>{parts.map(({ key, cents }, at) => (
         <li key={key}><i style={{ background: colorOf(by, key, at) }} /><span dir="auto">{pointName(by, key, true)}</span>
           <small>{Math.round(share(cents, whole))} %</small><b>{money(cents, currency, true)}</b></li>
-      ))}</ul>
+      ))}{back < 0 && <li><small>Sin contar {money(-back, currency)} que te devolvieron.</small></li>}</ul>
     </figure>
   );
 }

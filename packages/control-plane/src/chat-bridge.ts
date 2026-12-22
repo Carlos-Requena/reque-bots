@@ -10,6 +10,7 @@ import {
   CreatePageActionSchema,
   DelegateToBotActionSchema,
   EXPENSE_ACTION_KINDS,
+  ExpenseActionSchema,
   ExpenseArtifactSchema,
   ExpenseDeletionParametersSchema,
   EXPENSES_READ,
@@ -48,7 +49,7 @@ import {
   type ClockSchedule,
   type CommentOnPageBlockRequest,
   type CreateApprovalRequest,
-  type ExpenseActionKind,
+  type ExpenseAction,
   type ExpenseArtifact,
   type CreateWebWatchRequest,
   type InvokeMcpToolRequest,
@@ -275,8 +276,6 @@ export type ParsedBotAction =
       readonly blocks: readonly number[];
     };
 
-type ExpenseAction = Extract<BotAction, { kind: ExpenseActionKind }>;
-
 type Effect<T extends BotAction["kind"]> = Extract<BotAction, { kind: T }>;
 
 type EffectResult =
@@ -352,7 +351,7 @@ const DAILY_ENTRIES = [
   '- [watches] {"kind":"watch_create","title":"<name>","url":"https://<link>","intervalMinutes":60} Watches a public page and tells the owner when it changes. The same rule about links applies.'
 ] as const;
 const EXPENSE_QUERY_ENTRY =
-  '- [expenses, read] {"kind":"expense_query","period":"month","by":"category"} Reads the expense ledger of the owner: how the month goes against its goal, one split, and the payments that match, with their ids. Optional: "month":"2026-12", "category", "search". Period: month, last_month, week, last_30_days, year. By: category, merchant, day, month, weekday. Results are in cents, already worked out: never add them up yourself. pace: expectedCents is what an even pace would have spent by now, projectedCents where the month ends.';
+  '- [expenses, read] {"kind":"expense_query","period":"month","by":"category"} Reads the expense ledger of the owner: how the month goes against its goal, one split, and the payments that match, with their ids. Optional: "month":"2026-12", "category", "search", "page":2 (25 payments each; read every page for an export). Period: month, last_month, week, last_30_days, year. By: category, merchant, day, month, weekday. Results are in cents, already worked out: never add them up yourself. pace: expectedCents is what an even pace would have spent by now, projectedCents where the month ends.';
 const EXPENSE_ENTRIES = [
   '- [expenses] {"kind":"expense_add","items":[{"amount":12.5,"merchant":"Mercadona"}]} Logs payments of the owner at once, whenever they say that they spent something. Optional in each: "date":"YYYY-MM-DD" (today if they gave none), "category", "currency", "note". Leave out a category that you are not sure of. One that is already there is skipped: repeat it with "allowDuplicates":true only if the owner says it is another one.',
   EXPENSE_QUERY_ENTRY,
@@ -1757,10 +1756,11 @@ export class ChatActionBridge {
 
   private async keepExpenses(
     scope: BotActionScope,
-    action: ExpenseAction,
+    asked: ExpenseAction,
     identity: ActionIdentity,
     signal: AbortSignal | undefined
   ): Promise<EffectResult> {
+    const action = parseInput(ExpenseActionSchema, redactStrings(asked));
     const { bot, sessionId, turnId } = scope;
     const { context } = this.deps;
     const deletion =
@@ -1800,11 +1800,12 @@ export class ChatActionBridge {
         return expenses.artifact("added", { items: added, skipped });
       }
       case "expense_query": {
-        const { month, period, by, category, search } = action;
+        const { month, period, by, category, search, page } = action;
         const { points, totalCents, items } = expenses.split({ by, period, category, search }, month);
         return expenses.artifact("read", {
           month,
           items,
+          page,
           split: { by, period, points: [...points], totalCents },
           goals: expenses.goals(),
           board: expenses.board()

@@ -49,6 +49,7 @@ it("needs the token on every route", async () => {
     ["DELETE", "/api/expenses/items/x"],
     ["PUT", "/api/expenses/goals"],
     ["POST", "/api/expenses/board/restore"],
+    ["POST", "/api/expenses/merge"],
     ["POST", "/api/expenses/import"]
   ] as const) {
     expect((await call(path, method, method === "GET" ? undefined : {}, "wrong")).status, path).toBe(401);

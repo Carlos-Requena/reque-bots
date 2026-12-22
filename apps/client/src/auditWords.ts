@@ -59,10 +59,11 @@ const LINES: readonly (readonly [RegExp, Write])[] = [
     deed === "goals" ? " cambió tus objetivos de gasto." : deed === "board" ? " cambió tu panel de gastos." : " importó tu extracto de Revolut.")],
   [/^Logged (\d+) expense\(s\) from (?:chat|manual)\.$/, (count) => count === "1" ? "Un gasto nuevo." : count + " gastos nuevos."],
   [/^Changed expense '[^']+': /, () => "Se corrigió un gasto."],
+  [/^Joined expense '[^']+' with its row of the statement\.$/, () => "Se juntaron dos apuntes del mismo pago."],
   [/^Deleted expense '[^']+'\.$/, () => "Se borró un gasto."],
   [/^Changed the expense goals\.$/, () => "Cambiaron tus objetivos de gasto."],
   [/^(?:Changed|Restored) the expense board/, () => "Cambió tu panel de gastos."],
-  [/^Imported a Revolut statement: (\d+) added, (\d+) known, (\d+) matched, (\d+) ignored\.$/, (added) => "Extracto de Revolut importado, con " + added + " pagos nuevos."],
+  [/^Imported a Revolut statement: (\d+) added, (\d+) known, (\d+) matched, (\d+) ignored, (\d+) unreadable\.$/, (added) => "Extracto de Revolut importado, con " + added + " pagos nuevos."],
   [/^Updated bot '([^']+)': /, (bot) => "Cambiaste a " + named(bot) + "."],
   [/^Registered MCP server '([^']+)'/, (server) => "Se añadió el servidor " + server + "."]
 ];
