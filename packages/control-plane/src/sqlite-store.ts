@@ -776,7 +776,14 @@ const PROPOSED_ACTIONS_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS proposed_actions (
   approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
   routine_name TEXT NOT NULL,
-  action_json TEXT NOT NULL
+  action_json TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'allowed', 'running')),
+  claim_owner TEXT,
+  CHECK ((state = 'waiting') = (claim_owner IS NULL))
+) STRICT;
+CREATE TABLE IF NOT EXISTS shared_messages (
+  message_id TEXT PRIMARY KEY,
+  links_json TEXT NOT NULL
 ) STRICT;
 `;
 
@@ -1304,10 +1311,24 @@ function dataBindingJson({ dataBinding }: PageRecord): string | null {
   return dataBinding === undefined ? null : JSON.stringify(dataBinding);
 }
 
+/** A proposed action that the owner allowed, and how far the daemon that took it got. */
+export interface AllowedAction extends ProposedAction {
+  readonly approvalId: string;
+  readonly isStarted: boolean;
+  readonly claimOwner: string;
+}
+
 /** An action that a routine proposed. It runs once, after the owner allows its approval. */
 export interface ProposedAction {
   readonly routineName: string;
   readonly action: BotAction;
+}
+
+function toProposedAction(row: Row): ProposedAction {
+  return {
+    routineName: String(row["routine_name"]),
+    action: BotActionSchema.parse(parseJson(row["action_json"]))
+  };
 }
 
 function readsJson({ reads }: StoredRoutineRecord): string | null {
@@ -2132,13 +2153,62 @@ export class SqliteStore {
   }
 
   takeProposedAction(approvalId: string): ProposedAction | undefined {
-    const row = this.row("DELETE FROM proposed_actions WHERE approval_id = ? RETURNING *", approvalId);
-    return row === undefined
-      ? undefined
-      : {
-          routineName: String(row["routine_name"]),
-          action: BotActionSchema.parse(parseJson(row["action_json"]))
-        };
+    const row = this.row(
+      "DELETE FROM proposed_actions WHERE approval_id = ? AND state = 'waiting' RETURNING *",
+      approvalId
+    );
+    return row === undefined ? undefined : toProposedAction(row);
+  }
+
+  allowProposedAction(approvalId: string, claimOwner: string): ProposedAction | undefined {
+    const row = this.row(
+      `UPDATE proposed_actions SET state = 'allowed', claim_owner = ?
+       WHERE approval_id = ? AND state = 'waiting' RETURNING *`,
+      claimOwner,
+      approvalId
+    );
+    return row === undefined ? undefined : toProposedAction(row);
+  }
+
+  startProposedAction(approvalId: string, claimOwner: string, previousOwner = claimOwner): boolean {
+    return (
+      this.run(
+        `UPDATE proposed_actions SET state = 'running', claim_owner = ?
+         WHERE approval_id = ? AND state = 'allowed' AND claim_owner = ?`,
+        claimOwner,
+        approvalId,
+        previousOwner
+      ) === 1
+    );
+  }
+
+  listAllowedActions(): readonly AllowedAction[] {
+    return this.rows("SELECT * FROM proposed_actions WHERE state != 'waiting'").map((row) => ({
+      ...toProposedAction(row),
+      approvalId: String(row["approval_id"]),
+      isStarted: row["state"] === "running",
+      claimOwner: String(row["claim_owner"])
+    }));
+  }
+
+  deleteProposedAction(approvalId: string): void {
+    this.run("DELETE FROM proposed_actions WHERE approval_id = ?", approvalId);
+  }
+
+  markSharedMessage(messageId: string, links: readonly string[]): void {
+    this.run(
+      "INSERT INTO shared_messages (message_id, links_json) VALUES (?, ?)",
+      messageId,
+      JSON.stringify(links)
+    );
+  }
+
+  getSharedLinks(messageId: string): readonly string[] | undefined {
+    const row = this.row("SELECT links_json FROM shared_messages WHERE message_id = ?", messageId);
+    const links = row === undefined ? undefined : parseJson(row["links_json"]);
+    return Array.isArray(links)
+      ? links.filter((link): link is string => typeof link === "string")
+      : undefined;
   }
 
   listOpenApprovals(

@@ -41,12 +41,19 @@ describe("editing a request", () => {
   it("changes only what was written, and keeps the kind of each value", () => {
     if (!data) throw new Error("Not editable");
     expect(applyEdits(data, form(same))).toBe(data);
-    expect(applyEdits(data, form({ ...same, field1: "luis@example.com\neva@example.com", field2: "Voy a las 10", field3: "on", field4: "3,5" }))).toEqual({
+    expect(applyEdits(data, form({ ...same, field1: "eva@example.com", field2: "Voy a las 10", field3: "on", field4: "3,5" }))).toEqual({
       tools: [{ tool_slug: "GMAIL_SEND_EMAIL", arguments: {
-        recipient_email: "ana@example.com", cc: ["luis@example.com", "eva@example.com"], body: "Voy a las 10", is_html: true, priority: 3.5
+        recipient_email: "ana@example.com", cc: ["eva@example.com"], body: "Voy a las 10", is_html: true, priority: 3.5
       } }]
     });
     expect(() => applyEdits(data, form({ ...same, field4: "mucho" }))).toThrow("Ahí va un número");
+  });
+
+  it("leaves every value that was not touched exactly as it was", () => {
+    const list = { title: "Uno", items: ["  con sangría", "", "dos\nlíneas", "a\r\nb"] };
+    expect(applyEdits(list, form({ field0: "Dos", field1: "  con sangría", field2: "", field3: "dos\r\nlíneas", field4: "a\r\nb" }))).toEqual({
+      title: "Dos", items: list.items
+    });
   });
 
   it("is not offered for a command, a link or a page button", () => {

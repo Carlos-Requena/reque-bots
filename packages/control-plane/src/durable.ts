@@ -243,7 +243,7 @@ import {
   type VaultEgressRequest,
   type VaultEgressResponse
 } from "./vault.js";
-import { WebReader } from "./web-reader.js";
+import { canonicalLink, WebReader } from "./web-reader.js";
 import { WebWatchEngine } from "./web-watch.js";
 import {
   WorkflowEngine,
@@ -289,8 +289,9 @@ export interface DurableControlPlaneOptions {
  * refused so ungoverned callers cannot spend stored API keys. With `allowAttachments: false`, no
  * provider sees the names, excerpts, or bytes of files that the session received or that its bots
  * created. All are on by default. `routine` marks a turn that runs on its own: it reads within its
- * scope, leaves the rest as an approval for the owner, and cannot search the web. `isShared` marks a message
- * that holds something from another app, which may quote anyone.
+ * scope, leaves the rest as an approval for the owner, and cannot search the web. `sharedLinks` marks a
+ * message that holds something from another app, which may quote anyone: only those links count as links
+ * of the owner.
  * `signal` cancels a resumed turn, its provider call, and its running action as soon as it aborts.
  */
 export interface SendMessageOptions {
@@ -298,7 +299,7 @@ export interface SendMessageOptions {
   readonly allowVaultEndpoints?: boolean;
   readonly allowAttachments?: boolean;
   readonly routine?: RoutineScope | undefined;
-  readonly isShared?: boolean;
+  readonly sharedLinks?: readonly string[] | undefined;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -341,7 +342,7 @@ interface ActiveTurn {
   readonly allowAttachments: boolean;
   readonly collaborationDepth: number;
   readonly routine?: RoutineScope | undefined;
-  readonly isShared?: boolean;
+  readonly sharedLinks?: readonly string[] | undefined;
   readonly voice?: SendMessageRequest["voice"];
   readonly events: AsyncEventQueue<ChatStreamEvent>;
   readonly controller: AbortController;
@@ -434,6 +435,8 @@ const LEGACY_CODE_BOT_ID = "code";
 const INVALID_NATIVE_CALL = "The bot asked for an action that did not run: its tool call is not valid.";
 const NO_OUTPUT = "(no output)";
 const ROUTINE_ASKS = "A routine always asks before it changes something.";
+const PROPOSAL_INTERRUPTED =
+  "You allowed it, but the Mac stopped in the middle. Check whether it was done before you ask again.";
 const PROPOSAL_RESULT = { completed: "Done with your permission.", blocked: "Allowed, but it could not be done." } as const;
 const NO_SUMMARY = "The bot finished without a summary.";
 const HELD_PROVIDER_FAILURE = "Provider execution failed under active response policy.";
@@ -481,8 +484,8 @@ function canSearchWeb({ allowActions, routine }: ActiveTurn): boolean {
   return allowActions && routine === undefined;
 }
 
-function isDirectRequest({ routine, isShared = false, handoff }: ActiveTurn): boolean {
-  return routine === undefined && !isShared && (handoff?.depth ?? 1) === 1;
+function isDirectRequest({ routine, sharedLinks, handoff }: ActiveTurn): boolean {
+  return routine === undefined && sharedLinks === undefined && (handoff?.depth ?? 1) === 1;
 }
 
 function describeUploads(count: number): string {
@@ -590,8 +593,8 @@ function summaryTokens(summary: string | null): number {
  *   approval that waits `ROUTINE_APPROVAL_TTL_MS` while the turn goes on. Allowing it runs exactly that
  *   action once, in the background, and its result reaches the chat of the bot. The summary of a script
  *   has no actions.
- * - An action that needs the owner leaves its turn checkpoint `waiting_approval`, with the action and
- *   round, across restarts. `resumeApproval` claims that checkpoint once, runs the exact action
+ * - An action that needs the owner leaves its turn checkpoint `waiting_approval`, with the action, the
+ *   ones after it in the same reply, and the round, across restarts. `resumeApproval` claims that checkpoint once, runs the exact action
  *   through `ChatActionBridge` under the allowed approval, and lets the bot answer, act again,
  *   finish the turn, and hand off in a new stream. It throws before its first event unless the
  *   approval allows the action, the turn still waits for it, and no other call resumed it. Its
@@ -652,6 +655,7 @@ export class DurableControlPlane {
   private readonly shutdown = new AbortController();
   private readonly busySessions = new Set<string>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
+  private readonly proposing = new Map<string, ProposedAction>();
   private readonly pendingWork = new Set<Promise<unknown>>();
 
   constructor(options: DurableControlPlaneOptions) {
@@ -819,6 +823,7 @@ export class DurableControlPlane {
     this.failInterruptedTurns();
     this.closeInvalidSuspendedTurns();
     this.routines.failInterruptedRuns();
+    this.recoverAllowedActions();
   }
 
   async close(): Promise<void> {
@@ -1124,6 +1129,12 @@ export class DurableControlPlane {
       .filter((part) => part.length > 0)
       .join("\n\n");
     const session = this.store.transaction(() => this.inboxSession(bot.id, request.sessionId));
+    const sharedLinks = [
+      ...new Set([request.url ?? "", request.text?.trim() ?? ""].flatMap((part) => {
+        const link = /\s/.test(part) || part === "" ? undefined : canonicalLink(part);
+        return link === undefined ? [] : [link];
+      }))
+    ];
     const auditCapture = (): void =>
       this.audit(
         "session_lifecycle",
@@ -1136,6 +1147,7 @@ export class DurableControlPlane {
         bot.id,
         content,
         request,
+        sharedLinks,
         allowVaultEndpoints
       );
       auditCapture();
@@ -1157,7 +1169,10 @@ export class DurableControlPlane {
     this.appendWithUploads(
       { ...message, estimatedTokens: estimateMessageTokens(message) },
       uploads,
-      auditCapture
+      () => {
+        this.store.markSharedMessage(message.id, sharedLinks);
+        auditCapture();
+      }
     );
     return {
       sessionId: session.id,
@@ -1173,6 +1188,7 @@ export class DurableControlPlane {
     botId: string,
     content: string,
     request: { readonly attachments?: SendMessageRequest["attachments"] },
+    sharedLinks: readonly string[],
     allowVaultEndpoints: boolean
   ): Promise<InboxCaptureResponse> {
     const events = this.sendMessage(
@@ -1183,7 +1199,7 @@ export class DurableControlPlane {
         acceptToolEvents: true,
         ...(request.attachments === undefined ? {} : { attachments: request.attachments })
       },
-      { allowVaultEndpoints, isShared: true }
+      { allowVaultEndpoints, sharedLinks }
     );
     const first = await events.next();
     if (first.done === true || first.value.type !== "turn_started") {
@@ -1541,6 +1557,10 @@ export class DurableControlPlane {
           : undefined;
       if (approval !== undefined) {
         this.store.insertApproval(approval);
+        const proposed = this.proposing.get(request.turnId);
+        if (isRoutineTurn && proposed !== undefined) {
+          this.store.insertProposedAction(approval.id, proposed);
+        }
       }
       const correlation: CorrelationInput = {
         conversationId: session.id,
@@ -1853,12 +1873,47 @@ export class DurableControlPlane {
     this.expireStaleApprovals();
     const { decided, proposed } = this.store.transaction(() => ({
       decided: this.recordDecision(id, action, actingUser),
-      proposed: this.store.takeProposedAction(id)
+      proposed: action === "deny" ? undefined : this.store.allowProposedAction(id, this.lease.id)
     }));
-    if (proposed !== undefined && action !== "deny") {
+    if (proposed !== undefined && this.store.startProposedAction(id, this.lease.id)) {
       void this.track(this.runProposedAction(decided, proposed)).catch(() => undefined);
     }
     return decided;
+  }
+
+  private recoverAllowedActions(): void {
+    for (const allowed of this.store.listAllowedActions()) {
+      const { approvalId, claimOwner, isStarted, routineName } = allowed;
+      const approval = this.store.getApproval(approvalId);
+      if (approval === undefined || this.lease.isAlive(claimOwner)) {
+        continue;
+      }
+      if (!isStarted) {
+        if (this.store.startProposedAction(approvalId, this.lease.id, claimOwner)) {
+          void this.track(this.runProposedAction(approval, allowed)).catch(() => undefined);
+        }
+        continue;
+      }
+      this.store.transaction(() => {
+        this.store.deleteProposedAction(approvalId);
+        this.notifyProposal(approval.botId, routineName, PROPOSAL_INTERRUPTED);
+        this.audit(
+          "tool_call",
+          this.approvalCorrelation(approval),
+          `Allowed action '${approval.actionKey}' was interrupted, and is not repeated.`
+        );
+      });
+    }
+  }
+
+  private notifyProposal(botId: string, routineName: string, body: string, sessionId?: string): void {
+    this.notifications.publish({
+      kind: "routine",
+      title: `Routine: ${routineName}`,
+      body,
+      botId,
+      ...(sessionId === undefined ? {} : { sessionId })
+    });
   }
 
   private async runProposedAction(
@@ -1871,19 +1926,14 @@ export class DurableControlPlane {
       action,
       { claimedApproval: approval }
     );
-    if (outcome.status === "approval_required") {
-      return;
-    }
     this.store.transaction(() => {
+      this.store.deleteProposedAction(approval.id);
+      if (outcome.status === "approval_required") {
+        return;
+      }
       const content = describeToolResult(outcome, outcome.text.trim() || NO_OUTPUT);
       const chatId = this.appendToChat(botId, { role: "tool", content, actionKind: action.kind });
-      this.notifications.publish({
-        kind: "routine",
-        title: `Routine: ${routineName}`,
-        body: PROPOSAL_RESULT[outcome.status],
-        botId,
-        sessionId: chatId
-      });
+      this.notifyProposal(botId, routineName, PROPOSAL_RESULT[outcome.status], chatId);
     });
   }
 
@@ -2029,6 +2079,7 @@ export class DurableControlPlane {
     atIso: string,
     reason: "denied" | "expired"
   ): void {
+    this.store.deleteProposedAction(approval.id);
     const checkpoint = this.store.getCheckpoint(approval.turnId, CHAT_TURN_STEP_INDEX);
     if (checkpoint === undefined || parseSuspendedState(checkpoint)?.approvalId !== approval.id) {
       return;
@@ -2713,7 +2764,7 @@ export class DurableControlPlane {
       allowVaultEndpoints = true,
       allowAttachments = true,
       routine,
-      isShared = false
+      sharedLinks
     }: SendMessageOptions = {}
   ): AsyncGenerator<ChatStreamEvent, void, undefined> {
     const request = parseInput(SendMessageRequestSchema, input);
@@ -2735,7 +2786,7 @@ export class DurableControlPlane {
       allowAttachments,
       collaborationDepth: 0,
       routine,
-      isShared,
+      sharedLinks,
       ...(request.voice ? { voice: request.voice } : {}),
       events: new AsyncEventQueue(),
       controller: new AbortController()
@@ -2899,6 +2950,9 @@ export class DurableControlPlane {
       });
       const { activeTokens } = this.appendWithUploads(userMessage, uploads, () => {
         this.saveTurnCheckpoint(turn, "running", { user: turn.user });
+        if (turn.sharedLinks !== undefined && trigger.role === "user") {
+          this.store.markSharedMessage(userMessage.id, turn.sharedLinks);
+        }
         this.auditTurn(
           turn,
           trigger.role === "user"
@@ -2937,9 +2991,9 @@ export class DurableControlPlane {
         `User '${turn.user}' resumed bot '${turn.bot.id}' after approval '${state.approvalId}'.`
       );
       const usage: TurnUsage = { providerInputTokens: 0, providerOutputTokens: 0 };
-      const result = await this.runAction(
+      const result = await this.runActions(
         turn,
-        state.action,
+        [state.action, ...(state.remaining ?? [])],
         { reply, round: state.round, usage, auditTarget: turn.bot.provider },
         claimedApproval
       );
@@ -2994,26 +3048,43 @@ export class DurableControlPlane {
           `Bot '${turn.bot.id}' asked for an action (${parsed.actions.map(({ kind }) => kind).join(", ")}).`
         )
       );
-      for (const action of parsed.actions) {
-        const result = await this.runAction(turn, withFixedTimeZone(action), {
-          reply: stored,
-          round,
-          usage,
-          auditTarget: answer.auditTarget
-        });
-        if (result === undefined) {
-          return undefined;
-        }
-        currentMessageId = result.id;
+      const result = await this.runActions(turn, parsed.actions.map(withFixedTimeZone), {
+        reply: stored,
+        round,
+        usage,
+        auditTarget: answer.auditTarget
+      });
+      if (result === undefined) {
+        return undefined;
+      }
+      currentMessageId = result.id;
+    }
+  }
+
+  private async runActions(
+    turn: ActiveTurn,
+    actions: readonly BotAction[],
+    asked: ActionRequest,
+    claimedApproval?: PendingApprovalRecord
+  ): Promise<MessageRecord | undefined> {
+    let last: MessageRecord | undefined;
+    for (const [index, action] of actions.entries()) {
+      const remaining = actions.slice(index + 1);
+      const claimed = index === 0 ? claimedApproval : undefined;
+      last = await this.runAction(turn, action, remaining, asked, claimed);
+      if (last === undefined) {
+        return undefined;
       }
     }
+    return last;
   }
 
   private async runAction(
     turn: ActiveTurn,
     action: BotAction,
+    remaining: readonly BotAction[],
     asked: ActionRequest,
-    claimedApproval?: PendingApprovalRecord
+    claimedApproval: PendingApprovalRecord | undefined
   ): Promise<MessageRecord | undefined> {
     const isCancelled = (): boolean => turn.controller.signal.aborted;
     if (isCancelled()) {
@@ -3024,7 +3095,10 @@ export class DurableControlPlane {
     if (appName !== undefined) {
       turn.events.push({ type: "status", turnId: turn.id, message: `Using ${appName}` });
     }
-    const outcome = await this.actions.run(
+    if (turn.routine !== undefined) {
+      this.proposing.set(turn.id, { routineName: turn.routine.name, action });
+    }
+    const running = this.actions.run(
       {
         bot: turn.bot,
         sessionId: turn.session.id,
@@ -3042,6 +3116,7 @@ export class DurableControlPlane {
         collaborate: (target, request) => this.collaborate(turn, target, request, asked)
       }
     );
+    const outcome = await running.finally(() => this.proposing.delete(turn.id));
     if (isCancelled() && outcome.status !== "approval_required") {
       this.failTurn(
         turn,
@@ -3053,7 +3128,6 @@ export class DurableControlPlane {
       return undefined;
     }
     if (outcome.status === "approval_required" && turn.routine !== undefined) {
-      this.store.insertProposedAction(outcome.approval.id, { routineName: turn.routine.name, action });
       const { kind, serverId, toolName, toolCallId } = outcome;
       const target = { kind, serverId, toolName, toolCallId };
       return this.reportAction(turn, { ...target, status: "blocked", text: ROUTINE_ACTION_PROPOSED });
@@ -3063,6 +3137,7 @@ export class DurableControlPlane {
       await this.completeTurn(turn, asked.reply, asked.usage, false, asked.auditTarget, {
         approvalId: outcome.approval.id,
         action,
+        ...(remaining.length === 0 ? {} : { remaining: [...remaining] }),
         round: asked.round,
         user: turn.user,
         ...(turn.effort === undefined ? {} : { effort: turn.effort }),
@@ -3527,7 +3602,7 @@ export class DurableControlPlane {
       ...window,
       now: this.now(),
       canSearchWeb: canSearchWeb(turn),
-      isShared: turn.isShared === true,
+      isShared: turn.sharedLinks !== undefined,
       bot: turn.bot,
       accountFacts: this.store.listAccountFacts(),
       botMemory: this.listBotMemory(turn.bot.id),

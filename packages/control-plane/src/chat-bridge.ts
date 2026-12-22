@@ -658,7 +658,8 @@ function isSameEffect(
  * - `routine_create` adds a routine of the bot after the owner allowed exactly that name, those
  *   instructions, that local time, and those reads. No standing rule replaces that.
  * - `web_fetch` and `watch_create` open a link at once only if a message of the owner in this session holds
- *   it. Any other link, such as one that came in a mail, waits for the owner, and no rule can allow it.
+ *   it. A shared message counts only for the link that was shared, not for the links in its text. Any
+ *   other link, such as one that came in a mail, waits for the owner, and no rule can allow it.
  * - `memory_save` remembers at once what the owner just said, and otherwise leaves a proposal.
  * - `routine_list` shows the routines of the bot, and `routine_change` pauses, resumes, or deletes one
  *   after the owner allowed exactly that.
@@ -698,7 +699,7 @@ export class ChatActionBridge {
       `\`\`\`${BOT_ACTION_FENCE}\n{"kind":"..."}\n\`\`\``,
       isHelping
         ? "Every listed action runs at once. Never claim that an action ran before you see its result."
-        : "Read tools run at once. Anything else waits for the owner. It runs once they allow it, and the blocks after it in your reply do not run, so send those again later. Never claim that an action ran before you see its result.",
+        : "Read tools run at once. Anything else waits for the owner. It and the blocks after it in your reply run once they allow it. Do not send them again. Never claim that an action ran before you see its result.",
       ...(isHelping ? [] : describeComposio(this.listCallableServers())),
       ...included,
       ...describeOmitted(entries.length - included.length)
@@ -1535,7 +1536,10 @@ export class ChatActionBridge {
       link !== undefined &&
       this.deps.context.store
         .listMessages(sessionId)
-        .some(({ role, content }) => role === "user" && listLinks(content).has(link))
+        .some(({ id, role, content }) => {
+          const shared = this.deps.context.store.getSharedLinks(id);
+          return role === "user" && (shared?.includes(link) ?? listLinks(content).has(link));
+        })
     );
   }
 

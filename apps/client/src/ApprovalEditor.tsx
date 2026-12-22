@@ -3,7 +3,7 @@ import { isObject } from "./ApprovalPreview.js";
 import { fieldLabel } from "./labels.js";
 
 type Path = readonly (string | number)[];
-type Leaf = string | number | boolean | readonly string[];
+type Leaf = string | number | boolean;
 
 export interface EditableField {
   readonly path: Path;
@@ -22,12 +22,12 @@ function labelOf(path: Path) {
   return MAIL_LABELS[key] ?? fieldLabel(key) ?? key.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
 }
 
-const isTextList = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === "string");
+const plainLines = (text: string) => text.replace(/\r\n?/g, "\n");
 
 /** The values that the owner can change by hand. What names the tool or its target is never one of them. */
 export function editableFields(value: unknown, path: Path = []): readonly EditableField[] {
   if (path.length > MAX_DEPTH) return [];
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean" || isTextList(value))
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean")
     return [{ path, label: labelOf(path), value }];
   if (Array.isArray(value)) return value.flatMap((item, index) => editableFields(item, [...path, index]));
   if (!isObject(value)) return [];
@@ -55,8 +55,7 @@ function read(written: string, before: Leaf): Leaf {
     if (!written.trim() || Number.isNaN(number)) throw new Error("Ahí va un número.");
     return number;
   }
-  if (Array.isArray(before)) return written.split("\n").map((line) => line.trim()).filter(Boolean);
-  return written;
+  return typeof before === "string" && plainLines(written) === plainLines(before) ? before : plainLines(written);
 }
 
 /** The data with what the owner wrote in the form, or the same object if nothing changed. */
@@ -64,8 +63,8 @@ export function applyEdits(data: Record<string, unknown>, form: FormData): Recor
   let next: unknown = data;
   editableFields(data).forEach(({ path, value }, index) => {
     const written = form.get("field" + index);
-    const leaf = typeof value === "boolean" ? written !== null : read(typeof written === "string" ? written.replaceAll("\r\n", "\n") : "", value);
-    if (JSON.stringify(leaf) !== JSON.stringify(value)) next = place(next, path, leaf);
+    const leaf = typeof value === "boolean" ? written !== null : read(typeof written === "string" ? written : "", value);
+    if (leaf !== value) next = place(next, path, leaf);
   });
   return isObject(next) ? next : data;
 }
@@ -74,8 +73,8 @@ export function ApprovalFields({ data }: { data: Record<string, unknown> }) {
   return editableFields(data).map(({ path, label, value }, index) => {
     const name = "field" + index;
     if (typeof value === "boolean") return <label key={path.join(".")} className="switch">{label}<input type="checkbox" name={name} defaultChecked={value} /></label>;
-    const text = Array.isArray(value) ? value.join("\n") : String(value);
-    const isLong = Array.isArray(value) || text.length > 60 || text.includes("\n") || /^(?:body|instructions|text|content|description|message)$/.test(String(path.at(-1)));
+    const text = String(value);
+    const isLong = text.length > 60 || /[\r\n]/.test(text) || /^(?:body|instructions|text|content|description|message)$/.test(String(path.at(-1)));
     return (
       <label key={path.join(".")}>{label}
         {isLong ? <textarea name={name} defaultValue={text} rows={Math.min(9, Math.max(2, Math.ceil(text.length / 38) + text.split("\n").length - 1))} /> :

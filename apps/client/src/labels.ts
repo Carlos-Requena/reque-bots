@@ -10,6 +10,8 @@ export function findingTitle({ kind, title }: { kind: string; title: string }) {
 
 const bodies: Readonly<Record<string, string>> = {
   "Done with your permission.": "Hecho, con tu permiso.",
+  "You allowed it, but the Mac stopped in the middle. Check whether it was done before you ask again.":
+    "Lo permitiste, pero el Mac se paró a la mitad. Mira si llegó a hacerse antes de pedirlo otra vez.",
   "Allowed, but it could not be done.": "Lo permitiste, pero no se ha podido hacer. Mira el motivo en su chat."
 };
 

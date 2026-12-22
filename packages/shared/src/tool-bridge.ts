@@ -480,7 +480,7 @@ export type BotAction = z.output<typeof BotActionSchema>;
 
 /**
  * The checkpoint state of a chat turn that stopped for an approval: the action to run once it is
- * allowed, the round it was asked in, and what the turn needs to continue, such as the voice of a
+ * allowed, the actions of the same reply that come after it, the round they were asked in, and what the turn needs to continue, such as the voice of a
  * call. In a group chat it also
  * keeps the handoff chain: the bots that spoke since the user message, in order, the handoff depth
  * of the paused turn, and the mentions of the user message.
@@ -489,6 +489,7 @@ export const SuspendedChatTurnStateSchema = z
   .object({
     approvalId: IdSchema,
     action: BotActionSchema,
+    remaining: z.array(BotActionSchema).max(MAX_ACTIONS_PER_REPLY).optional(),
     round: z.number().int().nonnegative().max(MAX_TOOL_ROUNDS),
     user: z.string().trim().min(1).max(128),
     effort: EffortSchema.optional(),

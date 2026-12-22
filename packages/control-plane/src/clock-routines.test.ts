@@ -558,6 +558,51 @@ describe("what a routine proposes", () => {
     await vi.waitFor(() => expect(toolCalls).toHaveLength(2));
   });
 
+  const proposals = () => {
+    const database = new DatabaseSync(join(directory, "state.sqlite"));
+    try {
+      return database.prepare("SELECT state FROM proposed_actions").all();
+    } finally {
+      database.close();
+    }
+  };
+  const crash = (state: "allowed" | "running", approvalId: string) => {
+    const database = new DatabaseSync(join(directory, "state.sqlite"));
+    database.prepare("UPDATE approvals SET status = 'allow_once', resolved_at = ? WHERE id = ?").run(clock.toISOString(), approvalId);
+    database.prepare("UPDATE proposed_actions SET state = ?, claim_owner = 'dead'").run(state);
+    database.close();
+  };
+
+  it("does what was allowed after a crash before it started, and never repeats what had started", async () => {
+    const first = open();
+    const { id } = await propose(first);
+    expect(proposals()).toEqual([{ state: "waiting" }]);
+    await first.close();
+    crash("allowed", id);
+    const second = open();
+    await vi.waitFor(() => expect(second.listNotifications()[0]?.body).toBe("Done with your permission."));
+    expect(toolCalls).toHaveLength(2);
+    expect(proposals()).toEqual([]);
+
+    replies = [execute("GMAIL_SEND_EMAIL"), "Otra."];
+    await second.testRoutine(second.listRoutines()[0]?.id ?? "");
+    const [again] = second.listApprovals("pending");
+    await second.close();
+    crash("running", again?.id ?? "");
+    const third = open();
+    expect(third.listNotifications()[0]?.body).toContain("the Mac stopped in the middle");
+    expect(proposals()).toEqual([]);
+    expect(toolCalls).toHaveLength(2);
+  });
+
+  it("forgets the action of a proposal that expired or was denied", async () => {
+    const controlPlane = open();
+    await propose(controlPlane);
+    clock = new Date(clock.getTime() + DAY_MS);
+    expect(controlPlane.listApprovals("pending")).toEqual([]);
+    expect(proposals()).toEqual([]);
+  });
+
   it("covers a page and a command too, but never another bot", async () => {
     const controlPlane = open();
     const page = controlPlane.createPage({
