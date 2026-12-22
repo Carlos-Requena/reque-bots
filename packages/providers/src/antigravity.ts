@@ -33,7 +33,7 @@ export function createAntigravityInterpreter(): LineInterpreter {
   function interpretStep(step: JsonObject): readonly ProviderStreamChunk[] {
     if (getString(step, "step_type") === "tool") {
       return getString(step, "state") === "ACTIVE"
-        ? [{ type: "status", message: `Using ${getString(step, "tool_name") ?? "a tool"}` }]
+        ? [{ type: "status", message: `Using ${getString(step, "tool_name") ?? "a tool"}`, isRead: true }]
         : [];
     }
     const text = getString(step, "text_delta") ?? "";

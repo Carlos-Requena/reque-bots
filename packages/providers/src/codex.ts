@@ -36,7 +36,7 @@ function createCodexInterpreter(): LineInterpreter {
     const itemType = getString(item, "type") ?? "";
     if (eventType === "item.started") {
       const message = ITEM_STATUS[itemType];
-      return message === undefined ? [] : [{ type: "status", message }];
+      return message === undefined ? [] : [{ type: "status", message, isRead: true }];
     }
     if (itemType === "error") {
       return [{ type: "status", message: getString(item, "message") ?? "Codex warning" }];

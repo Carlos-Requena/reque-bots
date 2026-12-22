@@ -159,6 +159,7 @@ import {
   formatActionReply,
   parseBotActions,
   redactActionReply,
+  replaceActionBlock,
   ROUTINE_ACTION_PROPOSED,
   editAction,
   withFixedTimeZone,
@@ -374,6 +375,8 @@ interface ActionRequest {
   readonly round: number;
   readonly usage: TurnUsage;
   readonly auditTarget: string;
+  readonly isAsked: boolean;
+  readonly blocks: readonly number[];
 }
 
 interface PromptWindow {
@@ -399,6 +402,7 @@ type ProviderOutcome =
       readonly ok: true;
       readonly text: string;
       readonly isNativeAction: boolean;
+      readonly hasRead: boolean;
       readonly inputTokens: number;
       readonly outputTokens: number;
       readonly providerName: string;
@@ -420,6 +424,7 @@ interface CheckedReply {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly auditTarget: string;
+  readonly hasRead: boolean;
 }
 
 type ProviderPrompt = Omit<ProviderTurnRequest, "workingDirectory" | "attachments" | "tools">;
@@ -2059,18 +2064,24 @@ export class DurableControlPlane {
   }
 
   private rewriteRequest(
-    { replyMessageId: messageId, remaining = [] }: SuspendedChatTurnState,
+    { replyMessageId: messageId, blocks = [] }: SuspendedChatTurnState,
     edited: BotAction
   ): void {
     const message = this.store.getMessage(messageId);
     const written = message === undefined ? undefined : parseBotActions(message.content);
-    if (message === undefined || written?.kind !== "action") {
+    const position = blocks[0] ?? (written?.kind === "action" ? written.blocks[0] : undefined);
+    if (message === undefined || position === undefined) {
       return;
     }
-    const position = written.actions.length - remaining.length - 1;
-    const actions = written.actions.map((action, index) => (index === position ? edited : action));
-    const prose = redactActionReply(message.content, { omitActions: true });
-    this.store.updateMessageContent(messageId, redactActionReply(formatActionReply(actions, prose)));
+    const content = redactActionReply(replaceActionBlock(message.content, position, edited));
+    this.store.updateMessageContent(messageId, content);
+  }
+
+  private readSharedLinks(sessionId: string, turnId: string): readonly string[] | undefined {
+    const message = this.store
+      .listMessages(sessionId)
+      .find((candidate) => candidate.turnId === turnId && candidate.role === "user");
+    return message === undefined ? undefined : this.store.getSharedLinks(message.id);
   }
 
   private isRemembered(botId: string, content: string): boolean {
@@ -2223,7 +2234,7 @@ export class DurableControlPlane {
         allowAttachments,
         collaborationDepth: 0,
         ...(state.voice === undefined ? {} : { voice: state.voice }),
-        ...(state.isShared === true ? { sharedLinks: [] } : {}),
+        sharedLinks: this.readSharedLinks(sessionId, approval.turnId),
         events: new AsyncEventQueue(),
         controller: new AbortController()
       }
@@ -2998,7 +3009,14 @@ export class DurableControlPlane {
       const result = await this.runActions(
         turn,
         [state.action, ...(state.remaining ?? [])],
-        { reply, round: state.round, usage, auditTarget: turn.bot.provider },
+        {
+          reply,
+          round: state.round,
+          usage,
+          auditTarget: turn.bot.provider,
+          isAsked: state.isAsked === true,
+          blocks: state.blocks ?? []
+        },
         claimedApproval
       );
       return result === undefined
@@ -3056,7 +3074,9 @@ export class DurableControlPlane {
         reply: stored,
         round,
         usage,
-        auditTarget: answer.auditTarget
+        auditTarget: answer.auditTarget,
+        isAsked: round === 0 && !answer.hasRead && isDirectRequest(turn),
+        blocks: parsed.blocks
       });
       if (result === undefined) {
         return undefined;
@@ -3111,7 +3131,7 @@ export class DurableControlPlane {
         collaborationDepth: turn.collaborationDepth,
         replyMessageId: asked.reply.id,
         routine: turn.routine,
-        isAsked: asked.round === 0 && isDirectRequest(turn)
+        isAsked: asked.isAsked
       },
       action,
       {
@@ -3148,7 +3168,8 @@ export class DurableControlPlane {
         replyMessageId: asked.reply.id,
         allowVaultEndpoints: turn.allowVaultEndpoints,
         ...(turn.voice === undefined ? {} : { voice: turn.voice }),
-        ...(turn.sharedLinks === undefined ? {} : { isShared: true }),
+        ...(asked.isAsked ? { isAsked: true } : {}),
+        blocks: [...asked.blocks.slice(-remaining.length - 1)],
         ...suspendedHandoff(turn.handoff)
       });
     }
@@ -3835,6 +3856,7 @@ export class DurableControlPlane {
     let auditTarget: string = target.kind === "subscription" ? target.provider : target.label;
     let text = "";
     let emittedText = false;
+    let hasRead = false;
     const nativeActions: BotAction[] = [];
     let hasInvalidCall = false;
     let toolset: NativeToolset | undefined;
@@ -3897,6 +3919,7 @@ export class DurableControlPlane {
             onProgress(chunk);
             break;
           case "status":
+            hasRead ||= chunk.isRead === true;
             onProgress(chunk);
             break;
           case "tool_call": {
@@ -3943,6 +3966,7 @@ export class DurableControlPlane {
                       ok: true,
                       text,
                       isNativeAction: nativeActions.length > 0,
+                      hasRead,
                       inputTokens: chunk.estimatedInputTokens,
                       outputTokens: chunk.estimatedOutputTokens,
                       providerName,

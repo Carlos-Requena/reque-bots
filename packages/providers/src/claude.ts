@@ -54,7 +54,7 @@ function createClaudeInterpreter(report: (info: JsonObject) => void): LineInterp
     if (eventType === "content_block_start") {
       const block = getObject(event, "content_block");
       if (getString(block, "type") === "tool_use") {
-        return [{ type: "status", message: describeTool(getString(block, "name")) }];
+        return [{ type: "status", message: describeTool(getString(block, "name")), isRead: true }];
       }
       return getString(block, "type") === "text" && hasText
         ? [{ type: "text_delta", text: "\n\n" }]

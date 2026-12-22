@@ -146,7 +146,7 @@ describe("CodexCliAdapter", () => {
 
     expect(textOf(chunks)).toBe("¡Hola, señor! 🐐\n\npong");
     expect(chunks.filter((chunk) => chunk.type === "status")).toEqual([
-      { type: "status", message: "Running a read-only command" },
+      { type: "status", message: "Running a read-only command", isRead: true },
       { type: "status", message: "Model metadata missing" }
     ]);
     expect(chunks.at(-1)).toEqual({
@@ -259,7 +259,7 @@ describe("ClaudeCliAdapter", () => {
     const chunks = await collect(new ClaudeCliAdapter({ runner }).runTurn(turnRequest("claude")));
 
     expect(textOf(chunks)).toBe("pong\n\ndone");
-    expect(chunks).toContainEqual({ type: "status", message: "Using Read" });
+    expect(chunks).toContainEqual({ type: "status", message: "Using Read", isRead: true });
     expect(chunks.at(-1)).toEqual({
       type: "completed",
       estimatedInputTokens: 152,
@@ -356,7 +356,7 @@ describe("AntigravityAdapter", () => {
         event: "step_update",
         step_update: { step_type: "tool", state: "ACTIVE", tool_name: "view" }
       })
-    ).toEqual([{ type: "status", message: "Using view" }]);
+    ).toEqual([{ type: "status", message: "Using view", isRead: true }]);
     expect(
       interpret({
         event: "step_update",

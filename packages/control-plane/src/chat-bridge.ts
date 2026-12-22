@@ -191,7 +191,7 @@ export interface ChatActionBridgeDeps {
  * for another bot. `replyMessageId` is the message whose action runs. `routine` marks a turn that runs
  * on its own, which reads within its scope and proposes the rest. `isProposal` marks an action that such
  * a turn proposed and the owner allowed. `isAsked` means that the bot answers a message of the owner, and
- * wrote this action before it read anything else in this turn.
+ * that neither it nor its provider read anything else in this turn before it wrote the action.
  */
 export interface BotActionScope {
   readonly bot: BotProfile;
@@ -255,7 +255,11 @@ export type BotActionOutcome = BotActionTarget &
 export type ParsedBotAction =
   | { readonly kind: "none" }
   | { readonly kind: "invalid" }
-  | { readonly kind: "action"; readonly actions: readonly BotAction[] };
+  | {
+      readonly kind: "action";
+      readonly actions: readonly BotAction[];
+      readonly blocks: readonly number[];
+    };
 
 type Effect<T extends BotAction["kind"]> = Extract<BotAction, { kind: T }>;
 
@@ -402,16 +406,49 @@ function parseJson(text: string): unknown {
 
 /**
  * Reads the actions of a finished reply: its valid top-level `requena-action` blocks, in order and at
- * most `MAX_ACTIONS_PER_REPLY`. Every other block is ignored.
+ * most `MAX_ACTIONS_PER_REPLY`. Every other block is ignored. `blocks` holds the position of each action
+ * among all the action blocks, which redaction keeps.
  */
 export function parseBotActions(reply: string): ParsedBotAction {
   const blocks = splitFencedBlocks(reply).blocks.filter(({ info }) => info === BOT_ACTION_FENCE);
-  const actions = blocks
-    .flatMap(({ content }) => BotActionSchema.safeParse(parseJson(content)).data ?? [])
+  const valid = blocks
+    .flatMap(({ content }, position) => {
+      const action = BotActionSchema.safeParse(parseJson(content)).data;
+      return action === undefined ? [] : [{ action, position }];
+    })
     .slice(0, MAX_ACTIONS_PER_REPLY);
-  return actions.length === 0
+  return valid.length === 0
     ? { kind: blocks.length === 0 ? "none" : "invalid" }
-    : { kind: "action", actions };
+    : {
+        kind: "action",
+        actions: valid.map(({ action }) => action),
+        blocks: valid.map(({ position }) => position)
+      };
+}
+
+/** Writes another action into one action block of a reply, and leaves all other text as it was. */
+export function replaceActionBlock(reply: string, position: number, action: BotAction): string {
+  const lines = reply.split(/\r?\n/);
+  let open: { readonly fence: string; readonly info: string; readonly line: number } | undefined;
+  let current = -1;
+  for (const [line, text] of lines.entries()) {
+    const [, fence = "", info = ""] = FENCE_RE.exec(text) ?? [];
+    if (open === undefined) {
+      if (fence.length > 0 && !(fence.startsWith("`") && info.includes("`"))) {
+        open = { fence, info, line };
+      }
+      continue;
+    }
+    if (info.length > 0 || !fence.startsWith(open.fence)) {
+      continue;
+    }
+    current += open.info === BOT_ACTION_FENCE ? 1 : 0;
+    if (open.info === BOT_ACTION_FENCE && current === position) {
+      return [...lines.slice(0, open.line + 1), JSON.stringify(action), ...lines.slice(line)].join("\n");
+    }
+    open = undefined;
+  }
+  return reply;
 }
 
 /**

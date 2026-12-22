@@ -169,7 +169,8 @@ describe("parseBotActions", () => {
     }
     expect(parseBotActions(`${ask({ kind: "x" })}\n${ask(READ)}\n${ask(WRITE)}`)).toEqual({
       kind: "action",
-      actions: [READ, WRITE] as BotAction[]
+      actions: [READ, WRITE] as BotAction[],
+      blocks: [1, 2]
     });
   });
 });

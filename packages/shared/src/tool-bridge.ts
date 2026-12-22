@@ -480,8 +480,9 @@ export type BotAction = z.output<typeof BotActionSchema>;
 
 /**
  * The checkpoint state of a chat turn that stopped for an approval: the action to run once it is
- * allowed, the actions of the same reply that come after it, the round they were asked in, and what the
- * turn needs to continue, such as the voice of a call, or that its message was shared from another app.
+ * allowed, the actions of the same reply that come after it, the round they were asked in, the
+ * positions of all of them among the action blocks of the reply, and what the turn needs to continue,
+ * such as the voice of a call. Without `isAsked`, the owner did not ask for the actions directly.
  * In a group chat it also keeps the handoff chain: the bots that spoke since the user message, in order,
  * the handoff depth of the paused turn, and the mentions of the user message.
  */
@@ -496,7 +497,8 @@ export const SuspendedChatTurnStateSchema = z
     replyMessageId: IdSchema,
     allowVaultEndpoints: z.boolean(),
     voice: VoiceReplyRequestSchema.optional(),
-    isShared: z.boolean().optional(),
+    isAsked: z.boolean().optional(),
+    blocks: z.array(z.number().int().nonnegative()).optional(),
     handoffSpokenBotIds: z.array(IdSchema).max(MAX_HANDOFF_DEPTH + 1).optional(),
     handoffDepth: z.number().int().min(1).max(MAX_HANDOFF_DEPTH + 1).optional(),
     originalMentions: z

@@ -49,9 +49,10 @@ export interface ProviderTurnRequest {
   readonly tools?: readonly ProviderToolDefinition[];
 }
 
+/** A `status` with `isRead` means that the provider reads something by itself, such as a web search. */
 export type ProviderStreamChunk =
   | { readonly type: "text_delta"; readonly text: string }
-  | { readonly type: "status"; readonly message: string }
+  | { readonly type: "status"; readonly message: string; readonly isRead?: true }
   | {
       readonly type: "tool_call";
       readonly callId: string;
