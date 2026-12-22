@@ -202,6 +202,28 @@ describe("the ledger", () => {
     expect(settle().note).toBe(`${"a".repeat(300)} · ${"b".repeat(300)}`);
   });
 
+  it("refuses a text that is too long once its secrets are scrubbed, and keeps the month readable", () => {
+    const controlPlane = open();
+    const secret = "token=abcdefgh ";
+    const { id } = controlPlane.addExpense({ merchant: "Glovo", amount: 5, note: "bien" });
+    expect(() => controlPlane.updateExpense(id, { note: secret + "a".repeat(700 - secret.length) })).toThrow();
+    expect(() => controlPlane.addExpense({ amount: 1, merchant: secret + "a".repeat(120 - secret.length) })).toThrow();
+    expect(controlPlane.listExpenses({})).toMatchObject([{ note: "bien" }]);
+    const long = STATEMENT.replace("Shop NYC", secret + "a".repeat(120 - secret.length));
+    expect(controlPlane.importExpenses({ text: long })).toMatchObject({ added: 8 });
+    expect(controlPlane.getExpenses().status.count).toBe(8);
+  });
+
+  it("shows a doubt that waits behind many others about one same payment", () => {
+    const controlPlane = open();
+    controlPlane.addExpense({ merchant: "Regalo", amount: 9, date: "2026-12-05" });
+    for (let index = 0; index < 30; index += 1) {
+      controlPlane.addExpense({ merchant: "Otro", amount: 40, date: "2026-12-12", allowDuplicates: true });
+    }
+    controlPlane.importExpenses({ text: STATEMENT });
+    expect(controlPlane.getExpenses().similar.map(({ own }) => own.merchant)).toEqual(["Otro", "Regalo"]);
+  });
+
   it("asks which one it is when two fit on different days, and never forgets an old pair", () => {
     const controlPlane = open();
     for (const date of ["2026-12-01", "2026-12-03"]) {
@@ -247,6 +269,7 @@ describe("the ledger", () => {
       `Card Payment,Current,2026-12-05 10:00:00,2026-12-05 10:00:01,Shop ${index},-${index < 2000 ? "1.00" : (index + 100) / 100},0.00,EUR,COMPLETED,1.00`);
     const startedAt = performance.now();
     expect(controlPlane.importExpenses({ text: [HEADER, ...rows].join("\n") })).toMatchObject({ added: 4000, similar: 2000 });
+    controlPlane.getExpenses();
     expect(performance.now() - startedAt).toBeLessThan(4000);
   });
 

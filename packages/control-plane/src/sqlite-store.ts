@@ -2111,7 +2111,7 @@ export class SqliteStore {
     );
   }
 
-  listUnsettledExpenses(days: number, limit: number): readonly ExpenseRecord[] {
+  listUnsettledExpenses(days: number, limit: number, offset: number): readonly ExpenseRecord[] {
     return this.rows(
       `SELECT own.* FROM expenses AS own
        WHERE own.external_id IS NULL AND EXISTS (
@@ -2121,10 +2121,11 @@ export class SqliteStore {
            AND imported.external_id IS NOT NULL AND imported.source = 'revolut'
            AND NOT EXISTS (SELECT 1 FROM expense_distinct_pairs AS pair
              WHERE pair.own_id = own.id AND pair.imported_id = imported.id))
-       ORDER BY own.spent_on DESC, own.seq DESC LIMIT ?`,
+       ORDER BY own.spent_on DESC, own.seq DESC LIMIT ? OFFSET ?`,
       `-${days} days`,
       `+${days} days`,
-      limit
+      limit,
+      offset
     ).map((row) => toStoredExpense(row).record);
   }
 

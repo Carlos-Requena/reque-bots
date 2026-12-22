@@ -5,6 +5,7 @@ import {
   ExpenseGoalsInputSchema,
   ExpenseInputSchema,
   ExpenseMonthSchema,
+  ExpenseRecordSchema,
   ImportExpensesRequestSchema,
   MAX_EXPENSE_NOTE_CHARS,
   MAX_LISTED_EXPENSES,
@@ -33,6 +34,7 @@ import { controlPlaneCorrelation, newId, type GovernanceContext } from "./contex
 import { ControlPlaneError, parseInput } from "./errors.js";
 import type { NewNotification } from "./notifications.js";
 import { redactSecrets } from "./observability.js";
+import { cutChars } from "./text.js";
 import { parseRevolutStatement, type StatementRow } from "./revolut.js";
 
 const DAY_MS = 86_400_000;
@@ -40,6 +42,8 @@ const DEFAULT_CURRENCY = "EUR";
 const MATCH_DAYS = 4;
 const SAME_CATEGORY_DAYS = 1;
 const MIN_WORD_CHARS = 3;
+const PAIR_BATCH = 100;
+const MAX_MERCHANT_CHARS = 120;
 const MAX_CATEGORIES = 60;
 const MAX_POINTS = 31;
 const OTHER = "Otros";
@@ -133,6 +137,7 @@ export interface ExpenseLedgerDeps {
  *   word of their names, or their category within one day, and no other fits as well. Any other pair with the
  *   same amount within four days waits in `similar`, because only the owner can tell.
  * - Crossing 80% or 100% of a goal of the present month leaves one notification.
+ * - Secrets are scrubbed before a payment is stored, and it is refused if it is then too long.
  * - `tick` checks the goals once a day, because a payment with a later date may have come due.
  * - The board keeps the one before, so a change can be undone.
  */
@@ -177,7 +182,7 @@ export class ExpenseLedger {
           skipped.push(twin.record);
           continue;
         }
-        this.store.insertExpense({ record });
+        this.store.insertExpense({ record: parseInput(ExpenseRecordSchema, record) });
         added.push(record);
       }
       if (added.length > 0) {
@@ -216,7 +221,7 @@ export class ExpenseLedger {
         ...(note === undefined ? {} : { note: redactSecrets(note) })
       };
       this.assertDate(next.date);
-      this.store.updateExpense(next);
+      this.store.updateExpense(parseInput(ExpenseRecordSchema, next));
       this.audit(`Changed expense '${id}': ${Object.keys(patch).join(", ")}.`);
       this.alert();
       return next;
@@ -322,7 +327,7 @@ export class ExpenseLedger {
           known += 1;
           continue;
         }
-        const merchant = redactSecrets(row.merchant);
+        const merchant = cutChars(redactSecrets(row.merchant), MAX_MERCHANT_CHARS);
         const category = this.categoryFor(merchant, { fallback: KIND_CATEGORIES[row.kind] });
         const same = this.findSame({ ...row, category }, manual);
         if (same !== undefined) {
@@ -680,16 +685,23 @@ export class ExpenseLedger {
 
   private pairs(): ExpensePair[] {
     const taken = new Set<string>();
-    return this.store.listUnsettledExpenses(MATCH_DAYS, MAX_LISTED_EXPENSES).flatMap((own) => {
-      const imported = this.store
-        .listImportedTwins(own, MATCH_DAYS, MAX_LISTED_EXPENSES)
-        .find(({ id }) => !taken.has(id));
-      if (imported === undefined) {
-        return [];
+    const pairs: ExpensePair[] = [];
+    for (let offset = 0; pairs.length < MAX_LISTED_EXPENSES; offset += PAIR_BATCH) {
+      const batch = this.store.listUnsettledExpenses(MATCH_DAYS, PAIR_BATCH, offset);
+      for (const own of batch) {
+        const imported = this.store
+          .listImportedTwins(own, MATCH_DAYS, MAX_LISTED_EXPENSES)
+          .find(({ id }) => !taken.has(id));
+        if (imported !== undefined && pairs.length < MAX_LISTED_EXPENSES) {
+          taken.add(imported.id);
+          pairs.push({ own, imported });
+        }
       }
-      taken.add(imported.id);
-      return [{ own, imported }];
-    });
+      if (batch.length < PAIR_BATCH) {
+        break;
+      }
+    }
+    return pairs;
   }
 
   private manualPayments(rows: readonly StatementRow[]): Candidates {
