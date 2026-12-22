@@ -1,6 +1,6 @@
 {
   "productName": "Requena Bots",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "identifier": "com.requena.bots",
   "build": {
     "beforeDevCommand": "pnpm exec tsc -b ../daemon && pnpm dev",
