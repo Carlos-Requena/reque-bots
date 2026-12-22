@@ -244,6 +244,32 @@ describe("clock triggers", () => {
   });
 });
 
+describe("a database of an earlier v13 build", () => {
+  it("gets the columns of proposals that it lacks", async () => {
+    const first = open();
+    await first.close();
+    const database = new DatabaseSync(join(directory, "state.sqlite"));
+    database.exec(`
+      DROP TABLE proposed_actions;
+      DROP TABLE shared_messages;
+      CREATE TABLE proposed_actions (approval_id TEXT PRIMARY KEY REFERENCES approvals(id),
+        routine_name TEXT NOT NULL, action_json TEXT NOT NULL) STRICT;
+      PRAGMA user_version = 13;`);
+    database.close();
+    const controlPlane = open();
+    expect(controlPlane.listApprovals("pending")).toEqual([]);
+    const raw = new DatabaseSync(join(directory, "state.sqlite"));
+    expect(raw.prepare("SELECT name FROM pragma_table_info('proposed_actions')").all()).toMatchObject([
+      { name: "approval_id" },
+      { name: "routine_name" },
+      { name: "action_json" },
+      { name: "state" },
+      { name: "claim_owner" }
+    ]);
+    raw.close();
+  });
+});
+
 describe("the routine_create action", () => {
   it("shows exactly what it will create, and creates it only once the owner allows it", async () => {
     const controlPlane = open();
@@ -590,6 +616,7 @@ describe("what a routine proposes", () => {
     await second.close();
     crash("running", again?.id ?? "");
     const third = open();
+    open();
     expect(third.listNotifications()[0]?.body).toContain("the Mac stopped in the middle");
     expect(proposals()).toEqual([]);
     expect(toolCalls).toHaveLength(2);

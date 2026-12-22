@@ -190,8 +190,8 @@ export interface ChatActionBridgeDeps {
  * `collaborationDepth` is 0, the default, for a bot that talks to the owner and 1 for a bot that works
  * for another bot. `replyMessageId` is the message whose action runs. `routine` marks a turn that runs
  * on its own, which reads within its scope and proposes the rest. `isProposal` marks an action that such
- * a turn proposed and the owner allowed. `isAsked` means that the bot answers a message of the owner and
- * has read nothing else in this turn.
+ * a turn proposed and the owner allowed. `isAsked` means that the bot answers a message of the owner, and
+ * wrote this action before it read anything else in this turn.
  */
 export interface BotActionScope {
   readonly bot: BotProfile;

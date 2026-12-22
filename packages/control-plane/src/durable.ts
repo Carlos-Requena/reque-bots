@@ -1895,7 +1895,9 @@ export class DurableControlPlane {
         continue;
       }
       this.store.transaction(() => {
-        this.store.deleteProposedAction(approvalId);
+        if (!this.store.deleteProposedAction(approvalId)) {
+          return;
+        }
         this.notifyProposal(approval.botId, routineName, PROPOSAL_INTERRUPTED);
         this.audit(
           "tool_call",
@@ -2045,7 +2047,7 @@ export class DurableControlPlane {
       if (paused !== undefined && checkpoint !== undefined) {
         const state: SuspendedChatTurnState = { ...paused, approvalId: edited.id, action };
         this.store.saveCheckpoint({ ...checkpoint, stateJson: JSON.stringify(state), updatedAtIso: nowIso });
-        this.rewriteRequest(paused.replyMessageId, current, action);
+        this.rewriteRequest(paused, action);
       }
       this.audit(
         "approval_decision",
@@ -2056,16 +2058,17 @@ export class DurableControlPlane {
     });
   }
 
-  private rewriteRequest(messageId: string, before: BotAction, after: BotAction): void {
+  private rewriteRequest(
+    { replyMessageId: messageId, remaining = [] }: SuspendedChatTurnState,
+    edited: BotAction
+  ): void {
     const message = this.store.getMessage(messageId);
     const written = message === undefined ? undefined : parseBotActions(message.content);
     if (message === undefined || written?.kind !== "action") {
       return;
     }
-    const target = canonicalJson(before);
-    const actions = written.actions.map((action) =>
-      canonicalJson(withFixedTimeZone(action)) === target ? after : action
-    );
+    const position = written.actions.length - remaining.length - 1;
+    const actions = written.actions.map((action, index) => (index === position ? edited : action));
     const prose = redactActionReply(message.content, { omitActions: true });
     this.store.updateMessageContent(messageId, redactActionReply(formatActionReply(actions, prose)));
   }
@@ -2220,6 +2223,7 @@ export class DurableControlPlane {
         allowAttachments,
         collaborationDepth: 0,
         ...(state.voice === undefined ? {} : { voice: state.voice }),
+        ...(state.isShared === true ? { sharedLinks: [] } : {}),
         events: new AsyncEventQueue(),
         controller: new AbortController()
       }
@@ -3144,6 +3148,7 @@ export class DurableControlPlane {
         replyMessageId: asked.reply.id,
         allowVaultEndpoints: turn.allowVaultEndpoints,
         ...(turn.voice === undefined ? {} : { voice: turn.voice }),
+        ...(turn.sharedLinks === undefined ? {} : { isShared: true }),
         ...suspendedHandoff(turn.handoff)
       });
     }

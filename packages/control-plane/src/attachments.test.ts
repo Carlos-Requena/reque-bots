@@ -641,7 +641,7 @@ describe("schema v10", () => {
     ]);
     await controlPlane.close();
     const raw = new DatabaseSync(join(directory, "state.sqlite"));
-    expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: 13 });
+    expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: 14 });
     expect(
       raw.prepare("SELECT name FROM pragma_table_info('messages') WHERE name = 'attachments_json'").get()
     ).toEqual({ name: "attachments_json" });

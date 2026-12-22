@@ -796,6 +796,17 @@ function applyClockRoutines(database: DatabaseSync): void {
   database.exec(PROPOSED_ACTIONS_SCHEMA_SQL);
 }
 
+function applyProposalStates(database: DatabaseSync): void {
+  addTextColumn(
+    database,
+    "proposed_actions",
+    "state",
+    "NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'allowed', 'running'))"
+  );
+  addTextColumn(database, "proposed_actions", "claim_owner");
+  database.exec(PROPOSED_ACTIONS_SCHEMA_SQL);
+}
+
 /** One step per schema version. Released steps never change; add a new one instead. */
 export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(INITIAL_SCHEMA_SQL),
@@ -810,7 +821,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applyAttachments,
   applySql(GENERATED_FILES_SCHEMA_SQL),
   applyDailyApp,
-  applyClockRoutines
+  applyClockRoutines,
+  applyProposalStates
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -2191,8 +2203,8 @@ export class SqliteStore {
     }));
   }
 
-  deleteProposedAction(approvalId: string): void {
-    this.run("DELETE FROM proposed_actions WHERE approval_id = ?", approvalId);
+  deleteProposedAction(approvalId: string): boolean {
+    return this.run("DELETE FROM proposed_actions WHERE approval_id = ?", approvalId) === 1;
   }
 
   markSharedMessage(messageId: string, links: readonly string[]): void {
