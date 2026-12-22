@@ -31,10 +31,14 @@ import {
   type ProviderEndpointTestResult,
   type VaultSecretMetadata
 } from "@requena-bots/shared";
-import { BotMark } from "./Avatar.js";
 import { Confirm, Resource, Toggle, text, useReturnFocus, type Actions, type ToolProps } from "./Controls.js";
 import { Credential, credentialPrefix, httpsHost, readCredential } from "./Credentials.js";
 import type { Daemon } from "./daemonClient.js";
+import { presetName } from "./labels.js";
+import { dollOf, roleOf } from "./look/cast.js";
+import { Face } from "./look/Face.js";
+import { Siesta } from "./look/Siesta.js";
+import { countOf } from "./look/when.js";
 import { providers } from "./useWorkspace.js";
 
 type Endpoint = ProviderEndpointRecord;
@@ -80,7 +84,7 @@ function Presets({
           onClick={() => choose?.(preset)}
         >
           <ProviderIcon preset={preset.preset} />
-          {preset.label.replace(" (Local)", "")}
+          {presetName(preset.label)}
           <ChevronRight />
         </button>
       ))}
@@ -123,16 +127,16 @@ function EndpointForm({
         const data = new FormData(form);
         const ok = await actions.run(async () => {
           const name = text(data, "name");
-          if (!name) throw new Error("Enter a provider name.");
+          if (!name) throw new Error("Ponle un nombre.");
           if (endpoints.some((item) => item.id !== endpoint?.id && item.name === name))
-            throw new Error("That provider name is already in use. Choose another name.");
+            throw new Error("Ese nombre ya está. Elige otro.");
           const parsed = ProviderModelIdSchema.safeParse(text(data, "model"));
-          if (!parsed.success) throw new Error("Enter a valid model identifier without spaces.");
+          if (!parsed.success) throw new Error("Escribe un modelo válido, sin espacios.");
           const defaultModel = parsed.data;
           const baseUrl = url.trim();
           let vaultSecretId: string | undefined;
           if (!local) {
-            if (!host || (fixed && host !== preset.vaultHost)) throw new Error("Check the provider host.");
+            if (!host || (fixed && host !== preset.vaultHost)) throw new Error("Revisa la dirección.");
             const credential = readCredential(form);
             if (credential.apiKey !== undefined) {
               const secret = await api.createSecret({
@@ -157,31 +161,31 @@ function EndpointForm({
           };
           if (endpoint) await api.patchEndpoint(endpoint.id, input);
           else await api.createEndpoint(input);
-          actions.note(name + " saved. Use Test to check connectivity.");
+          actions.note(name + " guardado. Pulsa Probar para ver si responde.");
         });
         if (ok) close();
       }}
     >
       <div className="row wrap">
-        <h3>{endpoint ? "Edit provider" : preset.label}</h3>
-        <span className="badge">{local ? "Local" : "HTTPS"}</span>
+        <h3>{endpoint ? "Cambiar" : presetName(preset.label)}</h3>
+        <span className="badge">{local ? "En tu Mac" : "HTTPS"}</span>
       </div>
       <small>{preset.description}</small>
       <label>
-        Name
-        <input autoFocus name="name" required maxLength={128} defaultValue={endpoint?.name ?? preset.label} />
+        Nombre
+        <input autoFocus name="name" required maxLength={128} defaultValue={endpoint?.name ?? presetName(preset.label)} />
       </label>
       {preset.preset === "custom" && !local && (
         <label>
-          API format
+          Formato
           <select value={kind} onChange={(e) => changeKind(ProviderEndpointKindSchema.parse(e.target.value))}>
-            <option value="openai_compatible">OpenAI compatible</option>
+            <option value="openai_compatible">Compatible con OpenAI</option>
             <option value="anthropic_api">Anthropic Messages</option>
           </select>
         </label>
       )}
       <label>
-        Base URL
+        Dirección
         <input
           type="url"
           required
@@ -195,11 +199,11 @@ function EndpointForm({
         />
       </label>
       <label>
-        Default model
+        Modelo de siempre
         <input
           name="model"
           pattern="[A-Za-z0-9][A-Za-z0-9._:\/@\[\]\-]*"
-          title="Enter a model identifier without spaces."
+          title="Escribe el modelo sin espacios."
           autoCapitalize="none"
           spellCheck={false}
           required
@@ -208,12 +212,12 @@ function EndpointForm({
         />
       </label>
       {local ? (
-        <small>Use localhost or 127.0.0.1 on the daemon machine. No Vault key is sent.</small>
+        <small>Usa localhost o 127.0.0.1 en tu Mac. No se manda ninguna clave.</small>
       ) : (
         <>
           {created && (
             <small role="status">
-              Key saved in Vault as {created.name}. You can reuse it or remove it in Plugins &amp; Security.
+              Clave guardada como {created.name}. Puedes usarla otra vez o quitarla en Claves.
             </small>
           )}
           <Credential
@@ -227,10 +231,10 @@ function EndpointForm({
       )}
       <div className="row">
         <button type="button" className="pill" onClick={close}>
-          Cancel
+          Cancelar
         </button>
         <button className="primary" disabled={!local && !host}>
-          Save provider
+          Guardar
         </button>
       </div>
     </form>
@@ -263,7 +267,7 @@ function EndpointCard({
           </div>
         </div>
         <Toggle
-          label="Enabled"
+          label="Encendida"
           checked={endpoint.enabled}
           change={(enabled) => run(() => api.patchEndpoint(endpoint.id, { enabled }))}
         />
@@ -272,13 +276,13 @@ function EndpointCard({
       {result && (
         <div role="status">
           <span className={"badge " + (result.ok ? "good" : "warn")}>
-            {result.ok ? "Connected" : "Test failed"} · {result.latencyMs} ms
+            {result.ok ? "Conectada" : "No responde"} · {result.latencyMs} ms
           </span>
           {(!result.ok || !result.discoveredModels.length) && <small>{result.detail}</small>}
           {!!result.discoveredModels.length && (
             <details>
               <summary>
-                {result.discoveredModels.length} {result.discoveredModels.length === 1 ? "model" : "models"}
+                {countOf(result.discoveredModels.length, "modelo", "modelos")}
               </summary>
               <small>{result.discoveredModels.join(" · ")}</small>
             </details>
@@ -296,17 +300,17 @@ function EndpointCard({
             }, false)
           }
         >
-          <Radio /> Test
+          <Radio /> Probar
         </button>
         <button className="pill" ref={focus.restore("edit:" + endpoint.id)} onClick={edit}>
-          Edit
+          Cambiar
         </button>
         <Confirm
           onConfirm={() =>
             run(async () => {
               await api.deleteEndpoint(endpoint.id);
               if (endpoint.vaultSecretId)
-                note("Provider deleted. Its key remains in Vault for other connections.");
+                note("Borrado. Su clave sigue guardada por si la usa otra conexión.");
             })
           }
         />
@@ -322,7 +326,7 @@ export function Providers(props: ToolProps) {
   if (!api)
     return (
       <>
-        <small>Connect a daemon in General to configure these providers.</small>
+        <small>Conecta tu Mac para configurar estos modelos.</small>
         <Presets />
       </>
     );
@@ -345,7 +349,7 @@ export function Providers(props: ToolProps) {
           />
         ) : (
           <>
-            {items.length > 0 && <h3>Saved providers</h3>}
+            {items.length > 0 && <h3>Guardados</h3>}
             {items.map((endpoint) => (
               <EndpointCard
                 key={endpoint.id + endpoint.updatedAtIso}
@@ -359,9 +363,9 @@ export function Providers(props: ToolProps) {
                 }}
               />
             ))}
-            <h3>Add a provider</h3>
+            <h3>Añadir otro</h3>
             <small>
-              Run a model on your Mac or connect a cloud API. Choose which bot uses it in Fallback.
+              Usa un modelo en tu Mac o conecta uno de fuera. En Reserva eliges qué bot lo usa.
             </small>
             <Presets focus={focus} choose={(preset) => edit({ preset })} />
           </>
@@ -373,10 +377,10 @@ export function Providers(props: ToolProps) {
 
 export function routePatch(targets: BotFallbackTarget[]) {
   const [first, ...fallbackChain] = BotFallbackTargetSchema.array().parse(targets);
-  if (!first) throw new Error("Select a primary provider.");
+  if (!first) throw new Error("Elige quién contesta primero.");
   const keys = targets.map((t) => JSON.stringify([t.provider, t.endpointId, t.modelHint?.trim() || null]));
   if (new Set(keys).size !== targets.length)
-    throw new Error("Choose a different provider or model for each step.");
+    throw new Error("Elige uno distinto en cada paso.");
   return BotPatchSchema.parse({
     provider: first.provider,
     providerEndpointId: first.endpointId ?? null,
@@ -412,7 +416,7 @@ function RouteEditor({
     })),
     ...endpoints.map((e) => ({
       value: "api:" + e.id,
-      label: e.name + (e.enabled ? "" : " (off)"),
+      label: e.name + (e.enabled ? "" : " (no responde)"),
       target: { endpointId: e.id },
       disabled: !e.enabled
     }))
@@ -435,18 +439,17 @@ function RouteEditor({
         event.preventDefault();
         void actions.run(async () => {
           await w.saveRoute(bot.id, routePatch(targets));
-          actions.note("Provider order saved for " + bot.name + ".");
+          actions.note("Orden guardado para " + bot.name + ".");
         }, false);
       }}
     >
       <small>
-        On quota or availability errors, the next provider receives the request. Cloud providers may charge
-        for usage.
+        Si uno se queda sin cuota o no responde, contesta el siguiente. Los de la nube pueden cobrar.
       </small>
       <div className="route-list">
         {targets.map((target, i) => {
           const endpoint = endpoints.find((e) => e.id === target.endpointId);
-          const title = i === 0 ? "Primary" : "Fallback " + i;
+          const title = i === 0 ? "Primero" : "Reserva " + i;
           return (
             <div key={i} className="route-step">
               <div className="route-number">{i + 1}</div>
@@ -458,7 +461,7 @@ function RouteEditor({
                       <button
                         className="icon"
                         type="button"
-                        title={"Move " + title + " up"}
+                        title={"Mover " + title + " arriba"}
                         onClick={() => move(i, -1)}
                       >
                         <ArrowUp />
@@ -468,7 +471,7 @@ function RouteEditor({
                       <button
                         className="icon"
                         type="button"
-                        title={"Move " + title + " down"}
+                        title={"Mover " + title + " abajo"}
                         onClick={() => move(i, 1)}
                       >
                         <ArrowDown />
@@ -478,7 +481,7 @@ function RouteEditor({
                       <button
                         className="icon danger"
                         type="button"
-                        title={"Remove " + title}
+                        title={"Quitar " + title}
                         onClick={() => {
                           actions.note("");
                           focus.remember("add");
@@ -491,7 +494,7 @@ function RouteEditor({
                   </div>
                 </div>
                 <select
-                  aria-label={title + " provider"}
+                  aria-label={title + ", quién contesta"}
                   required
                   value={
                     target.endpointId
@@ -506,7 +509,7 @@ function RouteEditor({
                   }}
                 >
                   <option value="" disabled>
-                    Choose a provider
+                    Elige uno
                   </option>
                   {options.map((opt) => (
                     <option key={opt.value} disabled={opt.disabled} value={opt.value}>
@@ -515,20 +518,20 @@ function RouteEditor({
                   ))}
                 </select>
                 <input
-                  aria-label={title + " model"}
+                  aria-label={title + ", modelo"}
                   pattern="[A-Za-z0-9][A-Za-z0-9._:\/@\[\]\-]*"
-                  title="Enter a model identifier without spaces."
+                  title="Escribe el modelo sin espacios."
                   autoCapitalize="none"
                   spellCheck={false}
                   maxLength={128}
-                  placeholder={endpoint?.defaultModel ?? "Use default model"}
+                  placeholder={endpoint?.defaultModel ?? "El de siempre"}
                   value={target.modelHint ?? ""}
                   onChange={(e) => update(i, { ...target, modelHint: e.target.value || undefined })}
                 />
                 {endpoint && <small>{endpoint.baseUrl}</small>}
                 {target.provider &&
                   w.providers.some((p) => p.provider === target.provider && !p.available) && (
-                    <small className="badge warn">Currently unavailable</small>
+                    <small className="badge warn">Ahora no responde</small>
                   )}
               </div>
             </div>
@@ -546,11 +549,11 @@ function RouteEditor({
               set([...targets, {}]);
             }}
           >
-            <Plus /> Add fallback
+            <Plus /> Añadir reserva
           </button>
         )}
         <button className="primary" disabled={w.busy}>
-          Save order
+          Guardar orden
         </button>
       </div>
     </form>
@@ -563,10 +566,9 @@ export function Routing(props: ToolProps) {
   const api = w.api;
   if (!api)
     return (
-      <small>
-        Connect a daemon in General to set a primary provider and up to {MAX_PROVIDER_FALLBACK_CHAIN} backups
-        per bot.
-      </small>
+      <Siesta doll={dollOf(w, w.bot.id)} tint={roleOf(w.bot).tint} title="Falta tu Mac">
+        Conéctalo para elegir quién contesta y hasta {MAX_PROVIDER_FALLBACK_CHAIN} de reserva por bot.
+      </Siesta>
     );
   const bot = w.bots.find((b) => b.id === id) ?? w.bot;
   return (
@@ -574,7 +576,7 @@ export function Routing(props: ToolProps) {
       {(endpoints, actions) => (
         <>
           <div className="connector-title route-bot">
-            <BotMark botId={bot.id} appearance={w.markAppearance(bot)} character={w.portraitFor(bot.id)} variant={w.variants.get(bot.id)} />
+            <Face w={w} bot={bot} size={52} />
             <label>
               Bot
               <select

@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from "react";
-import { Download, ExternalLink, RefreshCw, X } from "lucide-react";
+import { Download, ExternalLink, RefreshCw } from "lucide-react";
 import type { UpdateState } from "@requena-bots/shared";
+import { clock } from "./look/when.js";
 import { appUpdates, openRelease, type Updates } from "./updates.js";
 
 const DISMISSED_KEY = "requena.update.dismissed";
@@ -22,10 +23,10 @@ function saveDismissed(version: string) {
 }
 
 const guidance = {
-  desktop_auto: "Your Mac checks the release signature before it installs anything. Requena Bots then restarts.",
+  desktop_auto: "Tu Mac comprueba la firma antes de instalar. Luego la app se reinicia.",
   mobile_release:
-    "Apple does not let an app replace itself. Install the new version from the release page with SideStore or AltStore, or from TestFlight if you use it.",
-  manual: "This build cannot install updates by itself. Get the new version from the release page."
+    "Apple no deja que una app se cambie a sí misma. Instala la versión nueva desde su página con SideStore o AltStore, o desde TestFlight si lo usas.",
+  manual: "Esta copia no se actualiza sola. Descarga la versión nueva desde su página."
 };
 
 function useUpdates(updates: Updates) {
@@ -35,17 +36,17 @@ function useUpdates(updates: Updates) {
 function headline(state: UpdateState) {
   switch (state.status) {
     case "idle":
-      return "Not checked yet.";
+      return "Aún sin mirar.";
     case "checking":
-      return "Checking for updates…";
+      return "Buscando versiones";
     case "up_to_date":
-      return "Up to date · Checked " + new Date(state.checkedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      return "Estás al día. Mirado a las " + clock(new Date(state.checkedAt));
     case "available":
-      return `Version ${state.latestVersion} is available.`;
+      return `Ya está la versión ${state.latestVersion}.`;
     case "downloading":
-      return `Downloading version ${state.latestVersion}…`;
+      return `Descargando la versión ${state.latestVersion}…`;
     case "ready_to_restart":
-      return `Version ${state.latestVersion} is installed. Restarting… If the app stays open, quit and open it again.`;
+      return `Versión ${state.latestVersion} instalada. Reiniciando. Si la app sigue abierta, ciérrala y ábrela otra vez.`;
     case "unavailable":
       return state.error;
     case "error":
@@ -61,37 +62,37 @@ export function UpdatesCard({ updates = appUpdates }: { updates?: Updates }) {
   const link = "releaseUrl" in state ? state.releaseUrl : undefined;
   function open(url: string) {
     setOpenError("");
-    openRelease(url).catch(() => setOpenError("Could not open the browser. Retry."));
+    openRelease(url).catch(() => setOpenError("No se ha podido abrir el navegador. Prueba otra vez."));
   }
   return (
     <article className="card shortcut" aria-busy={busy}>
-      <h3><Download />Updates</h3>
-      <small>Installed version {state.currentVersion}</small>
+      <h3><Download />Actualizaciones</h3>
+      <small>Tienes la versión {state.currentVersion}</small>
       <small role="status">{headline(state)}</small>
       {state.status === "error" && <small role="alert">{state.error}</small>}
       {release && <>
-        {release.publishedAt && <small>Published {new Date(release.publishedAt).toLocaleDateString()}</small>}
-        {release.notes && <details><summary>Release notes</summary><pre>{release.notes}</pre></details>}
+        {release.publishedAt && <small>Publicada el {new Date(release.publishedAt).toLocaleDateString("es", { dateStyle: "long" })}</small>}
+        {release.notes && <details><summary>Qué trae</summary><pre>{release.notes}</pre></details>}
         <small>{guidance[release.installMode]}</small>
       </>}
       <div className="actions wrap">
         {release?.installMode === "desktop_auto" && (
           <button className="primary" disabled={busy} onClick={() => void updates.install()}>
-            <Download />{state.status === "downloading" ? "Downloading…" : "Download & restart"}
+            <Download />{state.status === "downloading" ? "Descargando" : "Descargar y reiniciar"}
           </button>
         )}
         {link && (
           <button className={release && release.installMode !== "desktop_auto" ? "primary" : "pill"} onClick={() => open(link)}>
-            <ExternalLink />Open release
+            <ExternalLink />Abrir su página
           </button>
         )}
         {release?.iosDownloadUrl && (
           <button className="pill" onClick={() => open(release.iosDownloadUrl ?? release.releaseUrl)}>
-            <Download />Download .ipa
+            <Download />Descargar .ipa
           </button>
         )}
         <button className="pill" disabled={busy} onClick={() => void updates.check("manual")}>
-          <RefreshCw />Check for updates
+          <RefreshCw />Buscar actualizaciones
         </button>
       </div>
       {openError && <small role="alert">{openError}</small>}
@@ -99,19 +100,17 @@ export function UpdatesCard({ updates = appUpdates }: { updates?: Updates }) {
   );
 }
 
-export function UpdateNotice({ open, updates = appUpdates }: { open: () => void; updates?: Updates }) {
+/** The newer version that is worth a notice, until the owner dismisses it. */
+export function useUpdateOffer(updates: Updates = appUpdates) {
   const state = useUpdates(updates);
   const [dismissed, dismiss] = useState(readDismissed);
   if (state.status !== "available" || state.latestVersion === dismissed) return null;
   const { latestVersion } = state;
-  return (
-    <div className="banner" role="status">
-      Version {latestVersion} is available.
-      <button className="pill" onClick={open}>View update</button>
-      <button className="icon" title="Dismiss update notice" onClick={() => {
-        saveDismissed(latestVersion);
-        dismiss(latestVersion);
-      }}><X /></button>
-    </div>
-  );
+  return {
+    version: latestVersion,
+    dismiss: () => {
+      saveDismissed(latestVersion);
+      dismiss(latestVersion);
+    }
+  };
 }

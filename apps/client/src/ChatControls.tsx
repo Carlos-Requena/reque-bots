@@ -3,7 +3,6 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import {
   Asterisk,
   Check,
-  ChevronDown,
   Circle,
   CircleCheck,
   CircleFadingPlus,
@@ -25,8 +24,9 @@ import {
   type SubscriptionSnapshot
 } from "@requena-bots/shared";
 import { describe, type Workspace } from "./useWorkspace.js";
+import { say } from "./labels.js";
+import { clock } from "./look/when.js";
 import { routePatch } from "./Providers.js";
-import { tokenLabel } from "./preview.js";
 
 const icons = { codex: Orbit, claude: Asterisk, api: Server };
 const providerName = { codex: "ChatGPT", claude: "Claude" };
@@ -42,12 +42,14 @@ function Popup({
   button,
   children,
   className,
+  kind,
   above = false
 }: {
   label: string;
   button: ReactNode;
   children: (close: () => void) => ReactNode;
   className: string;
+  kind: string;
   above?: boolean;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
@@ -135,7 +137,7 @@ function Popup({
             tabIndex={-1}
             role="dialog"
             aria-label={label}
-            className={"chat-popup " + className + "-popup"}
+            className={"chat-popup " + kind + "-popup"}
             onBlur={(event) => {
               if (
                 event.relatedTarget instanceof Node &&
@@ -216,9 +218,9 @@ export function quotaWindows(snapshot: SubscriptionSnapshot | null | undefined, 
 
 export function remainingTime(ms: number) {
   const minutes = Math.ceil(ms / 60000);
-  if (minutes <= 0) return "Refresh to check";
-  if (minutes >= 1440) return Math.floor(minutes / 1440) + "d " + Math.floor((minutes % 1440) / 60) + "h";
-  return (minutes >= 60 ? Math.floor(minutes / 60) + "h " : "") + (minutes % 60) + "m";
+  if (minutes <= 0) return "Actualiza para verlo";
+  if (minutes >= 1440) return Math.floor(minutes / 1440) + " d " + Math.floor((minutes % 1440) / 60) + " h";
+  return (minutes >= 60 ? Math.floor(minutes / 60) + " h " : "") + (minutes % 60) + " min";
 }
 
 export function Quota({ w }: { w: Workspace }) {
@@ -235,9 +237,9 @@ export function Quota({ w }: { w: Workspace }) {
   const windows = quotaWindows(snapshot, now);
   return (
     <Popup
-      label="Subscription usage"
-      above
-      className="quota-trigger"
+      label="Uso de tus suscripciones"
+      kind="quota"
+      className="round quota-trigger"
       button={
         <>
           <Ring quota values={windows.length ? windows.slice(0, 2).map((item) => item.remaining) : [0]} />
@@ -252,7 +254,7 @@ export function Quota({ w }: { w: Workspace }) {
               <Icon />
               {providerName[provider]}
             </h3>
-            <button type="button" className="icon" title="Refresh usage" disabled={loading} onClick={refresh}>
+            <button type="button" className="icon" title="Actualizar" disabled={loading} onClick={refresh}>
               <RefreshCw />
             </button>
           </div>
@@ -269,38 +271,37 @@ export function Quota({ w }: { w: Workspace }) {
                 <div>
                   <b>{Math.round(item.remaining)}%</b>{" "}
                   {item.minutes === 10080
-                    ? "weekly"
+                    ? "libre esta semana"
                     : item.minutes === 300
-                      ? "session"
-                      : item.minutes + " min"}{" "}
-                  left
+                      ? "libre en esta sesión"
+                      : "libre en " + item.minutes + " min"}
                 </div>
-                <small>Resets in {remainingTime(item.resetsAt * 1000 - now)}</small>
+                <small>Se renueva en {remainingTime(item.resetsAt * 1000 - now)}</small>
               </div>
               <progress
                 max={100}
                 value={item.remaining}
-                aria-label={item.minutes + " minutes remaining quota"}
+                aria-label={item.minutes + " minutos, cuota restante"}
               />
             </div>
           ))}
           {!windows.length && (
             <small role="status">
               {loading
-                ? "Checking subscription…"
+                ? "Mirando tu suscripción"
                 : !w.api
-                  ? "Connect to your Mac to see subscription usage."
+                  ? "Conecta tu Mac para ver el uso."
                   : !w.connected?.token
-                    ? "Connect with a daemon token to check usage."
+                    ? "Conecta con la clave de tu Mac para ver el uso."
                     : snapshot === null
-                      ? "Could not check usage. Try refreshing."
+                      ? "No se ha podido mirar. Prueba a actualizar."
                       : provider === "codex"
-                        ? "No quota reported. Check your Codex sign-in and refresh."
-                        : "Usage appears when Claude Code reports a limit during a turn."}
+                        ? "Sin datos de cuota. Revisa tu sesión de Codex y actualiza."
+                        : "El uso sale cuando Claude Code avisa de un límite."}
             </small>
           )}
           {snapshot && windows.length > 0 && (
-            <small>Reported at {new Date(snapshot.checkedAt).toLocaleTimeString()}</small>
+            <small>Dato de las {clock(new Date(snapshot.checkedAt))}</small>
           )}
         </div>
       )}
@@ -316,12 +317,12 @@ export function contextParts(detail: SessionDetail) {
   }
   const total = Object.values(values).reduce((a, b) => a + b, 0);
   return [
-    ["System messages", values.system, "#4292f4"],
-    ["Compacted summary", Math.max(0, detail.session.activeTokens - total), "#19ad8b"],
-    ["Handoffs", values.handoff, "#9f87ec"],
-    ["Tool results", values.tool, "#dd9b29"],
-    ["Your messages", values.user, "#e57443"],
-    ["Assistant messages", values.assistant, "var(--ink)"]
+    ["Del sistema", values.system, "#4292f4"],
+    ["Resumen de lo anterior", Math.max(0, detail.session.activeTokens - total), "#19ad8b"],
+    ["Relevos", values.handoff, "#9f87ec"],
+    ["Resultados de apps", values.tool, "#dd9b29"],
+    ["Tus mensajes", values.user, "#e57443"],
+    ["Sus mensajes", values.assistant, "var(--ink)"]
   ] as const;
 }
 
@@ -348,14 +349,14 @@ function Breakdown({ w, close, more }: { w: Workspace; close: () => void; more: 
   const parts =
     detail && detail.session.activeTokens === count
       ? contextParts(detail)
-      : [["Active context", count, "#9f87ec"] as const];
-  const items = [...parts, ["Free", Math.max(0, limit - count), "var(--line)"] as const];
+      : [["Contexto en uso", count, "#9f87ec"] as const];
+  const items = [...parts, ["Libre", Math.max(0, limit - count), "var(--line)"] as const];
   const usage = count ? w.current?.usage : undefined;
   return (
     <div className="stack">
       <div className="row">
-        <h3>Context</h3>
-        <span>{Math.round((count / limit) * 100)}% used</span>
+        <h3>Contexto</h3>
+        <span>{Math.round((count / limit) * 100)}% usado</span>
       </div>
       <div>
         <div className="context-bar" aria-hidden="true">
@@ -366,7 +367,7 @@ function Breakdown({ w, close, more }: { w: Workspace; close: () => void; more: 
             ))}
         </div>
         <small>
-          ≈ {count.toLocaleString()} / {limit.toLocaleString()} tokens
+          ≈ {count.toLocaleString("es")} / {limit.toLocaleString("es")} tokens
         </small>
       </div>
       <div>
@@ -376,16 +377,16 @@ function Breakdown({ w, close, more }: { w: Workspace; close: () => void; more: 
               <i style={{ background: color }} />
               {label}
             </span>
-            {value.toLocaleString()}
+            {value.toLocaleString("es")}
           </div>
         ))}
       </div>
       {usage && (
         <small>
-          Last reply · {usage.input.toLocaleString()} in · {usage.output.toLocaleString()} out
+          Última respuesta: {usage.input.toLocaleString("es")} de entrada y {usage.output.toLocaleString("es")} de salida
         </small>
       )}
-      <small>Active conversation estimate. Auto-compacts at {limit.toLocaleString()} tokens.</small>
+      <small>Es un cálculo aproximado. Resume solo al llegar a {limit.toLocaleString("es")} tokens.</small>
       <div className="popup-actions">
         <button
           type="button"
@@ -396,7 +397,7 @@ function Breakdown({ w, close, more }: { w: Workspace; close: () => void; more: 
             })
           }
         >
-          <FoldVertical /> Compact now
+          <FoldVertical /> Resumir ahora
         </button>
         <button
           type="button"
@@ -407,7 +408,7 @@ function Breakdown({ w, close, more }: { w: Workspace; close: () => void; more: 
             })
           }
         >
-          <MessageCirclePlus /> New chat
+          <MessageCirclePlus /> Chat nuevo
         </button>
         <button
           type="button"
@@ -416,7 +417,7 @@ function Breakdown({ w, close, more }: { w: Workspace; close: () => void; more: 
             more();
           }}
         >
-          <CircleFadingPlus /> Session history
+          <CircleFadingPlus /> Chats anteriores
         </button>
       </div>
     </div>
@@ -428,12 +429,14 @@ export function ContextMeter({ w, more }: { w: Workspace; more: () => void }) {
   const limit = w.bot.compaction.autoCompactAtTokens;
   return (
     <Popup
-      label={`Context window, ${count} of ${limit} tokens`}
-      className="context-trigger"
+      label={`Contexto, ${count} de ${limit} tokens`}
+      kind="context"
+      above
+      className="tray-item"
       button={
         <>
-          <Ring values={[(100 * count) / limit]} />
-          <span>{tokenLabel(count)}</span>
+          <span className="tray-icon"><Ring values={[(100 * count) / limit]} /></span>
+          <span>Contexto</span>
         </>
       }
     >
@@ -493,7 +496,7 @@ function ModelList({ w, close }: { w: Workspace; close: () => void }) {
         if (active) set(data);
       })
       .catch(() => {
-        if (active) fail("Could not load custom endpoints.");
+        if (active) fail("No se han podido cargar tus otros modelos.");
       });
     return () => {
       active = false;
@@ -504,7 +507,7 @@ function ModelList({ w, close }: { w: Workspace; close: () => void }) {
   const efforts = active && bot.modelHint ? (models.get(bot.modelHint) ?? []) : [];
   const needle = query.trim().toLowerCase();
   const options = ["", ...models.keys()].filter((m) =>
-    (m || endpoint?.defaultModel || "Default").toLowerCase().includes(needle)
+    (m || endpoint?.defaultModel || "El de siempre").toLowerCase().includes(needle)
   );
   const sources = [
     ...subscriptions.map((p) => ({ id: p, name: providerName[p], Icon: icons[p] })),
@@ -549,14 +552,14 @@ function ModelList({ w, close }: { w: Workspace; close: () => void }) {
       <div className="stack model-panel">
         <div className="row">
           <div>
-            <h3>{provider ? providerName[provider] : (endpoint?.name ?? "Endpoint")}</h3>
+            <h3>{provider ? providerName[provider] : (endpoint?.name ?? "Dirección")}</h3>
             <small>
               {provider
                 ? w.providers.find((p) => p.provider === provider)?.binaryOrSdk
-                : "HTTP · May incur charges"}
+                : "Puede tener coste"}
             </small>
           </div>
-          <button type="button" className="icon" title="Close models" onClick={close}>
+          <button type="button" className="icon" title="Cerrar modelos" onClick={close}>
             <X />
           </button>
         </div>
@@ -564,8 +567,8 @@ function ModelList({ w, close }: { w: Workspace; close: () => void }) {
           <Search />
           <input
             type="search"
-            aria-label="Search models"
-            placeholder="Search models"
+            aria-label="Buscar modelos"
+            placeholder="Buscar modelos"
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) e.preventDefault();
             }}
@@ -586,8 +589,8 @@ function ModelList({ w, close }: { w: Workspace; close: () => void }) {
                 onClick={() => void pick(model)}
               >
                 {selected ? <CircleCheck /> : <Circle />}
-                {model || endpoint?.defaultModel || "Default"}
-                {!model && endpoint && <small>Default</small>}
+                {model || endpoint?.defaultModel || "El de siempre"}
+                {!model && endpoint && <small>El de siempre</small>}
               </button>
             );
           })}
@@ -596,36 +599,36 @@ function ModelList({ w, close }: { w: Workspace; close: () => void }) {
             /^[a-zA-Z0-9][a-zA-Z0-9_./:@[\]-]{0,127}$/.test(query.trim()) && (
               <button type="button" disabled={!canSave} onClick={() => void pick(query.trim())}>
                 <Check />
-                Use “{query.trim()}”
+                Usar «{query.trim()}»
               </button>
             )}
         </div>
         {efforts.length > 0 && (
           <label className="row">
-            Reasoning
+            Cuánto piensa
             <select
-              aria-label="Reasoning effort"
+              aria-label="Cuánto piensa"
               value={w.effort ?? ""}
               disabled={!canSave}
               onChange={(e) => w.setEffort(efforts.find((level) => level === e.target.value))}
             >
-              <option value="">Default</option>
+              <option value="">El de siempre</option>
               {efforts.map((level) => (
-                <option key={level}>{level}</option>
+                <option key={level} value={level}>{say(level)}</option>
               ))}
             </select>
           </label>
         )}
         <small>
           {loading
-            ? "Checking available models…"
+            ? "Mirando los modelos"
             : !api
-              ? "Connect to your Mac to change models."
+              ? "Conecta tu Mac para cambiar de modelo."
               : !available
-                ? "Provider unavailable."
-                : "Changes the primary model for " +
+                ? "No responde."
+                : "Cambia el modelo de " +
                   bot.name +
-                  " from the next message. Reasoning applies while the app is open."}
+                  " desde el próximo mensaje. Cuánto piensa se recuerda hasta que cierres la app."}
         </small>
         {error && <small role="alert">{error}</small>}
       </div>
@@ -639,17 +642,18 @@ export function ModelPicker({ w }: { w: Workspace }) {
   const Icon = icons[bot.providerEndpointId || !provider ? "api" : provider];
   return (
     <Popup
-      label="Change model"
-      className="model-trigger"
+      label="Cambiar de modelo"
+      kind="model"
+      above
+      className="tray-item"
       button={
         <>
-          <Icon />
+          <span className="tray-icon"><Icon /></span>
           <span>
             {bot.modelHint ||
-              (bot.providerEndpointId ? "Endpoint" : provider ? providerName[provider] : "Choose model")}
-            {w.effort ? " · " + w.effort : ""}
+              (bot.providerEndpointId ? "Dirección" : provider ? providerName[provider] : "Elegir modelo")}
+            {w.effort ? " · " + say(w.effort) : ""}
           </span>
-          <ChevronDown />
         </>
       }
     >

@@ -11,11 +11,11 @@
 ## How to get to it (user POV)
 
 1. Install Tailscale on the Mac and the iPhone, and sign in to the same network. No terminal command is needed.
-2. On the Mac, open Settings. If remote access is off, choose **Enable remote access & create QR**. If it is ready, choose **Create pairing code**. When Tailscale needs attention, the card says what to do and offers **Check again**.
-3. On the iPhone, open Settings, choose **Scan Mac QR code** and point the camera at the Mac. The code is read by itself, without taking a photo. **Choose a photo** remains as a fallback.
-4. Choose **Request access**, compare the six digits on both screens, then approve on the Mac. **Revoke** ends the access of a device.
+2. On the Mac, open **Ajustes → Conexión con el Mac**. If remote access is off, choose **Permitirlo y crear el código**. If it is ready, choose **Crear código**. When Tailscale needs attention, the card says what to do and offers **Mirar otra vez**.
+3. On the iPhone, open the same panel, choose **Escanear el código del Mac** and point the camera at the Mac. The code is read by itself, without taking a photo. **Elegir una foto** remains as a fallback.
+4. Choose **Pedir acceso**, compare the six digits on both screens, then choose **Es el mismo. Aceptar** on the Mac. **Quitarle el acceso** ends the access of a device.
 
-**Turn off remote access** closes the address, so paired phones cannot connect until it is enabled again. **Enter address manually** takes a `.local` or another `.ts.net` address. It opens by default when the daemon cannot set up Tailscale.
+**Apagar el acceso desde fuera** closes the address, so paired phones cannot connect until it is enabled again. **Escribir la dirección a mano** takes a `.local` or another `.ts.net` address. It opens by default when the daemon cannot set up Tailscale.
 
 ## Invariants
 
@@ -33,7 +33,7 @@
 - Tailscale setup answers `conflict` when the daemon listens beyond loopback or has its own TLS certificate.
 - The Tailscale CLI runs without a shell, for at most 10 seconds. Only the validated hostname and the proxied target, without credentials, reach a response. Messages are fixed.
 - The client creates a QR code for the detected Tailscale address only after the daemon reports `ready`. It checks again when the owner asks for a code.
-- The live scanner uses the platform `BarcodeDetector` when it reads QR codes, and `jsQR` otherwise. Frames stay on the device. The camera stops on a valid code, on **Cancel**, when the app is hidden and when the view closes. Other QR codes only show a hint.
+- The live scanner uses the platform `BarcodeDetector` when it reads QR codes, and `jsQR` otherwise. Frames stay on the device. The camera stops on a valid code, on **Cancelar**, when the app is hidden and when the view closes. Other QR codes only show a hint.
 - Scanning never approves a device. The six digits must still match.
 - The client accepts only HTTPS addresses under `.ts.net` or `.local`. The installed iOS app keeps the token in the Keychain; elsewhere it lasts for the session.
 

@@ -59,6 +59,51 @@ export function rms(frame: Float32Array): number {
   return Math.sqrt(sum / Math.max(1, frame.length));
 }
 
+export const PEAK_SECONDS = 0.1;
+const LOUD = 0.22;
+
+function peaksOf(samples: Float32Array, rate: number): number[] {
+  const size = Math.max(1, Math.round(rate * PEAK_SECONDS));
+  return Array.from({ length: Math.ceil(samples.length / size) }, (_, i) =>
+    Math.min(1, rms(samples.subarray(i * size, (i + 1) * size)) / LOUD));
+}
+
+export interface Waveform {
+  readonly seconds: number;
+  readonly peaks: readonly number[];
+}
+
+export function waveform(samples: Float32Array, rate: number): Waveform {
+  return { seconds: samples.length / rate, peaks: peaksOf(samples, rate) };
+}
+
+/** Length and volume of a 16-bit PCM WAV, or null for any other bytes. */
+export function wavWaveform(wav: Uint8Array): Waveform | null {
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  const tag = (offset: number) => String.fromCharCode(...wav.subarray(offset, offset + 4));
+  if (wav.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  let rate = 0;
+  let channels = 1;
+  let bits = 0;
+  for (let offset = 12; offset + 8 <= wav.byteLength;) {
+    const size = view.getUint32(offset + 4, true);
+    const body = offset + 8;
+    if (tag(offset) === "fmt " && body + 16 <= wav.byteLength) {
+      channels = view.getUint16(body + 2, true);
+      rate = view.getUint32(body + 4, true);
+      bits = view.getUint16(body + 14, true);
+    } else if (tag(offset) === "data") {
+      if (bits !== 16 || !rate || !channels) return null;
+      const frames = Math.floor(Math.min(size, wav.byteLength - body) / (2 * channels));
+      const samples = new Float32Array(frames);
+      for (let i = 0; i < frames; i++) samples[i] = view.getInt16(body + i * 2 * channels, true) / 32768;
+      return waveform(samples, rate);
+    }
+    offset = body + size + (size % 2);
+  }
+  return null;
+}
+
 export interface VadOptions {
   startMs: number;
   endMs: number;

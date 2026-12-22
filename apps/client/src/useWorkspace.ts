@@ -56,16 +56,17 @@ import {
 import { encodeFiles, previewAttachment } from "./attachments.js";
 import { previewControls, previewToday } from "./previewControls.js";
 import { markdownSnippet } from "./ChatMarkdown.js";
+import { roleName } from "./labels.js";
 import { fleet, primary, updateTokens } from "./preview.js";
 
 export const providers = { codex: "Codex", claude: "Claude", antigravity: "Antigravity" };
 
 export function describe(error: unknown) {
   if (error instanceof TypeError || error instanceof DOMException)
-    return "Cannot reach the daemon. Check the URL and retry in Settings.";
+    return "No llego a tu Mac. Revisa la conexión en Ajustes.";
   if (error instanceof Error && error.name === "ZodError")
-    return "Invalid data. Check the fields and daemon version.";
-  return error instanceof Error ? error.message : "Something went wrong. Please retry.";
+    return "Hay datos que no se entienden. Revisa que tu Mac esté actualizado.";
+  return error instanceof Error ? error.message : "Algo ha fallado. Prueba otra vez.";
 }
 
 export function latest(sessions: SessionRecord[], botId: string) {
@@ -79,11 +80,32 @@ export function messageSnippet(message: MessageRecord) {
   return message.content.slice(0, 200);
 }
 
+/** The last thing that somebody said. What tools return is not for a list of chats. */
+export function lastSaid(messages: readonly MessageRecord[]) {
+  return messages.findLast(({ role }) => role === "user" || role === "assistant");
+}
+
 export interface SendOptions {
   files?: File[];
   voice?: VoiceReplyRequest;
   onEvent?: (event: ChatStreamEvent) => void;
   signal?: AbortSignal;
+}
+
+/**
+ * Where a call speaks. The session appears with the first message if the bot had none. Its turns go to
+ * the bot of the call, whatever chat is open, and leave the app free.
+ */
+export interface CallTarget {
+  readonly botId: string;
+  session: SessionRecord | undefined;
+}
+
+export interface CallTurnOptions {
+  voice: VoiceReplyRequest;
+  onEvent: (event: ChatStreamEvent) => void;
+  opened: (session: SessionRecord) => void;
+  signal: AbortSignal;
 }
 
 interface WorkspaceData {
@@ -161,7 +183,7 @@ async function live(api: Daemon, previous: string): Promise<WorkspaceData> {
   const { providers, scheduler } = await api.health();
   const [bots, sessions, approvals] = await Promise.all([api.bots(), api.sessions(), api.approvals()]);
   const selected = bots.find((b) => b.id === previous)?.id ?? bots[0]?.id;
-  if (!selected) throw new Error("No bots registered on this daemon.");
+  if (!selected) throw new Error("Tu Mac no tiene ningún bot.");
   const session = latest(sessions, selected);
   const detail = session && (await api.session(session.id));
   return {
@@ -196,6 +218,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   const [connectionError, setConnectionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [turn, setTurn] = useState<AbortController | null>(null);
+  const [talking, setTalking] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [snippets, setSnippets] = useState(new Map<string, string>());
   const [decidingId, setDeciding] = useState<string | null>(null);
@@ -277,7 +300,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   }, [refreshFiles]);
 
   async function downloadFile(id: string) {
-    if (!api) throw new Error("Connect a daemon to download generated files.");
+    if (!api) throw new Error("Conecta tu Mac para descargar archivos.");
     return api.downloadFile(id);
   }
 
@@ -353,7 +376,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       if (Notification.permission === "granted") new Notification(fresh.title, { tag: fresh.id });
     } catch {
       setNotify(false);
-      setError("Device alerts are unavailable. Findings still appear in Today.");
+      setError("Este aparato no puede avisarte. Lo tienes todo en Hoy.");
     }
   }, [data.today]);
 
@@ -402,7 +425,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       for (const item of visible) {
         if (!active || !item) return;
         const detail = await client.session(item.id).catch(() => null);
-        const message = detail?.messages.at(-1);
+        const message = detail && lastSaid(detail.messages);
         if (active && message) setSnippets((old) => new Map(old).set(item.id, messageSnippet(message)));
       }
     }
@@ -470,7 +493,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       const next = api
         ? await api.createSession(request.botIds, undefined, request.title)
         : {
-            ...localSession(first, request.title ?? "Group chat"),
+            ...localSession(first, request.title ?? "Sala"),
             botIds: request.botIds,
             isGroupChat: true
           };
@@ -508,10 +531,10 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
         ...current,
         session: result.session,
         notice: !compact
-          ? "Context reset · Transcript and memories kept"
+          ? "Contexto vacío. La conversación y la memoria siguen ahí"
           : result.compacted
-            ? "Context compacted"
-            : "No messages to compact"
+            ? "He resumido lo anterior"
+            : "No hay nada que resumir"
       });
     });
   }
@@ -553,7 +576,6 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   function send(
     text: string,
     accepted: () => void,
-    restore: (sessionId: string) => void,
     options: SendOptions = {}
   ) {
     return run(async () => {
@@ -576,9 +598,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
             .sort((a, b) => a.index - b.index)[0]?.bot ?? bot;
         const reply = localMessage(
           sessionId,
-          "I can help with " +
-            speaker.roleTitle.toLowerCase() +
-            ". Connect a daemon in Settings for a live response.",
+          "Soy " + speaker.name + ", de muestra. Conecta tu Mac en Ajustes y te contesto de verdad.",
           speaker.id
         );
         accepted();
@@ -635,7 +655,6 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
           if (!stopped) throw failure;
           return;
         }
-        if (!started) restore(sessionId);
         setData((d) =>
           !d.current || d.current.session.id !== sessionId
             ? d
@@ -648,7 +667,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
                   delta: "",
                   error: stopped ? "" : describe(failure),
                   notice: stopped
-                    ? "Stopped listening — the daemon may still finish this reply and any handoffs."
+                    ? "Has parado. Puede que tu Mac termine igualmente esta respuesta."
                     : d.current.notice
                 }
               }
@@ -659,13 +678,43 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
       }
     });
   }
+  async function callTurn(target: CallTarget, text: string, { voice, onEvent, opened, signal }: CallTurnOptions) {
+    if (!api) throw new Error("Conecta con tu Mac para llamar.");
+    if (!target.session) {
+      const created = await api.createSession([target.botId], signal);
+      target.session = created;
+      opened(created);
+      setData((d) => d.api !== api ? d : {
+        ...d, sessions: replaceSession(d.sessions, created),
+        ...(d.selected === target.botId && !d.current && { current: conversation(created) })
+      });
+    }
+    const { id, botIds } = target.session;
+    const callee = bots.find((item) => item.id === target.botId) ?? bot;
+    let compacted = false;
+    setTalking(id);
+    try {
+      await api.send(id, target.botId, text, (event) => {
+        if (event.type === "compaction_triggered") compacted = true;
+        onEvent(event);
+        receive(id, event);
+      }, signal, botIds, callee.providerEndpointId ? undefined : efforts.get(effortKey(connection.url, callee)), voice);
+      if (compacted) await refreshCompacted(api, id, signal);
+    } catch (failure) {
+      if (!signal.aborted) throw failure;
+      setData((d) => d.current?.session.id !== id ? d :
+        { ...d, current: { ...d.current, mood: "idle", status: "", delta: "" } });
+    } finally {
+      setTalking((old) => old === id ? null : old);
+    }
+  }
   async function decide(
     record: PendingApprovalRecord,
     action: ApprovalUserAction,
     onEvent?: (event: ChatStreamEvent) => void
   ): Promise<"decided" | "stopped"> {
     if (busy || deciding || connecting || !canDecide(record, action))
-      throw new Error("This approval action is unavailable.");
+      throw new Error("Ahora no puedes decidir esto.");
     setDeciding(record.id);
     setError("");
     try {
@@ -693,10 +742,10 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
             setData((d) => d.current?.session.id === record.sessionId ? {
               ...d,
               current: { ...d.current, mood: "idle", delta: "", status: "",
-                error: stopped ? "Stopped. Reload this session to check the result." : "" }
+                error: stopped ? "Parado. Vuelve a cargar el chat para ver cómo quedó." : "" }
             } : d);
             if (stopped) return "stopped";
-            throw new Error("Stream interrupted. Reload this session to check the result.", { cause: failure });
+            throw new Error("Se ha cortado. Vuelve a cargar el chat para ver cómo quedó.", { cause: failure });
           }
           if (!(failure instanceof DaemonError) || failure.status !== 409 ||
             failure.message !== "No paused turn is waiting for this approval.") throw failure;
@@ -713,7 +762,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
         current: d.current?.session.id === record.sessionId
           ? {
               ...d.current,
-              notice: action === "deny" ? "Request denied" : action === "allow_once" ? "Allowed once" : "Always allowed",
+              notice: action === "deny" ? "Denegado" : action === "allow_once" ? "Permitido una vez" : "Permitido siempre",
               mood: d.current.mood === "waiting_approval" ? "idle" : d.current.mood
             }
           : d.current
@@ -726,7 +775,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   async function attachment(id: string) {
     if (api) return api.attachment(id);
     const file = localFiles.current.get(id);
-    if (!file) throw new Error("Preview file unavailable.");
+    if (!file) throw new Error("Ese archivo ya no está en la muestra.");
     return file;
   }
   const autoCharacter = useResolvedCharacter("azusa-auto");
@@ -742,7 +791,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     try {
       saveVideoCharacterSelection(localStorage, id, selection);
     } catch {
-      setError("Character changed for this session. Device storage is unavailable.");
+      setError("El personaje cambia solo por ahora. Este aparato no deja guardarlo.");
     }
   }
   function chooseAvatar(profile: BotProfile, variant: AvatarStyle, portrait: boolean) {
@@ -755,7 +804,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     try {
       saveAvatar(localStorage, profile.id, { variant, portrait, appearance: profile.appearance });
     } catch {
-      setError("Avatar changed for this session. Device storage is unavailable.");
+      setError("El avatar cambia solo por ahora. Este aparato no deja guardarlo.");
     }
   }
   function setPalette(botId: string, character: Character, appearance: RalseiAppearanceConfig) {
@@ -767,7 +816,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     try {
       savePalette(localStorage, botId, character, appearance);
     } catch {
-      setError("Palette changed for this session. Device storage is unavailable.");
+      setError("Los colores cambian solo por ahora. Este aparato no deja guardarlos.");
     }
   }
   function markAppearance(profile: BotProfile, variant?: AvatarStyle): RalseiAppearanceConfig {
@@ -802,7 +851,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     id: string,
     patch: Pick<BotPatch, "provider" | "providerEndpointId" | "modelHint" | "fallbackChain">
   ) {
-    if (!api) throw new Error("Connect to your daemon to save a route.");
+    if (!api) throw new Error("Conecta tu Mac para guardarlo.");
     const saved = await api.patchBot(id, patch);
     setData((d) => (d.api === api ? { ...d, bots: d.bots.map((b) => (b.id === saved.id ? saved : b)) } : d));
   }
@@ -830,10 +879,10 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
   function snippet(b: BotProfile) {
     const item = latest(sessions, b.id);
     if (item && item.id === session?.id) {
-      const message = current?.messages.at(-1);
-      return (message && messageSnippet(message)) || b.roleTitle;
+      const message = current && lastSaid(current.messages);
+      return (message && messageSnippet(message)) || roleName(b.roleTitle);
     }
-    return (item && snippets.get(item.id)) || b.roleTitle;
+    return (item && snippets.get(item.id)) || roleName(b.roleTitle);
   }
   return {
     ...data,
@@ -847,7 +896,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     connectionError,
     error,
     setError,
-    busy: busy || connecting,
+    busy: busy || connecting || (talking !== null && talking === session?.id),
     deciding,
     decidingId,
     select,
@@ -856,6 +905,7 @@ export function useWorkspace(connection: Connection, inspectingApprovals: boolea
     ensureSession: async () => session ?? (await create()).session,
     recordActivity,
     send,
+    callTurn,
     stop: turn ? () => turn.abort() : null,
     decide,
     attachment,

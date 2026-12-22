@@ -123,10 +123,10 @@ export function applyEvent(current: Conversation, event: ChatStreamEvent): Conve
         session: { ...session, activeTokens: event.tokensAfter, compactionCount: event.compactionCount },
         notice:
           (current.notice ? current.notice + " · " : "") +
-          "Context compacted · " +
-          event.tokensBefore.toLocaleString() +
+          "He resumido lo anterior · " +
+          event.tokensBefore.toLocaleString("es", { useGrouping: true }) +
           " → " +
-          event.tokensAfter.toLocaleString() +
+          event.tokensAfter.toLocaleString("es", { useGrouping: true }) +
           " tokens"
       };
     case "tool_result":
@@ -170,7 +170,7 @@ export function applyEvent(current: Conversation, event: ChatStreamEvent): Conve
         delta: "",
         error:
           event.message +
-          (event.code === "provider_error" ? " Check your provider in Settings and try again." : "")
+          (event.code === "provider_error" ? " Revisa el modelo en Ajustes y prueba otra vez." : "")
       };
   }
 }
@@ -216,40 +216,40 @@ function previewTool(sessionId: string, turnId: string, artifact: UiToolArtifact
 }
 
 const launchPlan: UiToolArtifact = {
-  kind: "plan", planId: "launch", title: "Friday’s launch, split across the team",
+  kind: "plan", planId: "launch", title: "El lanzamiento del viernes, repartido",
   steps: [
-    { id: "brief", label: "Review the launch brief", status: "completed", ownerBotId: "azusa" },
-    { id: "timing", label: "Check when readers are online", status: "completed", ownerBotId: "mihari" },
-    { id: "post", label: "Draft the launch post", status: "completed", ownerBotId: "mio" },
-    { id: "channels", label: "Pick the channels", status: "in_progress" },
-    { id: "send", label: "Schedule the announcement", status: "pending" }
+    { id: "brief", label: "Repasar las notas del lanzamiento", status: "completed", ownerBotId: "azusa" },
+    { id: "timing", label: "Ver a qué hora entra la gente", status: "completed", ownerBotId: "mihari" },
+    { id: "post", label: "Escribir el anuncio", status: "completed", ownerBotId: "mio" },
+    { id: "channels", label: "Elegir los canales", status: "in_progress" },
+    { id: "send", label: "Programar el anuncio", status: "pending" }
   ]
 };
 
 const workflow: UiToolArtifact = {
-  kind: "mermaid", diagramType: "flowchart", title: "Launch workflow",
-  code: "flowchart LR\n  A(Brief) --> B(Timing) & C(Copy)\n  B & C --> D(Review)\n  D --> E(Publish)",
-  caption: "Mihari checks timing while Mio drafts the copy."
+  kind: "mermaid", diagramType: "flowchart", title: "Pasos del lanzamiento",
+  code: "flowchart LR\n  A(Idea) --> B(Hora) & C(Texto)\n  B & C --> D(Revisar)\n  D --> E(Publicar)",
+  caption: "Mihari mira la hora mientras Mio escribe el texto."
 };
 
 const channels: Extract<UiToolArtifact, { kind: "choice" }> = {
-  kind: "choice", question: "Which channels should the launch use?", allowMultiple: true,
+  kind: "choice", question: "¿Por dónde lo anunciamos?", allowMultiple: true,
   options: [
-    { key: "A", label: "Blog and changelog" },
-    { key: "B", label: "Social posts" },
-    { key: "C", label: "Newsletter" }
+    { key: "A", label: "Blog y novedades" },
+    { key: "B", label: "Redes" },
+    { key: "C", label: "Boletín" }
   ]
 };
 
 export function sampleConversation() {
   const session = { ...localSession(primary.id, primary.name), activeTokens: initialTokens };
-  const ask = localMessage(session.id, "Plan Friday’s launch with @Mihari and @Mio.");
+  const ask = localMessage(session.id, "Organiza el lanzamiento del viernes con @Mihari y @Mio.");
   const messages = [
     ask,
     previewTool(session.id, ask.turnId, launchPlan),
     previewTool(session.id, ask.turnId, workflow),
     previewTool(session.id, ask.turnId, channels),
-    { ...localMessage(session.id, "I’ll wait for your channel choices before scheduling.", primary.id), turnId: ask.turnId }
+    { ...localMessage(session.id, "Espero a que elijas los canales antes de programarlo.", primary.id), turnId: ask.turnId }
   ];
   const approval: PendingApprovalRecord = {
     id: "sample",
@@ -266,7 +266,7 @@ export function sampleConversation() {
     isProactiveBackground: false,
     isGroupChat: false,
     status: "pending",
-    reason: "Save the launch brief",
+    reason: "Guardar las notas del lanzamiento",
     createdAtIso: session.createdAtIso
   };
   return { thread: conversation(session, messages), approval };
@@ -278,22 +278,22 @@ export function groupRequest(botIds: string[], title: string) {
 
 export function previewGroup() {
   const session = {
-    ...localSession(primary.id, "Launch room"),
+    ...localSession(primary.id, "Sala de lanzamiento"),
     botIds: [primary.id, "mihari", "mio"],
     isGroupChat: true
   };
-  const ask = localMessage(session.id, "Plan Friday’s launch with the team.");
-  const timing = localMessage(session.id, "Our readers are most active at 10 am on Fridays. @Mio, is the copy ready?", "mihari");
-  const copy = localMessage(session.id, "Yes. The headline is “A full day on one charge.”", "mio");
+  const ask = localMessage(session.id, "Organizad el lanzamiento del viernes.");
+  const timing = localMessage(session.id, "Los viernes la gente entra sobre todo a las 10. @Mio, ¿está el texto?", "mihari");
+  const copy = localMessage(session.id, "Sí. El titular es «Un día entero con una carga».", "mio");
   return conversation(session, [
     ask,
     previewTool(session.id, ask.turnId, launchPlan),
     previewTool(session.id, ask.turnId, workflow),
-    { ...localMessage(session.id, "@Mihari, when should we post?", primary.id), turnId: ask.turnId },
-    { ...localMessage(session.id, "@Mihari, Azusa handed this conversation to you.", primary.id),
+    { ...localMessage(session.id, "@Mihari, ¿a qué hora publicamos?", primary.id), turnId: ask.turnId },
+    { ...localMessage(session.id, "@Mihari, Azusa te pasa la conversación.", primary.id),
       role: "handoff", turnId: timing.turnId },
     timing,
-    { ...localMessage(session.id, "@Mio, Mihari handed this conversation to you.", "mihari"),
+    { ...localMessage(session.id, "@Mio, Mihari te pasa la conversación.", "mihari"),
       role: "handoff", turnId: copy.turnId },
     copy,
     { ...previewTool(session.id, copy.turnId, { ...channels, allowMultiple: false }), authorBotId: "mio" }

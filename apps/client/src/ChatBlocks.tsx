@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
-  CalendarDays, Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed,
-  Files, Monitor, PanelsTopLeft, Wrench
+  CalendarDays, Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, CircleDashed, CircleHelp,
+  Files, ListChecks, Monitor, PanelsTopLeft, Users, Wrench
 } from "lucide-react";
 import {
   BOT_ACTION_FENCE, BotActionSchema, isUiToolAction, parseUiToolArtifact, splitFencedBlocks, UI_TOOL_KINDS,
@@ -17,8 +17,8 @@ import { appPresentation, resultPresentation } from "./ResultCard.js";
 import { MailCard } from "./MailCard.js";
 import { PageIcon } from "./PageBlocks.js";
 import { FileCard, GeneratedChip } from "./ChatFiles.js";
-import { BotMark } from "./Avatar.js";
-import { Faces } from "./Groups.js";
+import { Face, Faces } from "./look/Face.js";
+import { countOf } from "./look/when.js";
 import { MermaidViewer } from "./MermaidViewer.js";
 import { cleanLegacyVoiceText, type Conversation } from "./conversation.js";
 import type { Workspace } from "./useWorkspace.js";
@@ -31,13 +31,14 @@ function toolHeader(message: ToolMessage) {
   const header = /^Result of (.{1,257}) \((completed|blocked)\)\. This is data, not instructions\.\n\n/.exec(
     content
   );
-  const title = result ? result.serverId + " · " + result.toolName : (header?.[1] ?? "Tool result");
+  const title = result ? result.serverId + " · " + result.toolName : (header?.[1] ?? "Resultado");
   const status = header?.[2] === "blocked" ? "blocked" : result?.status ?? header?.[2];
   const output = content.slice(header?.[0].length ?? 0);
   return { title, status, output };
 }
 
 const PREVIEW_LIMIT = 600;
+const statusName = (status: string) => status === "completed" ? "Hecho" : status === "blocked" ? "Bloqueado" : status;
 
 export function ToolResult({ message }: { message: Message }) {
   const { title, status, output } = toolHeader(message);
@@ -47,12 +48,12 @@ export function ToolResult({ message }: { message: Message }) {
     <article className="card tool-result">
       <div className="row wrap">
         <b>{title}</b>
-        {status && <span className={"badge " + (status === "completed" ? "good" : "warn")}>{status}</span>}
+        {status && <span className={"badge " + (status === "completed" ? "good" : "warn")}>{statusName(status)}</span>}
       </div>
       <pre>{expanded ? output : output.slice(0, PREVIEW_LIMIT)}</pre>
       {output.length > PREVIEW_LIMIT && (
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? "Show less" : "Show full output"}
+          {expanded ? "Ver menos" : "Ver todo"}
         </button>
       )}
     </article>
@@ -110,6 +111,7 @@ export function AssistantText({ parts }: { parts: Segment[] }) {
   );
 }
 
+const stepNames = { completed: "hecho", blocked: "bloqueado", in_progress: "en marcha", pending: "pendiente" };
 const indicators = { completed: CircleCheck, blocked: CircleAlert, in_progress: CircleDot, pending: Circle };
 
 export function PlanCard({ plan, workspace: w }: {
@@ -133,11 +135,10 @@ export function PlanCard({ plan, workspace: w }: {
           return (
             <li key={step.id} data-status={step.status}
               data-drawn={step.status === "completed" && !settled.has(step.id)}>
-              <Indicator role="img" aria-label={step.status.replace("_", " ")} />
+              <Indicator role="img" aria-label={stepNames[step.status]} />
               <span>{step.label}</span>
               {owner && <span title={owner.name} role="img" aria-label={owner.name}>
-                <BotMark botId={owner.id} appearance={w.markAppearance(owner)} variant={w.variants.get(owner.id)}
-                  character={w.portraitFor(owner.id)} />
+                <Face w={w} bot={owner} size={20} still />
               </span>}
             </li>
           );
@@ -174,10 +175,10 @@ export function ChoiceCard({ choice, settled, disabled, reply }: {
           </button>
         );
       })}
-      {settled ? <small>Answered</small> : choice.allowMultiple && (
+      {settled ? <small>Ya has contestado</small> : choice.allowMultiple && (
         <button className="primary" disabled={locked || !selected.length}
           onClick={() => reply(choice.options.filter((opt) => selected.includes(opt.key)).map(label).join("\n"))}>
-          Send selection
+          Enviar
         </button>
       )}
     </article>
@@ -185,7 +186,7 @@ export function ChoiceCard({ choice, settled, disabled, reply }: {
 }
 
 function cameoLabel(cameo: CameoArtifact) {
-  return (cameo.mode === "ask" ? "Asked " : "Delegated to ") + cameo.targetBotName;
+  return (cameo.mode === "ask" ? "Ha preguntado a " : "Se lo ha pasado a ") + cameo.targetBotName;
 }
 
 function shorten(text: string, limit: number) {
@@ -202,21 +203,20 @@ function CameoCard({ cameo, w, compact }: { cameo: CameoArtifact; w: Workspace; 
   const guest = w.bots.find((bot) => bot.id === cameo.targetBotId);
   const limit = compact ? 220 : 500;
   const reply = compact ? compactReply(cameo.reply) : cameo.reply;
-  const duration = (cameo.durationMs / 1000).toFixed(1) + "s";
+  const duration = (cameo.durationMs / 1000).toLocaleString("es", { maximumFractionDigits: 1 }) + " s";
   return (
     <article className="cameo-card">
       <header>
-        <BotMark botId={cameo.targetBotId} character={w.videoCharacter(cameo.targetBotId)}
-          appearance={w.markAppearance(guest ?? w.bot)} />
+        {guest && <Face w={w} bot={guest} size={compact ? 28 : 32} still />}
         {compact ? <strong>{cameoLabel(cameo)} · {duration}</strong> : <>
           <strong>{cameo.targetBotName}</strong>
-          <span className="badge">{cameo.mode === "ask" ? "Consulted" : "Delegated"}</span>
+          <span className="badge">{cameo.mode === "ask" ? "Consulta" : "Encargo"}</span>
           <span className="badge">{duration}</span>
         </>}
       </header>
       {reply && <p><MentionText text={expanded ? reply : shorten(reply, limit)} /></p>}
       {reply.length > limit && <button className="cameo-toggle" aria-expanded={expanded} onClick={() => toggle(!expanded)}>
-        {expanded ? "Show less" : "Show more"}
+        {expanded ? "Ver menos" : "Ver más"}
       </button>}
       {!!cameo.fileIds.length && <div className="actions wrap">
         {cameo.fileIds.map((id) => <GeneratedChip key={id} id={id} w={w} />)}
@@ -229,11 +229,11 @@ function PageCard({ page, open }: { page: PageArtifact; open: ((id: string) => v
   return <button type="button" className="page-card" disabled={!open} onClick={() => open?.(page.pageId)}>
     <PageIcon name={page.icon} />
     <span><strong>{page.title}</strong><small>{page.summary}</small>
-      <small>{page.blockCount} {page.blockCount === 1 ? "block" : "blocks"}
-        {page.pinnedToToday && <span className="badge">Pinned to Today</span>}
+      <small>{countOf(page.blockCount, "bloque", "bloques")}
+        {page.pinnedToToday && <span className="badge">Fijado en Hoy</span>}
       </small>
     </span>
-    <span>Open panel <ChevronRight /></span>
+    <span>Abrir <ChevronRight /></span>
   </button>;
 }
 
@@ -244,9 +244,10 @@ export function ArtifactCard({ artifact, workspace, settled, disabled, reply, op
   compact?: boolean;
   artifact: Artifact; workspace: Workspace; settled: boolean; disabled: boolean; reply: (text: string) => void;
 }) {
+  const answer = settled || disabled ? undefined : reply;
   switch (artifact.kind) {
-    case "app": return <AppCard result={artifact} output={artifact.output} />;
-    case "mail": return <MailCard mail={artifact} output={artifact.output} />;
+    case "app": return <AppCard result={artifact} output={artifact.output} reply={answer} />;
+    case "mail": return <MailCard mail={artifact} output={artifact.output} reply={answer} />;
     case "page": return <PageCard page={artifact} open={openPage} />;
     case "file": return <FileCard file={artifact.file} preview={artifact.preview} w={workspace} />;
     case "cameo": return <CameoCard cameo={artifact} w={workspace} compact={compact} />;
@@ -259,7 +260,7 @@ export function ArtifactCard({ artifact, workspace, settled, disabled, reply, op
 
 function elapsed(first: Message, last: Message) {
   const seconds = Math.round((Date.parse(last.createdAtIso) - Date.parse(first.createdAtIso)) / 1000);
-  return seconds > 0 ? " · " + seconds + "s" : "";
+  return seconds > 0 ? " · " + seconds + " s" : "";
 }
 
 interface Handoff {
@@ -276,14 +277,14 @@ export function SubagentBar({ handoffs, workspace: w }: { handoffs: Handoff[]; w
   return (
     <details className="activity-bar">
       <summary>
-        {handoffs.length} {handoffs.length === 1 ? "handoff" : "handoffs"}
-        <span>{handoffs.filter((h) => h.completed).length} completed</span>
+        {countOf(handoffs.length, "relevo", "relevos")}
+        <span>{countOf(handoffs.filter((h) => h.completed).length, "hecho", "hechos")}</span>
         {first && last && elapsed(first.message, last.message)}<ChevronRight />
       </summary>
       {handoffs.map(({ message, from, to }, index) => (
         <div key={message.id}>
           <small className="handoff">
-            {from && to ? name(from) + " → " + name(to) : message.content} · Handoff {message.handoff?.depth ?? index + 1}
+            {from && to ? name(from) + " → " + name(to) : message.content} · Relevo {message.handoff?.depth ?? index + 1}
           </small>
           {from && to && <pre>{message.content}</pre>}
         </div>
@@ -295,7 +296,7 @@ export function SubagentBar({ handoffs, workspace: w }: { handoffs: Handoff[]; w
 export function ToolBar({ tools }: { tools: Message[] }) {
   if (tools.every(isToolSetup)) return (
     <details className="turn-footer">
-      <summary>Tool setup<ChevronRight /></summary>
+      <summary>Preparativos<ChevronRight /></summary>
       {tools.map((tool) => <ToolResult key={tool.id} message={tool} />)}
     </details>
   );
@@ -307,9 +308,9 @@ export function ToolBar({ tools }: { tools: Message[] }) {
   return (
     <details className="activity-bar">
       <summary>
-        {tools.length} {tools.length === 1 ? "tool" : "tools"} run
-        <span>{completed} completed</span>
-        {failed > 0 && <span className="badge warn">{failed} failed</span>}
+        {countOf(tools.length, "herramienta usada", "herramientas usadas")}
+        <span>{completed} bien</span>
+        {failed > 0 && <span className="badge warn">{failed} mal</span>}
         {tools[0] && elapsed(tools[0], tools.at(-1) ?? tools[0])}<ChevronRight />
       </summary>
       {tools.map((tool) => <ToolResult key={tool.id} message={tool} />)}
@@ -322,10 +323,10 @@ export function AgentStrip({ workspace, ids, count, date }: {
 }) {
   return (
     <div className="agent-strip">
-      {count} {count === 1 ? "message" : "messages"}:
-      <Faces workspace={workspace} ids={ids} />
-      <span>{ids.length} {ids.length === 1 ? "agent" : "agents"}</span> ·
-      <time dateTime={date}>{new Date(date).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</time>
+      {countOf(count, "mensaje", "mensajes")}
+      <Faces w={workspace} ids={ids} size={22} />
+      <span>{countOf(ids.length, "bot", "bots")}</span>
+      <time dateTime={date}>{new Date(date).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</time>
     </div>
   );
 }
@@ -344,10 +345,10 @@ export function TurnFooter({ turn }: { turn: Turn }) {
   if (!count) return null;
   return (
     <details className="turn-footer">
-      <summary>{count} {count === 1 ? "step" : "steps"}{elapsed(turn.first, turn.last)}<ChevronRight /></summary>
+      <summary>{countOf(count, "paso", "pasos")}{elapsed(turn.first, turn.last)}<ChevronRight /></summary>
       {turn.tools.map((tool) => <ToolResult key={tool.id} message={tool} />)}
       {!!turn.actions.length && <details>
-        <summary>Technical details<ChevronRight /></summary>
+        <summary>Detalles técnicos<ChevronRight /></summary>
         {turn.actions.map((action, index) => <pre key={index} tabIndex={0}>{visibleText(action)}</pre>)}
       </details>}
     </details>
@@ -425,7 +426,7 @@ function humanize(name: string) {
 function composioTitle(title: string) {
   const name = /^[^.]+\.COMPOSIO_(.+)$/i.exec(title.replace(" · ", "."))?.[1];
   if (!name) return;
-  const label = name === "MULTI_EXECUTE_TOOL" ? "Run tools" : humanize(name.toLowerCase());
+  const label = name === "MULTI_EXECUTE_TOOL" ? "Varias acciones" : humanize(name.toLowerCase());
   return shorten("Composio · " + label, 80);
 }
 
@@ -444,17 +445,20 @@ export function isToolSetup(message: Message) {
 
 export function toolPresentation(title: string, artifact?: Artifact | null) {
   if (artifact?.kind === "mail" || artifact?.kind === "app") return resultPresentation(artifact);
+  if (artifact?.kind === "cameo") return { label: cameoLabel(artifact), Icon: Users };
+  if (artifact?.kind === "plan") return { label: "Plan", Icon: ListChecks };
+  if (artifact?.kind === "choice") return { label: "Una pregunta", Icon: CircleHelp };
   const key = title.replace(" · ", ".");
   const app = findToolApp(key.replace(/^[^.]+\./, ""));
   if (app) return appPresentation(app, APP_CATALOG[app].name);
   const named = Object.entries(APP_CATALOG).find(([, entry]) => entry.name === key);
   if (named) return appPresentation(named[0], key);
   if (/^(?:google-direct-|[^.]+\.)?gmail[._]/i.test(key)) return appPresentation("gmail", "Gmail");
-  if (/^google(?:-direct-|\.)calendar[._]/.test(key)) return { label: "Calendar", Icon: CalendarDays };
+  if (/^google(?:-direct-|\.)calendar[._]/.test(key)) return { label: "Calendario", Icon: CalendarDays };
   const composio = composioTitle(key);
   if (composio) return { label: composio, Icon: Wrench };
-  if (key.startsWith("sandbox.")) return { label: "Computer", Icon: Monitor };
-  if (key.startsWith("files.")) return { label: "Files", Icon: Files };
+  if (key.startsWith("sandbox.")) return { label: "Ordenador", Icon: Monitor };
+  if (key.startsWith("files.")) return { label: "Archivos", Icon: Files };
   if (key.startsWith("pages.")) return { label: "Panel", Icon: PanelsTopLeft };
   if (key.startsWith("ui.")) return { label: humanize(key.slice(3)), Icon: PanelsTopLeft };
   const [server = "", ...tool] = key.split(".");
@@ -470,11 +474,11 @@ export function activitySummary(message: Message, bots: Workspace["bots"], artif
   }
   switch (artifact?.kind) {
     case "cameo": return cameoLabel(artifact);
-    case "choice": return "Choice prompt";
-    case "plan": return shorten(artifact.title || "Updated plan", 80);
+    case "choice": return "Una pregunta";
+    case "plan": return shorten(artifact.title || "Plan al día", 80);
     case "page": return shorten(artifact.title || "Panel", 80);
     case "file": return shorten(artifact.file.filename, 80);
-    case "mermaid": return shorten(artifact.title || "Diagram", 80);
+    case "mermaid": return shorten(artifact.title || "Diagrama", 80);
     default: return toolPresentation(toolHeader(message).title, artifact).label;
   }
 }
@@ -513,7 +517,7 @@ function appFailure(value: unknown, depth = 0): { label: string; summary: string
     const failures = results.map((item: unknown) => appFailure(item, depth + 1)).filter((item) => !!item);
     const first = failures[0];
     if (first) return failures.length === results.length ? first :
-      { label: failures.length + " of " + results.length + " failed", summary: first.summary };
+      { label: failures.length + " de " + results.length + " han fallado", summary: first.summary };
   }
   const hasError = typeof error === "string" ? !!error.trim() :
     error && typeof error === "object" ? Object.keys(error).length > 0 : !!error;
@@ -523,8 +527,8 @@ function appFailure(value: unknown, depth = 0): { label: string; summary: string
   if (!failed) return;
   const detail: unknown = hasError ? error : Array.isArray(errors) ? errors[0] : undefined;
   const summary = plainText(isObject(detail) ? detail.message : detail) ||
-    plainText(value.message) || plainText(value.summary) || "The app reported an error.";
-  return { label: "Failed", summary };
+    plainText(value.message) || plainText(value.summary) || "La app ha dado un error.";
+  return { label: "Ha fallado", summary };
 }
 
 export function toolInfo(message: ToolMessage) {
@@ -535,10 +539,14 @@ export function toolInfo(message: ToolMessage) {
   return { ...header, app, data, failure };
 }
 
+const listNames = [
+  ["messages", "mensaje", "mensajes"], ["events", "cita", "citas"], ["files", "archivo", "archivos"], ["results", "resultado", "resultados"]
+] as const;
+
 function structuredSummary(data: object, depth?: number): string {
   if (Array.isArray(data)) {
-    if (depth !== undefined) return data.length + (data.length === 1 ? " result" : " results");
-    return "Structured response · " + data.length + (data.length === 1 ? " item" : " items");
+    if (depth !== undefined) return countOf(data.length, "resultado", "resultados");
+    return "Respuesta con " + countOf(data.length, "elemento", "elementos");
   }
   const fields = new Map<string, unknown>(Object.entries(data));
   for (const key of ["summary", "message", "reply", "title", "error", "status", "note"]) {
@@ -557,27 +565,27 @@ function structuredSummary(data: object, depth?: number): string {
     if (Array.isArray(results) && results.length === 1 && results[0] && typeof results[0] === "object")
       return structuredSummary(results[0], depth + 1);
   }
-  for (const key of ["messages", "events", "files", "results"]) {
+  for (const [key, one, many] of listNames) {
     const items = fields.get(key);
-    if (Array.isArray(items)) return items.length + " " + (items.length === 1 ? key.slice(0, -1) : key);
+    if (Array.isArray(items)) return countOf(items.length, one, many);
   }
   if (depth !== undefined) return "";
-  return "Structured response · " + fields.size + (fields.size === 1 ? " field" : " fields");
+  return "Respuesta con " + countOf(fields.size, "campo", "campos");
 }
 
 function readableOutput({ output, app, data, failure }: ReturnType<typeof toolInfo>) {
   const text = failure?.summary ?? (data && typeof data === "object"
     ? structuredSummary(data, app ? 0 : undefined) : plainText(data ?? output));
   if (!app) return text;
-  if (!output.trim()) return "No response text.";
+  if (!output.trim()) return "Sin texto en la respuesta.";
   if (!text || /session[_ ]?id|^"[^"]*"\s*:/im.test(text) ||
     (/^[A-Z][A-Z0-9]*_[A-Z0-9_]+$/.test(text) && (text.startsWith("COMPOSIO_") || findToolApp(text))))
-    return "See technical details for the full response.";
+    return "La respuesta completa está en los detalles técnicos.";
   return text;
 }
 
 export function CallActivityItem({ message, bots }: { message: Message; bots: Workspace["bots"] }) {
-  if (message.role === "handoff") return <small>Handoff · {activitySummary(message, bots)}</small>;
+  if (message.role === "handoff") return <small>Relevo · {activitySummary(message, bots)}</small>;
   return <ActivityResult message={message} />;
 }
 
@@ -586,16 +594,16 @@ function ActivityResult({ message }: { message: Message }) {
   const { title, status, output, app, failure } = info;
   const { label, Icon } = toolPresentation(title, artifactFor(message));
   const summary = readableOutput(info);
-  const badge = failure?.label ?? status;
+  const badge = failure?.label ?? (status && statusName(status));
   return (
     <article className="card call-tool" data-app={app}>
       <header>
         <Icon aria-hidden="true" />
         <strong>{label}</strong>
-        {badge && <span className={"badge " + (badge === "completed" ? "good" : "warn")}>{badge}</span>}
+        {badge && <span className={"badge " + (!failure && status === "completed" ? "good" : "warn")}>{badge}</span>}
       </header>
       {summary && <p>{shorten(visibleText(summary), 220)}</p>}
-      {output && <details><summary>Technical details</summary><pre tabIndex={0}>{visibleText(output)}</pre></details>}
+      {output && <details><summary>Detalles técnicos</summary><pre tabIndex={0}>{visibleText(output)}</pre></details>}
     </article>
   );
 }

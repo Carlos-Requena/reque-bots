@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import { Download, FileText, MessageCirclePlus, Paperclip, Plus, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Download, FileText, X } from "lucide-react";
 import { MAX_GENERATED_FILE_PREVIEW_CHARS, type GeneratedFileRecord, type MessageAttachment } from "@requena-bots/shared";
 import { Confirm } from "./Controls.js";
-import { fileTypes, validateFiles } from "./attachments.js";
+import { longWhen } from "./look/when.js";
 import { describe, type Workspace } from "./useWorkspace.js";
 
 function size(bytes: number) {
@@ -36,9 +36,9 @@ function DownloadButton({ w, id, name, attachment, chip, label }: {
   }
   return (
     <button type="button" className={chip !== undefined ? "file-chip" : label ? "pill" : "icon"}
-      aria-label={"Download " + name} title={"Download " + name} onClick={download} disabled={loading}>
+      aria-label={"Descargar " + name} title={"Descargar " + name} onClick={download} disabled={loading}>
       {chip !== undefined && <><FileText /><span>{name}{chip > 0 && <small>{size(chip)}</small>}</span></>}
-      <Download />{label && "Download"}
+      <Download />{label && "Descargar"}
     </button>
   );
 }
@@ -84,24 +84,24 @@ export function FileCard({ file, w, preview }: { file: GeneratedFileRecord; w: W
   return (
     <article className="file-card">
       <div className="file-summary">
-        <button type="button" className="file-open" aria-label={"Preview " + file.filename}
+        <button type="button" className="file-open" aria-label={"Ver " + file.filename}
           aria-expanded={open} onClick={() => toggle(!open)}>
           <span className="file-format">{file.format.toUpperCase()}</span>
           <span><strong>{file.title}</strong><small>{file.filename} · {size(file.sizeBytes)}</small>
-            {gallery && <time dateTime={file.createdAtIso}>{new Date(file.createdAtIso).toLocaleString()}</time>}
+            {gallery && <time dateTime={file.createdAtIso}>{longWhen(file.createdAtIso)}</time>}
           </span>
-          {gallery && <span className="file-toggle">{open ? "Close" : "Preview"}</span>}
+          {gallery && <span className="file-toggle">{open ? "Cerrar" : "Ver"}</span>}
         </button>
         <DownloadButton id={file.id} name={file.filename} w={w} />
         {gallery && <Confirm onConfirm={() => void w.deleteFile(file.id)} />}
       </div>
       {open && <section className="file-excerpt">
-        <small>{author} · {file.mimeType} · {file.sizeBytes.toLocaleString()} bytes</small>
+        <small>{author} · {file.mimeType} · {file.sizeBytes.toLocaleString("es")} bytes</small>
         {error ? <small role="alert">{error}</small> : content === undefined ?
-          <small role="status">Loading preview…</small> :
-          <pre>{content || "No text preview available."}</pre>}
+          <small role="status">Abriendo</small> :
+          <pre>{content || "No hay texto que enseñar."}</pre>}
         <div className="row">
-          <button className="pill" onClick={() => toggle(false)}>Close preview</button>
+          <button className="pill" onClick={() => toggle(false)}>Cerrar</button>
           <DownloadButton id={file.id} name={file.filename} w={w} label />
         </div>
       </section>}
@@ -118,59 +118,9 @@ export function FilePreview({ file, remove, disabled }: { file: File; remove: ()
     return () => URL.revokeObjectURL(src);
   }, [file]);
   return (
-    <button className="file-chip" aria-label={"Remove " + file.name} onClick={remove} disabled={disabled}>
+    <button type="button" className="file-chip" aria-label={"Quitar " + file.name} onClick={remove} disabled={disabled}>
       {url ? <img src={url} alt="" /> : <FileText />}
       <span>{file.name}<small>{size(file.size)}</small></span><X />
     </button>
-  );
-}
-
-export function AddMenu({ files, change, w, disabled }: {
-  files: File[]; change: (files: File[]) => void; w: Workspace; disabled: boolean;
-}) {
-  const input = useRef<HTMLInputElement>(null);
-  const [open, toggle] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    function outside(event: PointerEvent) {
-      if (event.target instanceof Node && !menu.current?.contains(event.target)) toggle(false);
-    }
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
-  }, [open]);
-  return (
-    <div ref={menu} className="add-menu" onBlur={(event) => {
-      if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) toggle(false);
-    }} onKeyDown={(event) => {
-      if (event.key === "Escape") {
-        toggle(false);
-        trigger.current?.focus();
-      }
-    }}>
-      <input type="file" hidden multiple ref={input} accept={fileTypes} aria-label="Choose attachments"
-        onChange={(event) => {
-          const next = [...files, ...Array.from(event.target.files ?? [])];
-          event.target.value = "";
-          try {
-            validateFiles(next);
-            change(next);
-            w.setError("");
-          } catch (error) {
-            w.setError(describe(error));
-          }
-        }} />
-      <button type="button" ref={trigger} className="icon" aria-label="Add to chat" aria-expanded={open}
-        disabled={disabled} onClick={() => toggle(!open)}><Plus /></button>
-      {open && <div className="add-options">
-        <button type="button" onClick={() => { toggle(false); input.current?.click(); }}>
-          <Paperclip /> Attach photo or PDF
-        </button>
-        <button type="button" onClick={() => { toggle(false); void w.context("new"); }}>
-          <MessageCirclePlus /> New chat
-        </button>
-      </div>}
-    </div>
   );
 }

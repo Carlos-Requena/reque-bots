@@ -1,253 +1,66 @@
-import { Quota } from "./ChatControls.js";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
-  BookOpen, CalendarDays, ChevronRight, ChevronLeft, PanelsTopLeft, Plug, LibraryBig, Radar,
-  Square, ClipboardList, Gauge, Monitor, Plus, Settings as Gear, ShieldCheck, X, UserRound,
-  Webhook, LockKeyhole, Users, MessageCircle, Phone, ScanFace, SlidersHorizontal, PanelLeftClose, PanelLeftOpen
-} from "lucide-react";
-import { Companion, Presence, useCollapsedPreference, useScreen } from "./Companion.js";
-import { BotMark } from "./Avatar.js";
-import { Approval, Chat, type Panel } from "./Chat.js";
-import { Audit, Context, Memory, Online, Settings } from "./Inspectors.js";
-import { Faces, NewGroup } from "./Groups.js";
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode
+} from "react";
+import { ChevronLeft, LayoutDashboard, MessageCircle, PanelLeftClose, PanelLeftOpen, Square, Sun, X } from "lucide-react";
+import { Chat } from "./Chat.js";
+import { useCollapsedPreference, useScreen } from "./useScreen.js";
 import { Computer, Proactivity } from "./Computer.js";
-import { AdvancedPlugins, Hooks, Vault } from "./Plugins.js";
-import { Library, TeamSkills } from "./Library.js";
-import { Today } from "./Today.js";
-import { Panels } from "./Pages.js";
 import { TokenNotice } from "./Controls.js";
-import { UpdateNotice } from "./UpdatesCard.js";
+import { Directo, type CallSeat } from "./Directo.js";
+import { Approval } from "./Permission.js";
+import { NewGroup } from "./Groups.js";
+import { Home, type Place } from "./Home.js";
+import { Audit, Connect, Context, Memory, Online } from "./Inspectors.js";
+import { Library, TeamSkills } from "./Library.js";
+import { Automations } from "./Automations.js";
+import { Menu, PANELS, type Panel } from "./Menu.js";
+import { Panels } from "./Pages.js";
+import { AdvancedPlugins, Hooks, Plugins, Vault } from "./Plugins.js";
+import { Providers, Routing } from "./Providers.js";
 import { Studio } from "./Studio.js";
-import { VoiceCall } from "./VoiceCall.js";
+import { Today } from "./Today.js";
+import { UpdatesCard } from "./UpdatesCard.js";
+import { Doll, dollOf, roleOf, ROOM_ROLE } from "./look/cast.js";
+import { Face, Faces } from "./look/Face.js";
+import { Island } from "./look/Island.js";
+import { Leaves } from "./look/Leaves.js";
+import { Siesta } from "./look/Siesta.js";
+import { Stack } from "./look/Stack.js";
+import { TabBar, type TabItem } from "./look/TabBar.js";
+import { useDesk } from "./useDesk.js";
 import { useDialog } from "./useDialog.js";
+import { useNotices } from "./useNotices.js";
+import { useTea } from "./useTea.js";
+import { useUnseen } from "./useUnseen.js";
 import { readConnection, readTheme, resolveTheme, saveConnection, type Theme } from "./preferences.js";
-import { messageSnippet, preferenceStorage, useWorkspace, type Workspace } from "./useWorkspace.js";
+import { preferenceStorage, useWorkspace, type Workspace } from "./useWorkspace.js";
 import { tokenPrompt, type Connection } from "./daemonClient.js";
 
-const management = [
-  ["Computer", Monitor, Computer],
-  ["Plugins & Security", Plug, AdvancedPlugins],
-  ["Skills & Routines", LibraryBig, Library],
-  ["Hooks", Webhook, Hooks],
-  ["Vault", LockKeyhole, Vault],
-  ["Team scope", Users, TeamSkills],
-  ["Proactivity", Radar, Proactivity]
-] as const;
-
-const tools = [
-  ...management,
-  ["Studio", UserRound],
-  ["Context window", Gauge],
-  ["Memory", BookOpen],
-  ["Approvals", ShieldCheck],
-  ["Audit log", ClipboardList],
-  ["Avatar Debug", ScanFace]
-] as const;
+const PLACES = ["Equipo", "Hoy", "Paneles"] as const;
+type Page = (typeof PLACES)[number];
 
 function subscribeVisibility(callback: () => void) {
   document.addEventListener("visibilitychange", callback);
   return () => document.removeEventListener("visibilitychange", callback);
 }
 
-function Drawer({
-  label,
-  close,
-  children,
-  back,
-  stop,
-  swapped
-}: {
-  label: string;
-  close: () => void;
-  children: ReactNode;
-  back: (() => void) | null;
-  stop: Workspace["stop"];
-  swapped: boolean;
+function Drawer({ label, close, children, back, stop, swapped }: {
+  label: string; close: () => void; children: ReactNode; back: (() => void) | null; stop: Workspace["stop"]; swapped: boolean;
 }) {
   const [ref, dismiss] = useDialog(close);
   return (
-    <dialog
-      tabIndex={-1}
-      ref={ref}
-      aria-label={label}
-      data-swapped={swapped}
-      onCancel={dismiss}
-      onClick={(e) => {
-        if (e.target === ref.current) dismiss();
-      }}
-    >
+    <dialog tabIndex={-1} ref={ref} aria-label={label} data-swapped={swapped} onCancel={dismiss}
+      onClick={(event) => { if (event.target === ref.current) dismiss(); }}>
       <div className="sheet">
         <div className="row sheet-head">
-          {back && (
-            <button className="icon" title="Back to Settings" onClick={back}>
-              <ChevronLeft />
-            </button>
-          )}
+          {back && <button type="button" className="round" title="Volver a Ajustes" aria-label="Volver a Ajustes" onClick={back}><ChevronLeft /></button>}
           <h2>{label}</h2>
-          {stop && (
-            <button type="button" className="stop" onClick={stop}>
-              <Square />
-              Stop
-            </button>
-          )}
-          <button className="icon" title="Close" onClick={dismiss}>
-            <X />
-          </button>
+          {stop && <button type="button" className="stop" onClick={stop}><Square />Parar</button>}
+          <button type="button" className="round" title="Cerrar" aria-label="Cerrar" onClick={dismiss}><X /></button>
         </div>
         {children}
       </div>
     </dialog>
-  );
-}
-
-const tabs = [["Chat", MessageCircle], ["Today", CalendarDays], ["Panels", PanelsTopLeft]] as const;
-type View = (typeof tabs)[number][0];
-
-interface Navigation {
-  w: Workspace;
-  view: View;
-  go: (view: View) => void;
-  open: (panel: Panel) => void;
-}
-
-function NavigationBar({ w, view, go, mobile }: Navigation & { mobile: boolean }) {
-  const unread = w.today?.unreadNotifications ?? 0;
-  const count = unread || w.approvals.length;
-  return (
-    <nav className={mobile ? "tab-bar" : "daily-nav"} aria-label="Main">
-      {tabs.map(([name, Icon]) => (mobile || name !== "Chat") && (
-        <button key={name} aria-current={view === name ? "page" : undefined} onClick={() => go(name)}>
-          <Icon />{name}
-          {name === "Today" && count > 0 && <span aria-label={count + (unread ? " unread" : " pending")}>{count}</span>}
-        </button>
-      ))}
-    </nav>
-  );
-}
-
-function Agents({ w, view, go, open, quick = false }: Navigation & { quick?: boolean }) {
-  return (
-    <div className={quick ? "quick-agents" : "agents"}>
-      {w.bots.map((bot) => {
-        const active = w.selected === bot.id && !w.session?.isGroupChat;
-        const portrait = <BotMark appearance={w.markAppearance(bot)} character={w.portraitFor(bot.id)}
-          variant={w.variants.get(bot.id)} botId={bot.id}
-          mood={active ? w.mood : w.approvals.some((a) => a.botId === bot.id) ? "waiting_approval" : "idle"} />;
-        async function visit(call = false) {
-          if (!active && !await w.select(bot.id)) return;
-          go("Chat");
-          if (call) open("Call");
-        }
-        if (quick) return <article className="quick-agent" key={bot.id}>
-          <div className="actions">{portrait}<div><b>{bot.name}</b><small>{bot.roleTitle}</small></div></div>
-          <Presence w={w} id={bot.id} />
-          <div className="actions">
-            <button className="pill" disabled={w.busy && !active} onClick={() => visit()}><MessageCircle />Chat</button>
-            <button className="pill" disabled={w.busy} onClick={() => visit(true)}><Phone />Call</button>
-          </div>
-        </article>;
-        return (
-          <button className="contact" key={bot.id}
-            aria-pressed={active && view === "Chat"} disabled={w.busy && !active} onClick={() => visit()}>
-            <span className="contact-mark" data-busy={w.selected === bot.id && (w.mood === "working" || w.mood === "thinking")}>
-              {portrait}
-            </span>
-            <span><b>{bot.name}</b><small>{w.snippet(bot)}</small></span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function Roster(props: Navigation) {
-  const { w, open, go, view } = props;
-  return (
-    <div className="roster">
-      <div className="row roster-title">
-        <h3>Agents</h3>
-        <button disabled={w.busy} onClick={() => open("Create New Bot")}><Plus />New bot</button>
-      </div>
-      <Agents {...props} />
-      <div className="row roster-title">
-        <h3>Rooms</h3>
-        <button disabled={w.busy} onClick={() => open("New group")}><Plus />New group</button>
-      </div>
-      {w.sessions.filter((item) => item.isGroupChat).map((room) => {
-        const active = w.session?.id === room.id;
-        const last = active && w.current?.messages.at(-1);
-        return (
-          <button key={room.id} className="contact" aria-pressed={active && view === "Chat"}
-            disabled={w.busy && !active} onClick={async () => {
-              if (active || await w.select(room.botIds[0] ?? w.selected, room)) go("Chat");
-            }}>
-            <Faces workspace={w} ids={room.botIds} />
-            <span><b>{room.title}</b><small>
-              {(last ? messageSnippet(last) : w.snippets.get(room.id)) ??
-                room.botIds.map((id) => w.bots.find((bot) => bot.id === id)?.name ?? id).join(", ")}
-            </small></span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function Sidebar(props: Navigation & { collapsed: boolean }) {
-  const { w, open } = props;
-  const [width, resize] = useState(276);
-  if (props.collapsed) return null;
-  function adjust(n: number) {
-    resize(Math.min(460, Math.max(252, n)));
-  }
-  return (
-    <aside className="sidebar" style={{ width }}>
-      <NavigationBar {...props} mobile={false} />
-      <Roster {...props} />
-      <footer>
-        <button className="account" onClick={() => open("Settings")}><Gear /> Settings</button>
-        <div className="account-status">
-          <Quota key={JSON.stringify([w.bot.id, w.bot.provider, w.bot.providerEndpointId])} w={w} />
-          <button className="connection" title={w.connectionError || "Connection settings"} onClick={() => open("Settings")}>
-            <i className={w.api && !w.connectionError ? "online" : ""} />
-            {w.connecting ? "Connecting" : !w.api ? "Preview" : w.connectionError ? "Offline" : "Live"}
-          </button>
-        </div>
-      </footer>
-      <div className="resize" role="separator" aria-orientation="vertical" aria-label="Sidebar width"
-        tabIndex={0} aria-valuenow={width} aria-valuemin={252} aria-valuemax={460}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowRight") adjust(width + 12);
-          if (e.key === "ArrowLeft") adjust(width - 12);
-        }}
-        onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-        onPointerMove={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) adjust(e.clientX);
-        }} />
-    </aside>
-  );
-}
-
-function Daily(props: Navigation & { pageId: string; openPage: (id: string) => void; sidebarToggle: ReactNode }) {
-  const { w, open, view, go } = props;
-  const today = view === "Today";
-  return (
-    <main className="daily">
-      <div className="daily-content">
-        <div className="row">
-          {props.sidebarToggle}
-          <div className="daily-title">
-            {today && <small>{new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</small>}
-            <h1>{view}</h1>
-          </div>
-          {w.stop && <button className="stop" onClick={w.stop}><Square />Stop</button>}
-          <button className="icon" aria-label="Settings" onClick={() => open("Settings")}><Gear /></button>
-        </div>
-        {today ? <Today w={w} openPage={props.openPage} browse={() => go("Panels")}
-          agents={<section><h2>Active agents</h2><Agents {...props} quick /></section>} /> :
-          <Panels initialPageId={props.pageId} w={w} settings={() => open("Settings")} />}
-      </div>
-    </main>
   );
 }
 
@@ -265,6 +78,55 @@ function forBot(w: Workspace, id: string | undefined): Workspace {
   };
 }
 
+const MANAGED: Partial<Record<Panel, typeof Computer>> = {
+  "Computer": Computer, "Plugins & Security": AdvancedPlugins, "Skills & Routines": Library, "Hooks": Hooks,
+  "Vault": Vault, "Team scope": TeamSkills, "Proactivity": Proactivity, "Automations": Automations,
+  "Apps": Plugins, "Models": Providers, "Fallback": Routing
+};
+const TOP_PANELS: readonly Panel[] = ["Settings", "Create New Bot", "New group"];
+
+function PanelBody({ panel, w, settings, done, connection, remember, connect, theme, setTheme, open, paused, generation }: {
+  panel: Panel; w: Workspace; settings: () => void; done: () => void; open: (panel: Panel) => void;
+  connection: Connection; remember: boolean; connect: (value: Connection, remember: boolean) => void;
+  theme: Theme; setTheme: (theme: Theme) => void; paused: boolean; generation: number;
+}) {
+  const key = generation + ":" + (w.api ? "live" : "preview");
+  const Managed = MANAGED[panel];
+  if (Managed) return (
+    <>
+      <div className="tool-owner">
+        <Face w={w} bot={w.bot} size={38} still /><b>{w.bot.name}</b>
+        {!w.api && <button type="button" className="badge" onClick={settings}>De muestra, solo en este aparato</button>}
+      </div>
+      {w.connecting ? <small role="status">Conectando</small> :
+        !w.api && w.connectionError.toLowerCase().includes("token") ? <TokenNotice settings={settings} /> :
+          <Managed key={key} w={w} settings={settings} />}
+    </>
+  );
+  switch (panel) {
+    case "Settings": return <Menu w={w} open={open} theme={theme} setTheme={setTheme} />;
+    case "Connection": return <Connect key={generation} workspace={w} connection={connection} remember={remember} connect={connect} />;
+    case "Updates": return <UpdatesCard />;
+    case "New group": return <NewGroup workspace={w} done={done} />;
+    case "Context window": return <Context workspace={w} close={done} />;
+    case "Memory":
+    case "Audit log": return (
+      <Online workspace={w} settings={() => open("Connection")}>
+        {(api) => (panel === "Memory" ? <Memory api={api} workspace={w} /> : <Audit api={api} />)}
+      </Online>
+    );
+    case "Approvals": return (
+      <div className="stack">
+        {w.approvals.length ? w.approvals.map((record) => <Approval key={record.id} record={record} workspace={w} />) :
+          <Siesta doll={dollOf(w, w.bot.id)} tint={roleOf(w.bot).tint} title="Nada pendiente">Te avisarán cuando necesiten algo.</Siesta>}
+      </div>
+    );
+    default: return (
+      <Studio key={key} workspace={w} creating={panel === "Create New Bot"} debugging={panel === "Avatar Debug"} paused={paused} done={done} />
+    );
+  }
+}
+
 export function App() {
   const [theme, setTheme] = useState(() => readTheme(preferenceStorage()));
   const [connection, setConnection] = useState(() => readConnection(preferenceStorage()));
@@ -272,17 +134,25 @@ export function App() {
   const [drawer, setDrawer] = useState<{ panel: Panel; botId: string; swapped: boolean; nonce: number } | null>(null);
   const lastNonce = useRef(0);
   const panel = drawer?.panel ?? null;
-  const [studio, showStudio] = useState(true);
-  const [view, setView] = useState<View>("Chat");
-  const [pageId, setPageId] = useState("");
-  const chat = view === "Chat";
+  const [page, turnTo] = useState<Page>("Equipo");
+  const [opening, openIn] = useState({ pageId: "", nonce: 0 });
+  const [entered, enterChat] = useState(false);
+  const [seat, sit] = useState<CallSeat | null>(null);
   const [generation, advance] = useState(0);
   const mobile = useScreen("(max-width: 760px)");
-  const narrow = !useScreen("(min-width: 1180px)");
   const dark = useScreen("(prefers-color-scheme: dark)");
   const hidden = useSyncExternalStore(subscribeVisibility, () => document.hidden);
-  const live = useWorkspace(connection, panel === "Approvals" || view === "Today");
+  const live = useWorkspace(connection, panel === "Approvals" || page === "Hoy");
   const [collapsed, toggleSidebar] = useCollapsedPreference("requena.sidebar.collapsed", false, live.setError);
+  const [width, resize] = useState(344);
+  const tea = useTea();
+  const desk = useDesk();
+  const chatShown = !mobile || entered;
+  const unseen = useUnseen(live.sessions, chatShown && !hidden ? live.session : undefined);
+  const w = forBot(live, drawer?.botId);
+  const room = live.session?.isGroupChat;
+  const role = room ? ROOM_ROLE : roleOf(live.bot);
+
   useEffect(() => {
     if (mobile) return;
     function shortcut(event: KeyboardEvent) {
@@ -297,199 +167,153 @@ export function App() {
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [mobile, toggleSidebar]);
-  const w = panel === "Call" ? live : forBot(live, drawer?.botId);
   const activeTheme = resolveTheme(theme, dark);
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = activeTheme;
-    document
-      .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", activeTheme === "Dark" ? "#111113" : "#ffffff");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", activeTheme === "Dark" ? "#12141b" : "#eceff5");
   }, [activeTheme]);
+  useLayoutEffect(() => {
+    const { style } = document.documentElement;
+    style.setProperty("--tint", role.tint);
+    style.setProperty("--glow", role.glow);
+  }, [role.tint, role.glow]);
+
   function changeTheme(value: Theme) {
     setTheme(value);
     try {
       localStorage.setItem("requena.theme", value);
     } catch {
-      w.setError("Theme changed for this session. Device storage is unavailable.");
+      live.setError("El aspecto cambia solo por ahora. Este aparato no deja guardarlo.");
     }
   }
-  function connect(value: Connection, remember: boolean) {
+  function connect(value: Connection, keep: boolean) {
     try {
-      saveConnection(localStorage, value, remember);
+      saveConnection(localStorage, value, keep);
     } catch {
-      w.setError("Could not save the connection. Check device storage and retry.");
+      live.setError("No se ha podido guardar la conexión. Revisa el espacio del aparato y prueba otra vez.");
       return;
     }
-    setPageId("");
-    rememberToken(remember);
+    openIn({ pageId: "", nonce: 0 });
+    desk.clear();
+    rememberToken(keep);
     advance((n) => n + 1);
+    sit(null);
     setConnection(value);
   }
   function close() {
     if (drawer && drawer.nonce !== lastNonce.current) return;
     setDrawer(null);
-    w.setError("");
+    live.setError("");
   }
   function open(next: Panel) {
-    w.setError("");
+    live.setError("");
     lastNonce.current += 1;
-    setDrawer({
-      panel: next, botId: w.selected, swapped: panel !== null && panel !== "Call", nonce: lastNonce.current
-    });
+    setDrawer({ panel: next, botId: live.selected, swapped: panel !== null, nonce: lastNonce.current });
   }
-  function go(next: View) {
-    close();
-    setPageId("");
-    setView(next);
+  async function enter({ botId, room: target }: Place) {
+    const here = target ? live.session?.id === target.id : live.selected === botId && !live.session?.isGroupChat;
+    if (here || await live.select(botId, target)) enterChat(true);
   }
-  function openPage(id: string) {
-    go("Panels");
-    setPageId(id);
+  const show = useCallback((next: Page) => {
+    if (!mobile && collapsed) toggleSidebar();
+    turnTo(next);
+    enterChat(false);
+  }, [mobile, collapsed, toggleSidebar]);
+  const openPage = useCallback((pageId: string) => {
+    openIn(({ nonce }) => ({ pageId, nonce: nonce + 1 }));
+    show("Paneles");
+  }, [show]);
+  const pageOpened = useCallback(() => openIn(({ nonce }) => ({ pageId: "", nonce })), []);
+  function call() {
+    live.setError("");
+    if (seat) return sit({ ...seat, small: false });
+    sit({ workspaceKey: generation, botId: live.bot.id, small: false });
   }
-  const navigation = { w: live, view, go, open };
-  const sidebarLabel = collapsed ? "Show sidebar" : "Hide sidebar";
-  const sidebarToggle = !mobile && <button className="icon sidebar-toggle" aria-label={sidebarLabel}
-    title={sidebarLabel + " (⌘B / Ctrl+B)"} aria-keyshortcuts="Meta+B Control+B" aria-expanded={!collapsed}
-    onClick={toggleSidebar}>{collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</button>;
-  const Managed = management.find(([name]) => name === panel)?.[2];
-  const settings = () => panel === "Settings" ? w.setError("") : open("Settings");
-  const problem =
-    w.error === tokenPrompt ? (
-      <TokenNotice settings={settings} />
-    ) : (
-      w.error && (
-        <div className="banner" role="alert">
-          {w.error}
-          <button className="icon" title="Dismiss" onClick={() => w.setError("")}>
-            <X />
-          </button>
-        </div>
-      )
-    );
-  const drawerKey = drawer && drawer.panel + ":" + drawer.nonce;
+  const settings = () => open("Settings");
+  const calling = !!seat && !room && live.selected === seat.botId;
+  const notices = useNotices({
+    w: live, tea: tea.on, watching: !hidden && (calling || (chatShown && !(seat && !seat.small))), covered: panel !== null || !!(seat && !seat.small),
+    review: () => { close(); show("Hoy"); },
+    enter: (place) => { close(); void enter(place); }, settings: () => open("Connection"), updates: () => open("Updates")
+  });
+
+  const tabs: readonly TabItem<Page>[] = useMemo(() => [
+    { id: "Equipo", label: "Equipo", Icon: MessageCircle },
+    { id: "Hoy", label: "Hoy", Icon: Sun, badge: live.approvals.length },
+    { id: "Paneles", label: "Paneles", Icon: LayoutDashboard }
+  ], [live.approvals.length]);
   const key = generation + ":" + (live.api ? "live" : "preview");
+  const leaves = (
+    <>
+      <Leaves active={PLACES.indexOf(page)} select={(index) => turnTo(PLACES[index] ?? "Equipo")} names={PLACES}>
+        {(name) => name === "Equipo" ? (
+          <Home w={live} unseen={unseen} open={open} needs={() => turnTo("Hoy")} enter={(place) => void enter(place)}
+            activeId={chatShown ? live.session?.id ?? live.selected : undefined} />
+        ) : name === "Hoy" ? (
+          <Today key={key} w={live} tea={tea} openPage={openPage} browse={() => turnTo("Paneles")} open={open} />
+        ) : (
+          <Panels key={key + ":" + opening.nonce} initialPageId={opening.pageId} opened={pageOpened} w={live} settings={settings} />
+        )}
+      </Leaves>
+      <div className="dock"><TabBar items={tabs} active={page} select={turnTo} /></div>
+    </>
+  );
+  const chat = (settled: boolean) => (
+    <Chat key={generation} workspace={live} desk={desk} mobile={mobile} open={open} openPage={openPage} call={call} enter={(place) => void enter(place)}
+      covered={panel !== null || (!!seat && !seat.small)} paused={hidden || !settled} onCall={calling ? "here" : seat ? "elsewhere" : undefined}
+      back={mobile ? () => enterChat(false) : undefined}
+      sidebar={!mobile && <button type="button" className="round" title={(collapsed ? "Mostrar" : "Ocultar") + " la lista (⌘B)"}
+        aria-label={collapsed ? "Mostrar la lista" : "Ocultar la lista"} aria-keyshortcuts="Meta+B Control+B" aria-expanded={!collapsed}
+        onClick={toggleSidebar}>{collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</button>} />
+  );
+  const adjust = (next: number) => resize(Math.min(480, Math.max(312, next)));
+  const face = room ? <Faces w={live} ids={live.session?.botIds.slice(0, 3) ?? []} size={36} /> :
+    <Face w={live} bot={live.bot} mood={live.mood} size={62} still />;
+  const top = panel && TOP_PANELS.includes(panel);
   return (
     <>
-      {!mobile && <Sidebar {...navigation} collapsed={collapsed} />}
-      {w.connecting ? <main className="empty" role="status">Connecting…</main> : <>
-        <Chat openPage={openPage} key={generation} visible={chat} covered={panel !== null} paused={hidden}
-          workspace={live} mobile={mobile} sidebarToggle={sidebarToggle} studio={studio && !narrow}
-          open={(next) => next === "Studio" && !narrow && !studio ? showStudio(true) : open(next)}
-          domain={new URL(connection.url).host} />
-        {!chat && <Daily pageId={pageId} openPage={openPage} sidebarToggle={sidebarToggle} key={key + view} {...navigation} />}
-      </>}
-      {mobile && <NavigationBar {...navigation} mobile />}
-      {studio && !narrow && !mobile && (
-        <aside className="companion" hidden={!chat}>
-          <div className="row">
-            <h2>{live.bot.name}</h2>
-            <button title="Close companion" className="icon" onClick={() => showStudio(false)}><X /></button>
-          </div>
-          <Companion w={live} paused={hidden || panel !== null || !chat} />
-          <div className="actions dock-actions">
-            <button className="pill" disabled={live.busy} onClick={() => open("Call")}><Phone />Call</button>
-            <button className="pill" onClick={() => open("Studio")}><SlidersHorizontal />Customize</button>
-            <button className="pill" onClick={() => open("Memory")}><BookOpen />Memory</button>
-          </div>
-        </aside>
+      {live.connecting && !live.api ? (
+        <main className="opening" role="status"><Doll id="azusa" mood="walk" size={64} tint="#c23b2e" /><b>Abriendo</b></main>
+      ) : mobile ? (
+        <Stack open={entered} rowId={room ? live.session?.id ?? "" : live.selected} home={leaves} chat={chat} face={face}
+          close={() => enterChat(false)} locked={panel !== null} />
+      ) : (
+        <>
+          {!collapsed && (
+            <aside className="sidebar" style={{ width }}>
+              {leaves}
+              <div className="resize" role="separator" aria-orientation="vertical" aria-label="Ancho de la lista" tabIndex={0}
+                aria-valuenow={width} aria-valuemin={312} aria-valuemax={480}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowRight") adjust(width + 12);
+                  if (event.key === "ArrowLeft") adjust(width - 12);
+                }}
+                onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+                onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) adjust(event.clientX); }} />
+            </aside>
+          )}
+          {chat(true)}
+        </>
       )}
-      {!panel && (problem || <UpdateNotice open={settings} />)}
-      {panel === "Call" && <VoiceCall key={drawerKey} workspace={w} close={close} paused={hidden} />}
-      {panel && panel !== "Call" && (
-        <Drawer
-          label={panel}
-          close={close}
-          key={drawerKey}
-          back={tools.some(([name]) => name === panel) ? settings : null}
-          stop={w.stop}
-          swapped={!!drawer?.swapped}
-        >
-          {panel === "Bots & Rooms" && <Roster {...navigation} />}
-          {panel === "New group" && (
-            <NewGroup
-              workspace={w}
-              done={() => {
-                close();
-                setView("Chat");
-              }}
-            />
-          )}
-          {Managed && (
-            <>
-              <div className="tool-owner">
-                <BotMark
-                  appearance={w.markAppearance(w.bot)}
-                  character={w.portraitFor(w.bot.id)} variant={w.variants.get(w.bot.id)}
-                  botId={w.bot.id}
-                  mood={w.mood}
-                />
-                <b>{w.bot.name}</b>
-                {!w.api && (
-                  <button className="badge" onClick={settings}>
-                    Preview · Local only
-                  </button>
-                )}
-              </div>
-              {w.connecting ? (
-                <small role="status">Connecting…</small>
-              ) : !w.api && w.connectionError.toLowerCase().includes("token") ? (
-                <TokenNotice settings={settings} />
-              ) : (
-                <Managed key={key} w={w} settings={settings} />
-              )}
-            </>
-          )}
-          {problem}
-          {panel === "Settings" && (
-            <Settings
-              key={generation}
-              workspace={w}
-              theme={theme}
-              setTheme={changeTheme}
-              connection={connection}
-              remember={remember}
-              connect={connect}
-            >
-            <nav>
-              {tools.map(([name, Icon]) => (
-                <button key={name} onClick={() => open(name)}>
-                  <Icon />
-                  {name}
-                  {name === "Approvals" && !!w.approvals.length && <small>{w.approvals.length}</small>}
-                  <ChevronRight />
-                </button>
-              ))}
-            </nav>
-            </Settings>
-          )}
-          {panel === "Context window" && <Context workspace={w} close={close} />}
-          {(panel === "Memory" || panel === "Audit log") && (
-            <Online workspace={w} settings={() => open("Settings")}>
-              {(api) => (panel === "Memory" ? <Memory api={api} workspace={w} /> : <Audit api={api} />)}
-            </Online>
-          )}
-          {panel === "Approvals" && (
-            <div className="stack">
-              {w.approvals.length ? (
-                w.approvals.map((a) => <Approval key={a.id} record={a} workspace={w} />)
-              ) : (
-                <small>No pending approvals.</small>
-              )}
-            </div>
-          )}
-          {(panel === "Studio" || panel === "Create New Bot" || panel === "Avatar Debug") && (
-            <Studio
-              key={key}
-              workspace={w}
-              creating={panel === "Create New Bot"}
-              debugging={panel === "Avatar Debug"}
-              paused={hidden}
-              done={() => {
-                close();
-                setView("Chat");
-              }}
-            />
-          )}
+      {seat && seat.workspaceKey === generation && (
+        <Directo workspace={live} seat={seat} paused={hidden} shrink={() => sit({ ...seat, small: true })}
+          grow={() => sit({ ...seat, small: false })}
+          leave={(again) => {
+            sit(null);
+            if (again) requestAnimationFrame(() => sit({ ...seat, small: false }));
+            else void enter({ botId: seat.botId });
+          }} />
+      )}
+      {!panel && <Island notices={notices} />}
+      {drawer && panel && (
+        <Drawer label={PANELS[panel]} close={close} key={panel + ":" + drawer.nonce} back={top ? null : settings} stop={w.stop} swapped={drawer.swapped}>
+          {w.error && (w.error === tokenPrompt ? <TokenNotice settings={() => open("Connection")} /> :
+            <div className="banner" role="alert">{w.error}
+              <button type="button" className="round" title="Cerrar aviso" aria-label="Cerrar aviso" onClick={() => w.setError("")}><X /></button>
+            </div>)}
+          <PanelBody panel={panel} w={w} settings={settings} open={open} connection={connection} remember={remember} connect={connect}
+            theme={theme} setTheme={changeTheme} paused={hidden} generation={generation}
+            done={() => { close(); enterChat(true); }} />
         </Drawer>
       )}
     </>

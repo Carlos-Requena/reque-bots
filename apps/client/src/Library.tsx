@@ -11,9 +11,12 @@ import {
   type RoutineRunRecord,
   type SkillRecord
 } from "@requena-bots/shared";
-import { BotMark } from "./Avatar.js";
-import { isVideoCharacterId } from "./avatar/manifest.js";
 import { rateLimit } from "./daemonClient.js";
+import { everyLabel } from "./Day.js";
+import { say, templateText } from "./labels.js";
+import { dollOf, roleOf } from "./look/cast.js";
+import { Face } from "./look/Face.js";
+import { Siesta } from "./look/Siesta.js";
 import {
   Confirm,
   Editor,
@@ -27,30 +30,32 @@ import {
   type ToolProps
 } from "./Controls.js";
 
-const tabs = ["Skills", "Routines"] as const;
+const tabs = ["Habilidades", "Rutinas"] as const;
+const scopes = { private: "Solo tú", bot: "De un bot", team: "De todo el equipo" };
+
 export function Library(props: ToolProps) {
-  const [tab, select] = useState<(typeof tabs)[number]>("Skills");
+  const [tab, select] = useState<(typeof tabs)[number]>("Habilidades");
   return (
     <div className="stack">
       <Tabs items={tabs} active={tab} select={select} />
-      {tab === "Skills" ? <Skills {...props} /> : <Routines {...props} />}
+      {tab === "Habilidades" ? <Skills {...props} /> : <Routines {...props} />}
     </div>
   );
 }
 
 const fields = [
-  ["whenToApply", "When to apply"],
-  ["inputsAndAccess", "Inputs and access"],
-  ["stepsAndDecisionRules", "Steps and decision rules"],
-  ["validation", "Validation"],
-  ["deliveryFormat", "Delivery format"],
-  ["approvalActions", "Approval actions"]
+  ["whenToApply", "Cuándo usarla"],
+  ["inputsAndAccess", "Qué necesita y a qué accede"],
+  ["stepsAndDecisionRules", "Pasos y reglas"],
+  ["validation", "Cómo comprobarlo"],
+  ["deliveryFormat", "Cómo entregarlo"],
+  ["approvalActions", "Qué debe consultarte"]
 ] as const;
 
 function SkillEditor({ botId, skill, run }: { botId: string; skill?: SkillRecord; run: Actions["run"] }) {
   return (
     <Editor
-      title={skill ? "Edit" : "Create skill"}
+      title={skill ? "Cambiar" : "Nueva habilidad"}
       primary={!skill}
       submit={(data) =>
         run((api) => {
@@ -65,15 +70,15 @@ function SkillEditor({ botId, skill, run }: { botId: string; skill?: SkillRecord
       }
     >
       <label>
-        Title
+        Título
         <input name="title" defaultValue={skill?.title} maxLength={200} required />
       </label>
       {!skill && (
         <label>
-          Scope
+          Para quién
           <select name="scope">
             {SkillScopeSchema.options.map((s) => (
-              <option key={s}>{s}</option>
+              <option key={s} value={s}>{scopes[s]}</option>
             ))}
           </select>
         </label>
@@ -104,54 +109,54 @@ export function Skills(props: ToolProps & { initialScope?: string }) {
         return (
           <>
             {!templates && <div className="row">
-              <small role="alert">Daily Skills Pack unavailable.</small>
-              <button className="pill" onClick={() => run()}>Retry</button>
+              <small role="alert">El paquete de habilidades no está disponible.</small>
+              <button className="pill" onClick={() => run()}>Volver a probar</button>
             </div>}
             {!!templates?.length && <section className="stack">
-              <h3>Daily Skills Pack</h3>
+              <h3>Para empezar</h3>
               {templates.map((template) => {
                 const owner = props.w.bots.find((b) => b.id === template.botId);
+                const words = templateText(template);
                 return <article className="widget skill-template" key={template.id}>
                   <div className="row wrap">
                     <div className="actions">
-                      <BotMark appearance={(owner ?? bot).appearance}
-                        character={isVideoCharacterId(template.botId) ? template.botId : undefined} />
+                      <Face w={props.w} bot={owner ?? bot} size={38} still />
                       <small>{owner?.name ?? template.botId}</small>
                     </div>
                     <button className="pill" disabled={!!template.installedSkillId}
                       onClick={() => run((api) => api.installSkillTemplate(template.id))}>
-                      {template.installedSkillId ? "Installed" : "Install"}
+                      {template.installedSkillId ? "Instalada" : "Instalar"}
                     </button>
                   </div>
-                  <b>{template.title}</b><small>{template.summary}</small>
+                  <b>{words.title}</b><small>{words.summary}</small>
                 </article>;
               })}
             </section>}
             <label>
-              Library
+              Biblioteca
               <select value={filter} onChange={(e) => choose(e.target.value)}>
-                <option value="">All skills</option>
+                <option value="">Todas</option>
                 {SkillScopeSchema.options.map((s) => (
-                  <option key={s}>{s}</option>
+                  <option key={s} value={s}>{scopes[s]}</option>
                 ))}
               </select>
             </label>
             <SkillEditor botId={bot.id} run={run} />
-            {!list.length && <small>Teach {bot.name} a task to get started.</small>}
+            {!list.length && <Siesta doll={dollOf(props.w, bot.id)} tint={roleOf(bot).tint} title="Aún no sabe nada especial">Enséñale a {bot.name} una tarea para empezar.</Siesta>}
             {list.map((s) => (
               <article key={s.id} className="stack card">
                 <div className="row wrap">
                   <h3>{s.title}</h3>
                   <span className="badge">
-                    {s.scope}
-                    {s.isPublished ? " · Published" : ""}
+                    {scopes[s.scope]}
+                    {s.isPublished ? " · Compartida" : ""}
                   </span>
                 </div>
                 <small>
                   {s.botId && s.botId + " · "}v{s.version} · <code>{s.contentHash.slice(0, 19)}…</code>
                 </small>
                 <details>
-                  <summary>Task instructions</summary>
+                  <summary>Instrucciones</summary>
                   <dl>
                     {fields.map(([key, label]) => (
                       <div key={key}>
@@ -171,7 +176,7 @@ export function Skills(props: ToolProps & { initialScope?: string }) {
                           run((api) => (s.isPublished ? api.unpublishSkill(s.id) : api.publishSkill(s.id)))
                         }
                       >
-                        {s.isPublished ? "Unpublish" : "Publish"}
+                        {s.isPublished ? "Dejar de compartir" : "Compartir"}
                       </button>
                       {s.isPublished && (
                         <button
@@ -179,11 +184,11 @@ export function Skills(props: ToolProps & { initialScope?: string }) {
                           onClick={() =>
                             run(async (api) => {
                               await api.syncSkill(s.id, bot.id);
-                              note("Synced to " + bot.name);
+                              note("Copiada a " + bot.name);
                             })
                           }
                         >
-                          Sync to {bot.name}
+                          Copiar a {bot.name}
                         </button>
                       )}
                     </>
@@ -208,20 +213,20 @@ function ExecutionFields({ routine, run }: { routine: RoutineRecord | undefined;
   return (
     <>
       <label>
-        Execution mode
+        Cómo se hace
         <select
           name="executionMode"
           value={mode}
           onChange={(e) => setMode(RoutineExecutionModeSchema.parse(e.target.value))}
         >
-          <option value="llm">LLM</option>
-          <option value="code">Code Mode</option>
+          <option value="llm">La hace el bot</option>
+          <option value="code">Con un programa</option>
         </select>
       </label>
       {mode === "code" && (
         <>
           <label>
-            Language
+            Lenguaje
             <select
               name="language"
               value={language}
@@ -233,7 +238,7 @@ function ExecutionFields({ routine, run }: { routine: RoutineRecord | undefined;
             </select>
           </label>
           <label>
-            Script
+            Programa
             <textarea
               name="source"
               className="script"
@@ -246,7 +251,7 @@ function ExecutionFields({ routine, run }: { routine: RoutineRecord | undefined;
             />
           </label>
           <label className="switch">
-            Synthesize output with bot
+            Que el bot resuma el resultado
             <input name="synthesizeOutput" type="checkbox" defaultChecked={script?.synthesizeOutput} />
           </label>
           <button
@@ -259,16 +264,16 @@ function ExecutionFields({ routine, run }: { routine: RoutineRecord | undefined;
                 const draft = await api.compileRoutineCode(routine.id, { language });
                 setLanguage(draft.language);
                 setSource(draft.source);
-                setNotes(draft.notes || "Draft ready. Review the script before saving.");
+                setNotes(draft.notes || "Borrador listo. Revísalo antes de guardar.");
               }, false)
             }
           >
-            Draft script with Mihari
+            Pedirle un borrador a Mihari
           </button>
           <small>
             {routine
-              ? "Drafting uses saved instructions and replaces the editor text. Review before saving."
-              : "To use Mihari, first save as a disabled LLM routine, then edit it in Code Mode."}
+              ? "El borrador parte de las instrucciones guardadas y sustituye lo que hay escrito. Revísalo antes de guardar."
+              : "Para que Mihari lo escriba, guarda antes la rutina apagada y hecha por el bot. Luego cámbiala aquí."}
           </small>
           {notes && (
             <p className="item" role="status">
@@ -294,7 +299,7 @@ function RoutineEditor({
 }) {
   return (
     <Editor
-      title={routine ? "Edit" : "Create routine"}
+      title={routine ? "Cambiar" : "Nueva rutina"}
       primary={!routine}
       submit={(data) =>
         run((api) => {
@@ -326,17 +331,17 @@ function RoutineEditor({
       }
     >
       <label>
-        Name
+        Nombre
         <input name="name" required maxLength={120} defaultValue={routine?.name} />
       </label>
       <label>
-        Instructions
+        Instrucciones
         <textarea name="instructions" required maxLength={20000} defaultValue={routine?.instructions} />
       </label>
       <label>
-        Linked skill
+        Habilidad que usa
         <select name="skill" defaultValue={routine?.skillId ?? ""}>
-          <option value="">None</option>
+          <option value="">Ninguna</option>
           {skills
             .filter((s) => !s.botId || s.botId === botId)
             .map((s) => (
@@ -349,7 +354,7 @@ function RoutineEditor({
       <ExecutionFields routine={routine} run={run} />
       {!routine && (
         <label className="switch">
-          Enabled
+          Encendida
           <input type="checkbox" name="enabled" defaultChecked />
         </label>
       )}
@@ -363,7 +368,7 @@ function TriggerEditor({ id, actions: { run, reveal } }: { id: string; actions: 
   const watch = kind === "event" && source === "watch";
   return (
     <Editor
-      title="Add trigger"
+      title="Añadir cuándo"
       submit={(data) =>
         run(async (api) => {
           const intervalMinutes = Number(data.get("minutes"));
@@ -385,31 +390,31 @@ function TriggerEditor({ id, actions: { run, reveal } }: { id: string; actions: 
       }
     >
       <label>
-        Trigger
+        Cuándo
         <select value={kind} onChange={(e) => select(e.target.value)}>
-          <option>schedule</option>
-          <option>webhook</option>
-          <option>event</option>
+          <option value="schedule">Cada cierto tiempo</option>
+          <option value="webhook">Cuando llame otro servicio</option>
+          <option value="event">Cuando pase algo</option>
         </select>
       </label>
-      {kind === "webhook" && <small>POST /api/webhooks/{id} with the one-time token as bearer.</small>}
+      {kind === "webhook" && <small>POST /api/webhooks/{id} con la clave de un solo uso.</small>}
       {kind === "event" && (
         <>
           <label>
-            Source
+            De dónde
             <select value={source} onChange={(e) => choose(e.target.value)}>
               {RoutineEventSourceSchema.options.map((s) => (
-                <option key={s}>{s}</option>
+                <option key={s} value={s}>{say(s)}</option>
               ))}
             </select>
           </label>
           <label>
-            Filter
-            <input name="filter" maxLength={1000} placeholder="Optional" />
+            Filtro
+            <input name="filter" maxLength={1000} placeholder="Opcional" />
           </label>
           {watch && (
             <label>
-              Watch URL
+              Web que vigilar
               <input name="url" type="url" required placeholder="https://example.org/updates" />
             </label>
           )}
@@ -417,7 +422,7 @@ function TriggerEditor({ id, actions: { run, reveal } }: { id: string; actions: 
       )}
       {(kind === "schedule" || watch) && (
         <label>
-          Interval in minutes · minimum {watch ? 15 : 5}
+          Cada cuántos minutos, mínimo {watch ? 15 : 5}
           <input
             key={kind}
             name="minutes"
@@ -436,19 +441,19 @@ function TriggerEditor({ id, actions: { run, reveal } }: { id: string; actions: 
 function History({ items }: { items: RoutineRunRecord[] }) {
   return (
     <div className="stack">
-      {!items.length && <small>No runs yet.</small>}
+      {!items.length && <small>Aún no se ha hecho ninguna vez.</small>}
       {items.slice(0, 20).map((item) => (
         <div key={item.id}>
           <div className="row wrap">
             <small>
-              {stamp(item.startedAtIso)} · {item.origin}
+              {stamp(item.startedAtIso)} · {say(item.origin)}
             </small>
             <span
               className={
                 "badge " + (item.status === "failed" ? "warn" : item.status === "succeeded" ? "good" : "")
               }
             >
-              {item.status}
+              {say(item.status)}
             </span>
           </div>
           {item.error && <small role="alert">{item.error}</small>}
@@ -468,7 +473,7 @@ export function Routines(props: ToolProps) {
         return (
           <>
             {props.w.api && <SchedulerStatus scheduler={props.w.scheduler} />}
-            <small>50/bot · 8 triggers · 200/hr per routine · 300/hr per account</small>
+            <small>Hasta 50 por bot, 8 momentos por rutina, 200 veces por hora cada una y 300 en total</small>
             <div className="row wrap">
               <RoutineEditor botId={bot.id} skills={skills} run={run} />
               <button
@@ -478,25 +483,25 @@ export function Routines(props: ToolProps) {
                     const tick = await api.tickRoutines();
                     note(
                       tick.started.length +
-                        " started across all bots" +
+                        " empezadas entre todos los bots" +
                         (tick.rateLimited.length
-                          ? " · " + tick.rateLimited.length + " limited. " + rateLimit
+                          ? " · " + tick.rateLimited.length + " frenadas por el límite. " + rateLimit
                           : "")
                     );
                     show(undefined);
                   })
                 }
               >
-                Tick due · all bots
+                Hacer las que tocan ya
               </button>
             </div>
-            {!items.length && <small>No routines for {bot.name} yet.</small>}
+            {!items.length && <Siesta doll={dollOf(props.w, bot.id)} tint={roleOf(bot).tint} title="Sin rutinas">{bot.name} no hace nada por su cuenta todavía.</Siesta>}
             {items.map((r) => (
               <article className="card stack" key={r.id}>
                 <div className="row wrap">
                   <h3>{r.name}</h3>
                   <Toggle
-                    label="Enabled"
+                    label="Encendida"
                     checked={r.enabled}
                     change={(enabled) => run((api) => api.patchRoutine(r.id, { enabled }))}
                   />
@@ -504,32 +509,32 @@ export function Routines(props: ToolProps) {
                 <p>{r.instructions}</p>
                 <span className="badge">
                   {r.executionMode === "code"
-                    ? "Code Mode · " +
+                    ? "Con un programa · " +
                       r.codeScript?.language +
-                      (r.codeScript?.synthesizeOutput ? " · Synthesis on" : "")
-                    : "LLM"}
+                      (r.codeScript?.synthesizeOutput ? " · con resumen" : "")
+                    : "La hace el bot"}
                 </span>
                 {r.codeScript?.scriptHash && (
-                  <code className="badge digest" aria-label="Saved script SHA-256">
+                  <code className="badge digest" aria-label="Huella SHA-256 del programa">
                     {r.codeScript.scriptHash}
                   </code>
                 )}
                 {r.skillId && (
                   <span className="badge">
-                    Skill · {skills.find((s) => s.id === r.skillId)?.title ?? r.skillId}
+                    Habilidad · {skills.find((s) => s.id === r.skillId)?.title ?? r.skillId}
                   </span>
                 )}
                 {r.triggers.map((t) => (
                   <div key={t.id} className="item stack">
                     <b>
                       {t.kind === "schedule"
-                        ? "Every " + t.intervalMinutes + " min"
+                        ? everyLabel({ triggers: [t] })
                         : t.kind === "event"
-                          ? "Event · " +
-                            t.source +
-                            (t.intervalMinutes ? " every " + t.intervalMinutes + " min" : "")
+                          ? "Aviso · " +
+                            say(t.source) +
+                            (t.intervalMinutes ? " cada " + t.intervalMinutes + " min" : "")
                           : "Webhook"}
-                      {!t.enabled && " · Off"}
+                      {!t.enabled && " · apagada"}
                     </b>
                     {t.kind === "event" && (
                       <small>
@@ -539,12 +544,12 @@ export function Routines(props: ToolProps) {
                     {t.kind === "webhook" ? (
                       <small>/api/webhooks/{r.id}</small>
                     ) : (
-                      t.nextRunAtIso && <small>Next · {stamp(t.nextRunAtIso)}</small>
+                      t.nextRunAtIso && <small>Próxima: {stamp(t.nextRunAtIso)}</small>
                     )}
                     <div className="actions wrap">
                       {t.kind === "webhook" && (
                         <Confirm
-                          label="Rotate secret"
+                          label="Cambiar la clave"
                           onConfirm={() =>
                             run(async (api) => {
                               const result = await api.rotateTrigger(r.id, t.id);
@@ -554,7 +559,7 @@ export function Routines(props: ToolProps) {
                         />
                       )}
                       <Confirm
-                        label="Remove trigger"
+                        label="Quitar"
                         onConfirm={() => run((api) => api.deleteTrigger(r.id, t.id))}
                       />
                     </div>
@@ -573,18 +578,18 @@ export function Routines(props: ToolProps) {
                     onClick={() =>
                       run(async (api) => {
                         const result = await api.testRoutine(r.id);
-                        note(r.name + " · " + result.status);
+                        note(r.name + " · " + say(result.status));
                         show({ id: r.id, items: await api.runs(r.id) });
                       }, false)
                     }
                   >
-                    Test run
+                    Probar ahora
                   </button>
                   <button
                     className="pill"
                     onClick={() => run(async (api) => show({ id: r.id, items: await api.runs(r.id) }), false)}
                   >
-                    {history?.id === r.id ? "Refresh history" : "Run history"}
+                    {history?.id === r.id ? "Actualizar" : "Últimas veces"}
                   </button>
                 </div>
                 {history?.id === r.id && <History items={history.items} />}

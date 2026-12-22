@@ -1,0 +1,80 @@
+import { useMemo } from "react";
+import type { ApprovalUserAction, PendingApprovalRecord } from "@requena-bots/shared";
+import {
+  ApprovalPreview, composioApproval, directApproval, DirectPreview, executionTarget, isExecution, requestJson, RequestHeading, RequestScroll, visibleText
+} from "./ApprovalPreview.js";
+import { canDecide } from "./daemonClient.js";
+import { own, reasonText } from "./labels.js";
+import { Face } from "./look/Face.js";
+import { HoldButton, SplitButton } from "./look/controls.js";
+import { roleOf, tintStyle } from "./look/cast.js";
+import { describe, type Workspace } from "./useWorkspace.js";
+
+const plainActions: Readonly<Record<string, string>> = {
+  "files.write": "Guardar un archivo", "sandbox.exec": "Ejecutar algo en el ordenador"
+};
+
+/** A bot asks to do something. Holding the button allows it once. */
+export function Approval({ record, workspace: w, signed = false }: {
+  record: PendingApprovalRecord; workspace: Workspace; signed?: boolean;
+}) {
+  const request = w.current?.requests.get(record.id);
+  const bot = w.bots.find((item) => item.id === record.botId);
+  const name = bot?.name ?? record.botId;
+  const saving = w.decidingId === record.id;
+  const preview = useMemo(() => composioApproval(record), [record]);
+  const single = preview?.tools.length === 1 ? preview.tools[0] : undefined;
+  const direct = useMemo(() => directApproval(record), [record]);
+  const execution = isExecution(record);
+  const showRecord = w.api || execution;
+  const source = execution ? executionTarget(record) : visibleText(request ? request.serverId + " · " + request.toolName : name);
+  const resumes = !record.isBackgroundRoutine && !record.isProactiveBackground &&
+    w.sessions.some((session) => session.id === record.sessionId && session.sessionKind === "chat");
+  const blocked = w.deciding || w.busy;
+  function decide(action: ApprovalUserAction) {
+    void w.decide(record, action).catch((error: unknown) => w.setError(describe(error)));
+  }
+  const content = <>
+    {preview ? <ApprovalPreview preview={preview} /> : direct ? <>
+      <div className="request-heading"><direct.Icon aria-hidden="true" /><h3>{visibleText(direct.title)}</h3></div>
+      <DirectPreview request={direct} />
+    </> :
+      <h3>{visibleText(own(plainActions, record.actionKey) ?? (showRecord ? record.actionKey : record.reason))}</h3>}
+    <p>{preview ? source : direct ? visibleText(direct.label + " · " + direct.host) :
+      visibleText(showRecord ? reasonText(record.reason) : "Notas del lanzamiento · launch.md")}</p>
+    {showRecord && (
+      <details open={preview ? preview.warning : !direct?.trusted}>
+        <summary>Detalles técnicos</summary>
+        {(preview ?? direct) && <small>{visibleText(record.reason)}</small>}
+        <small>{visibleText(record.originatingUser)} · {record.isGroupChat ? "Sala" : "Chat directo"} · {visibleText(record.sessionId)}</small>
+        <small>{visibleText(record.actionKey)}</small>
+        <pre>{requestJson(record.parameters)}</pre>
+        {record.expiresAtIso && <small>Caduca el {new Date(record.expiresAtIso).toLocaleString("es")}</small>}
+      </details>
+    )}
+  </>;
+  return (
+    <article className="permission" data-state={saving ? "saving" : "pending"} style={bot && tintStyle(roleOf(bot))}
+      aria-label={name + " pide permiso"}>
+      {signed && bot && <div className="permission-from">
+        <Face w={w} bot={bot} size={30} still /><span>{name} pide permiso</span>
+      </div>}
+      {execution && (single ? <RequestHeading tool={single} /> : preview ? <h3>{preview.tools.length} acciones en tus apps</h3> :
+        <small className="permission-warn">Destino sin comprobar · {source}</small>)}
+      {execution ? <RequestScroll>{content}</RequestScroll> : content}
+      <HoldButton disabled={blocked || !canDecide(record, "allow_once")} onHeld={() => decide("allow_once")}>
+        {saving ? "Guardando" : "Mantén para permitir"}
+      </HoldButton>
+      <div className="permission-more">
+        {canDecide(record, "always_allow") && (
+          <SplitButton tone="plain" disabled={blocked} question="¿Permitirlo siempre?" yes="Sí, siempre" no="No"
+            onConfirm={() => decide("always_allow")}>Permitir siempre</SplitButton>
+        )}
+        <button type="button" className="link" disabled={blocked || !canDecide(record, "deny")} onClick={() => decide("deny")}>Denegar</button>
+      </div>
+      {record.isGroupChat ? (
+        <small>{canDecide(record, "deny") ? "En una sala no se puede permitir para siempre." : "Solo puede decidir quien empezó este turno."}</small>
+      ) : signed && resumes && <small>Al permitirlo, sigue con lo que estaba haciendo.</small>}
+    </article>
+  );
+}

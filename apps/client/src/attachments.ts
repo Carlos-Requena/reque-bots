@@ -7,8 +7,8 @@ export const fileTypes = "image/png,image/jpeg,image/webp,application/pdf,.txt,.
 
 function metadata(file: File) {
   const name = AttachmentNameSchema.safeParse(file.name);
-  if (!name.success) throw new Error("Use a simple filename of up to 120 characters.");
-  if (!file.size || file.size > MAX_ATTACHMENT_BYTES) throw new Error("Choose non-empty files up to 10 MiB each.");
+  if (!name.success) throw new Error("El nombre del archivo es raro o pasa de 120 letras.");
+  if (!file.size || file.size > MAX_ATTACHMENT_BYTES) throw new Error("Elige archivos con algo dentro y de hasta 10 MiB.");
   const extension = name.data.split(".").pop()?.toLowerCase();
   const formats: Record<string, string> = {
     png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp",
@@ -17,15 +17,15 @@ function metadata(file: File) {
   const mime = AttachmentMimeTypeSchema.safeParse(
     file.type && file.type !== "text/x-markdown" ? file.type : formats[extension ?? ""]
   );
-  if (!mime.success) throw new Error("Choose a PNG, JPEG, WebP, PDF, TXT or Markdown file.");
+  if (!mime.success) throw new Error("Elige una imagen, un PDF, un TXT o un Markdown.");
   return { name: name.data, mimeType: mime.data };
 }
 
 export function validateFiles(files: File[]) {
-  if (files.length > MAX_ATTACHMENTS_PER_MESSAGE) throw new Error("Attach up to 4 files per message.");
+  if (files.length > MAX_ATTACHMENTS_PER_MESSAGE) throw new Error("Caben hasta 4 archivos por mensaje.");
   const info = files.map(metadata);
   if (files.reduce((sum, file) => sum + file.size, 0) > MAX_TOTAL_ATTACHMENT_BYTES)
-    throw new Error("Keep all attachments together at or below 16 MiB.");
+    throw new Error("Entre todos no pueden pasar de 16 MiB.");
   return info;
 }
 

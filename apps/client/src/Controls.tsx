@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Plus, RefreshCw, X } from "lucide-react";
 import type { McpInvocationOutcome } from "@requena-bots/shared";
 import { canDecide, tokenPrompt, type Daemon, type Scheduler } from "./daemonClient.js";
+import { SplitButton, Switch } from "./look/controls.js";
 import { describe, type Workspace } from "./useWorkspace.js";
 import type { Controls } from "./previewControls.js";
 
@@ -39,46 +40,38 @@ export function args(data: FormData, name = "args"): Record<string, unknown> {
   try {
     obj = JSON.parse(text(data, name) || "{}");
   } catch {
-    throw new Error("Enter valid JSON for the tool arguments.");
+    throw new Error("Escribe los datos de la herramienta en JSON válido.");
   }
   if (!obj || typeof obj !== "object" || Array.isArray(obj))
-    throw new Error("Arguments must be a JSON object.");
+    throw new Error("Los datos tienen que ser un objeto JSON.");
   return Object.fromEntries(Object.entries(obj));
 }
 
 export function stamp(iso?: string) {
-  return iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Never";
+  return iso ? new Date(iso).toLocaleString("es", { dateStyle: "medium", timeStyle: "short" }) : "Nunca";
 }
 
 export function SchedulerStatus({ scheduler }: { scheduler: Scheduler }) {
-  if (!scheduler) return <small>Scheduler status unavailable</small>;
+  if (!scheduler) return <small>No se sabe si el reloj de rutinas funciona</small>;
   return (
     <div className="row wrap">
       <span className={"badge " + (scheduler.enabled ? "good" : "")}>
-        Scheduler · {scheduler.enabled ? "Every " + scheduler.intervalMs / 1000 + " s" : "Off"}
+        Reloj de rutinas · {scheduler.enabled ? "Cada " + scheduler.intervalMs / 1000 + " s" : "Apagado"}
       </span>
       <small>
-        {scheduler.totalTicks} ticks · Last {stamp(scheduler.lastTickAtIso ?? undefined)}
+        {scheduler.lastTickAtIso ? scheduler.totalTicks + " comprobaciones. La última, " + stamp(scheduler.lastTickAtIso) : "Aún no ha mirado nada"}
       </small>
     </div>
   );
 }
 
-export function Tabs<T extends string>({
-  items,
-  active,
-  select
-}: {
-  items: readonly T[];
-  active: T;
-  select: (name: T) => void;
+export function Tabs<T extends string>({ items, active, select, names, label = "Vista" }: {
+  items: readonly T[]; active: T; select: (name: T) => void; names?: Readonly<Record<T, string>>; label?: string;
 }) {
   return (
-    <div className="segment" role="group" aria-label="View">
+    <div className="segment" role="group" aria-label={label}>
       {items.map((name) => (
-        <button type="button" key={name} onClick={() => select(name)} aria-pressed={name === active}>
-          {name}
-        </button>
+        <button type="button" key={name} onClick={() => select(name)} aria-pressed={name === active}>{names?.[name] ?? name}</button>
       ))}
     </div>
   );
@@ -89,7 +82,7 @@ export function TokenNotice({ settings }: { settings: () => void }) {
     <div className="banner" role="status">
       {tokenPrompt}
       <button className="pill" onClick={settings}>
-        Settings
+        Ajustes
       </button>
     </div>
   );
@@ -99,12 +92,12 @@ export function SecretBanner({ value, change }: { value: string; change: (next: 
   return (
     <div className="item secret" role="status">
       <div className="row">
-        <b>Shown once</b>
+        <b>Solo se enseña una vez</b>
         <button type="button" className="pill" onClick={() => change("")}>
-          Dismiss
+          Descartar
         </button>
       </div>
-      <small>Save this secret now. You can’t read it again.</small>
+      <small>Guarda esta clave ahora. No se puede volver a ver.</small>
       <code>{value}</code>
     </div>
   );
@@ -161,12 +154,12 @@ export function useResource<T>(load: () => Promise<T>, source: Daemon, botId?: s
     change,
     feedback: (
       <>
-        {loading && <small role="status">Loading…</small>}
+        {loading && <small role="status">Cargando</small>}
         {error && (
           <div role="alert">
             {error}{" "}
             <button className="pill" onClick={() => refresh((n) => n + 1)}>
-              Retry
+              Volver a probar
             </button>
           </div>
         )}
@@ -202,7 +195,7 @@ export function Resource<T>({
       if (mounted.current) set(next);
     } catch (err) {
       if (!mounted.current) return;
-      if (afterSave) note("Action succeeded. Reload to see the latest changes.");
+      if (afterSave) note("Hecho. Vuelve a cargar para ver los cambios.");
       fail(describe(err));
     } finally {
       finish();
@@ -247,7 +240,7 @@ export function Resource<T>({
             <small role="alert">{error}</small>
             <button className="pill" disabled={busy} onClick={() => run()}>
               <RefreshCw />
-              Reload
+              Volver a cargar
             </button>
           </div>
         ) : null}
@@ -256,7 +249,7 @@ export function Resource<T>({
             {message}
           </small>
         )}
-        {busy && <small role="status">{data === undefined ? "Loading…" : "Working…"}</small>}
+        {busy && <small role="status">{data === undefined ? "Cargando" : "En ello"}</small>}
       </div>
       {data !== undefined && (
         <fieldset className="controls stack" disabled={busy || !!secret}>
@@ -273,7 +266,7 @@ export function Editor({
   children,
   initiallyOpen = false,
   primary = false,
-  save = "Save"
+  save = "Guardar"
 }: {
   title: string;
   submit: (data: FormData, form: HTMLFormElement) => Promise<boolean>;
@@ -312,7 +305,7 @@ export function Editor({
           {children}
           <div className="row">
             <button type="button" className="pill" onClick={close}>
-              Cancel
+              Cancelar
             </button>
             <button className="primary">{save}</button>
           </div>
@@ -322,46 +315,12 @@ export function Editor({
   );
 }
 
-export function Confirm({ label = "Delete", onConfirm }: { label?: string; onConfirm: () => void }) {
-  const [confirm, ask] = useState(false);
-  return confirm ? (
-    <div className="actions wrap">
-      <button type="button" className="pill" onClick={() => ask(false)}>
-        Cancel
-      </button>
-      <button
-        type="button"
-        className="pill danger"
-        onClick={() => {
-          ask(false);
-          onConfirm();
-        }}
-      >
-        Confirm {label.toLowerCase()}
-      </button>
-    </div>
-  ) : (
-    <button type="button" className="pill danger" onClick={() => ask(true)}>
-      {label}
-    </button>
-  );
+export function Confirm({ label = "Borrar", onConfirm }: { label?: string; onConfirm: () => void }) {
+  return <SplitButton yes={"Sí, " + label.charAt(0).toLowerCase() + label.slice(1)} onConfirm={onConfirm}>{label}</SplitButton>;
 }
 
-export function Toggle({
-  label,
-  checked,
-  change
-}: {
-  label: string;
-  checked: boolean;
-  change: (on: boolean) => void;
-}) {
-  return (
-    <label className="switch">
-      {label}
-      <input type="checkbox" role="switch" checked={checked} onChange={(e) => change(e.target.checked)} />
-    </label>
-  );
+export function Toggle({ label, checked, change }: { label: string; checked: boolean; change: (on: boolean) => void }) {
+  return <Switch label={label} checked={checked} change={change} />;
 }
 
 export function Outcome({
@@ -382,7 +341,7 @@ export function Outcome({
       <div className="item">
         <span className="badge good">
           <Check />
-          Completed
+          Hecho
         </span>
         <pre>{JSON.stringify(outcome.result, null, 2)}</pre>
       </div>
@@ -409,14 +368,14 @@ export function Outcome({
           disabled={!w.api || w.deciding || !canDecide(record, "allow_once")}
           onClick={() => decide(true)}
         >
-          Allow once
+          Permitir una vez
         </button>
         <button
           className="pill"
           disabled={!w.api || w.deciding || !canDecide(record, "deny")}
           onClick={() => decide(false)}
         >
-          Deny
+          Denegar
         </button>
       </div>
     </article>

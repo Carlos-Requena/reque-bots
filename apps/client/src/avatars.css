@@ -374,8 +374,8 @@
   aspect-ratio: 1;
   border-radius: 50%;
   overflow: hidden;
-  background: var(--side);
-  box-shadow: 0 0 0 1px var(--canvas), 0 0 0 2px var(--ring, var(--line));
+  background: var(--soft);
+  box-shadow: 0 0 0 2px var(--ring, var(--line));
   transition: box-shadow 180ms ease;
 }
 .character-portrait img {
@@ -385,7 +385,7 @@
   object-fit: cover;
 }
 .character-portrait[data-mood="thinking"] { --ring: #9980ed; }
-.character-portrait[data-mood="working"] { --ring: var(--blue); }
+.character-portrait[data-mood="working"] { --ring: var(--say); }
 .character-portrait[data-mood="waiting_approval"] { --ring: var(--amber); }
 .character-portrait[data-mood="happy"] { --ring: #52b770; }
 .character-portrait[data-mood="error"] { --ring: var(--alert); }

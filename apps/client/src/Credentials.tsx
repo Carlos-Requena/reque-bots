@@ -14,7 +14,7 @@ export function takePassword(input: Pick<HTMLInputElement, "value">) {
 export function PasswordField() {
   return (
     <label>
-      New secret value
+      Clave nueva
       <input
         type="password"
         autoComplete="new-password"
@@ -24,7 +24,7 @@ export function PasswordField() {
         minLength={MIN_VAULT_SECRET_CHARS}
         maxLength={MAX_VAULT_SECRET_CHARS}
         pattern="[\x21-\x7e][\x20-\x7e]*[\x21-\x7e]"
-        title="Use printable ASCII without leading or trailing spaces."
+        title="Usa letras y signos normales, sin espacios al principio ni al final."
       />
     </label>
   );
@@ -77,15 +77,15 @@ export function Credential({
   const selected = available.some((s) => s.id === id) ? id : "";
   if (!host)
     return (
-      <small>Use an HTTPS URL with a lowercase public host, no port, credentials, query or fragment.</small>
+      <small>Usa una dirección HTTPS pública, sin puerto, claves ni parámetros.</small>
     );
   return (
     <>
       {available.length > 0 && (
         <label>
-          Credential
+          Clave
           <select name="secret" value={selected} onChange={(e) => choose(e.target.value)}>
-            <option value="">New API key</option>
+            <option value="">Clave nueva</option>
             {available.map((s) => (
               <option value={s.id} key={s.id}>
                 {s.name} · {s.injectionHeader}
@@ -96,7 +96,7 @@ export function Credential({
       )}
       {!selected && <PasswordField />}
       <small>
-        {selected ? "Using a Vault credential" : "Stored in Vault"} · {header} · {host}
+        {selected ? "Con una clave guardada" : "Guardada en tu Mac"} · {header} · {host}
       </small>
     </>
   );
@@ -107,5 +107,5 @@ export function readCredential(form: HTMLFormElement) {
   if (password instanceof HTMLInputElement) return { apiKey: takePassword(password) };
   const secret = form.querySelector('select[name="secret"]');
   if (secret instanceof HTMLSelectElement && secret.value) return { vaultSecretId: secret.value };
-  throw new Error("Choose a credential for this host.");
+  throw new Error("Elige una clave para este sitio.");
 }

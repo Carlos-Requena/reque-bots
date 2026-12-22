@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UPSTREAM_LATEST_RELEASE_API_URL, UPSTREAM_RELEASES_URL } from "@requena-bots/shared";
 import { createUpdates, openRelease, type Updates } from "./updates.js";
-import { UpdateNotice, UpdatesCard } from "./UpdatesCard.js";
+import { UpdatesCard, useUpdateOffer } from "./UpdatesCard.js";
 
 const page = `${UPSTREAM_RELEASES_URL}/tag/v1.0.1`;
 const asset = `${UPSTREAM_RELEASES_URL}/download/v1.0.1/Requena-Bots_1.0.1`;
@@ -52,7 +52,10 @@ async function checked(trigger: "startup" | "manual" = "manual") {
 }
 
 const card = (updates: Updates) => renderToStaticMarkup(<UpdatesCard updates={updates} />);
-const notice = (updates: Updates) => renderToStaticMarkup(<UpdateNotice updates={updates} open={vi.fn()} />);
+function Offer({ updates }: { updates: Updates }) {
+  return useUpdateOffer(updates)?.version;
+}
+const notice = (updates: Updates) => renderToStaticMarkup(<Offer updates={updates} />);
 
 beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
@@ -78,17 +81,17 @@ describe("web client", () => {
     });
     expect(updates.snapshot()).not.toHaveProperty("iosDownloadUrl");
     const html = card(updates);
-    expect(html).toContain("Version 1.0.1 is available.");
-    expect(html).toContain("Open release");
+    expect(html).toContain("Ya está la versión 1.0.1.");
+    expect(html).toContain("Abrir su página");
     expect(html).toContain("&lt;script&gt;");
-    expect(html).not.toContain("Download &amp; restart");
-    expect(notice(updates)).toContain("Version 1.0.1 is available.");
+    expect(html).not.toContain("Descargar y reiniciar");
+    expect(notice(updates)).toBe("1.0.1");
   });
   it.each(["v1.0.0", "v0.9.0", "v1.0.0-alpha.2"])("is up to date when the latest release is %s", async (tag_name) => {
     github(() => Response.json({ ...release, tag_name }));
     const updates = await checked();
     expect(updates.snapshot().status).toBe("up_to_date");
-    expect(card(updates)).toContain("Up to date · Checked");
+    expect(card(updates)).toContain("Estás al día. Mirado a las");
     expect(notice(updates)).toBe("");
   });
   it("hides a notice that was dismissed for this version only", async () => {
@@ -102,14 +105,14 @@ describe("web client", () => {
     expect(notice(updates)).not.toBe("");
   });
   it.each([
-    ["no releases", () => new Response(null, { status: 404 }), "unavailable", "No published release"],
-    ["a rate limit", () => new Response(null, { status: 403 }), "error", "limiting requests"],
-    ["an outage", () => new Response(null, { status: 503 }), "error", "unavailable"],
-    ["no network", () => fail(new TypeError("offline")), "error", "Cannot reach GitHub"],
-    ["a timeout", () => fail(new DOMException("late", "TimeoutError")), "error", "Cannot reach GitHub"],
-    ["no JSON", () => new Response("<html>"), "error", "not valid"],
-    ["a bad tag", () => Response.json({ ...release, tag_name: "nightly" }), "error", "not valid"],
-    ["a foreign page", () => Response.json({ ...release, html_url: "https://evil.example/" }), "error", "not valid"]
+    ["no releases", () => new Response(null, { status: 404 }), "unavailable", "No hay ninguna versión publicada"],
+    ["a rate limit", () => new Response(null, { status: 403 }), "error", "GitHub pide esperar"],
+    ["an outage", () => new Response(null, { status: 503 }), "error", "GitHub no responde"],
+    ["no network", () => fail(new TypeError("offline")), "error", "No se llega a GitHub"],
+    ["a timeout", () => fail(new DOMException("late", "TimeoutError")), "error", "No se llega a GitHub"],
+    ["no JSON", () => new Response("<html>"), "error", "no se entiende"],
+    ["a bad tag", () => Response.json({ ...release, tag_name: "nightly" }), "error", "no se entiende"],
+    ["a foreign page", () => Response.json({ ...release, html_url: "https://evil.example/" }), "error", "no se entiende"]
   ])("is silent at startup and explains itself on request after %s", async (_name, reply, status, message) => {
     github(reply);
     const startup = await checked("startup");
@@ -130,7 +133,7 @@ describe("web client", () => {
     vi.stubGlobal("window", { open });
     await openRelease(page);
     expect(open).toHaveBeenCalledExactlyOnceWith(page, "_blank", "noopener,noreferrer");
-    await expect(openRelease("https://evil.example/releases/")).rejects.toThrow("not valid");
+    await expect(openRelease("https://evil.example/releases/")).rejects.toThrow("no se entiende");
     expect(open).toHaveBeenCalledOnce();
   });
 });
@@ -147,9 +150,9 @@ describe("iOS", () => {
     const updates = await checked();
     expect(updates.snapshot()).toMatchObject({ installMode: "mobile_release", iosDownloadUrl: `${asset}.ipa` });
     const html = card(updates);
-    expect(html).toContain("Apple does not let an app replace itself");
-    expect(html).toContain("Download .ipa");
-    expect(html).not.toContain("Download &amp; restart");
+    expect(html).toContain("Apple no deja que una app se cambie a sí misma");
+    expect(html).toContain("Descargar .ipa");
+    expect(html).not.toContain("Descargar y reiniciar");
     await updates.install();
     await openRelease(page);
     expect(invoke.mock.calls).toEqual([["app_version"], ["open_release_url", { url: page }]]);
@@ -170,7 +173,7 @@ describe("macOS", () => {
     const transport = github(() => Response.json(release));
     const updates = await checked("startup");
     expect(updates.snapshot()).toMatchObject({ status: "available", installMode: "desktop_auto", releaseUrl: page });
-    expect(card(updates)).toContain("Download &amp; restart");
+    expect(card(updates)).toContain("Descargar y reiniciar");
     const seen: string[] = [];
     updates.subscribe(() => seen.push(updates.snapshot().status));
     await Promise.all([updates.install(), updates.install()]);
@@ -186,14 +189,14 @@ describe("macOS", () => {
     const updates = await checked();
     await updates.install();
     expect(updates.snapshot()).toEqual({ status: "error", currentVersion: "1.0.0", error: message, releaseUrl: page });
-    expect(card(updates)).toContain("Open release");
+    expect(card(updates)).toContain("Abrir su página");
   });
   it("falls back to the release page while no signing key is configured", async () => {
     const invoke = desktop({ app_version: () => "1.0.0", check_desktop_update: () => ({ status: "unconfigured" }) });
     github(() => Response.json(release));
     const updates = await checked();
     expect(updates.snapshot()).toMatchObject({ status: "available", installMode: "manual" });
-    expect(card(updates)).toContain("cannot install updates by itself");
+    expect(card(updates)).toContain("Esta copia no se actualiza sola");
     await updates.install();
     expect(invoke).not.toHaveBeenCalledWith("install_desktop_update", expect.anything());
   });

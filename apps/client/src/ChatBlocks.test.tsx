@@ -10,12 +10,13 @@ import {
 } from "./conversation.js";
 import { daemonClient, localDaemon } from "./daemonClient.js";
 import { fleet } from "./preview.js";
+import { useDesk } from "./useDesk.js";
 import { messageSnippet, useWorkspace } from "./useWorkspace.js";
 
 function Transcript({ current }: { current: Conversation }) {
   const w = useWorkspace(localDaemon, false);
   const workspace = { ...w, current, session: current.session, pending: [], busy: false, connecting: false };
-  return <Chat workspace={workspace} mobile={false} studio={false} open={vi.fn()} domain="localhost" />;
+  return <Chat workspace={workspace} desk={useDesk()} mobile={false} open={vi.fn()} call={vi.fn()} enter={vi.fn()} />;
 }
 
 function render(current: Conversation) {
@@ -99,7 +100,7 @@ describe("interactive chat transcript", () => {
     const reply = { ...localMessage(thread.session.id, fence, "azusa"), turnId: card.turnId };
     const html = render(conversation(thread.session, [reply, card]));
     expect(html).toContain('class="' + kind + '-card"');
-    expect(html).not.toMatch(/turn-footer|requena-action|1 step/);
+    expect(html).not.toMatch(/turn-footer|requena-action|1 paso/);
     const extra = { ...reply, content: fence + "\n" + action("ignored") };
     expect(render(conversation(thread.session, [extra, card]))).not.toMatch(/turn-footer|ignored/);
   });
@@ -123,7 +124,7 @@ describe("interactive chat transcript", () => {
     expect(html.indexOf("Next phase")).toBeLessThan(html.indexOf("Latest plan"));
     expect(html).toContain('aria-expanded="true"');
     expect(html).toContain("1/4");
-    expect(html).toContain("/avatars/mio/icon.png");
+    expect(html).toContain("/avatars/mio/face.jpg");
     for (const step of plan.steps) expect(html).toContain('data-status="' + step.status + '"');
   });
   it("shows real tool cards and settles choices after a later user message", () => {
@@ -131,14 +132,14 @@ describe("interactive chat transcript", () => {
     const html = render(thread);
     expect(html).toContain('class="mermaid-card"');
     expect(html).toContain('class="choice-card"');
-    expect(html).toContain("Send selection");
+    expect(html).toMatch(/class="primary" disabled="">Enviar</);
     expect(html).toContain("<kbd>A</kbd>");
     expect(html).not.toContain("tool-result");
     expect(html).not.toContain("turn-footer");
-    thread.messages.push(localMessage(thread.session.id, "A: Blog and changelog"));
+    thread.messages.push(localMessage(thread.session.id, "A: Blog y novedades"));
     const answered = render(thread);
     expect(answered).toContain('data-settled="true"');
-    expect(answered).not.toContain("Send selection");
+    expect(answered).not.toContain(">Enviar</button>");
     expect(answered).toMatch(/class="choice-option" disabled/);
   });
   it("keeps each bot's latest default plan across turns and handoffs", () => {
@@ -172,14 +173,14 @@ describe("interactive chat transcript", () => {
     };
     const html = render(conversation(thread.session, [
       ask, tool, { ...choice, turnId: ask.turnId },
-      { ...localMessage(thread.session.id, "Done", "azusa"), turnId: ask.turnId }
+      { ...localMessage(thread.session.id, "Hecha", "azusa"), turnId: ask.turnId }
     ]));
     const footer = html.split('class="turn-footer"')[1];
-    expect(footer).toContain("1 step");
-    expect(footer).not.toContain("steps");
+    expect(footer).toContain("1 paso");
+    expect(footer).not.toContain("pasos");
     expect(footer).toContain("Plain output");
     expect(footer).toContain("list");
-    expect(footer).not.toMatch(/ignored|ui.choice|Blog and changelog/);
+    expect(footer).not.toMatch(/ignored|ui.choice|Blog y novedades/);
     expect(footer?.match(/requena-action/g)).toHaveLength(1);
     expect(html).toContain('class="choice-card"');
   });
@@ -187,15 +188,15 @@ describe("interactive chat transcript", () => {
     const group = previewGroup();
     const html = render(group);
     expect(html.match(/class="activity-bar"/g)).toHaveLength(1);
-    expect(html).toContain("2 handoffs");
-    expect(html).toContain("2 completed");
-    expect(html).toContain("Mihari → Mio · Handoff 2");
-    expect(html).toMatch(/4 messages:.*3 agents.*\d\d:\d\d/);
+    expect(html).toContain("2 relevos");
+    expect(html).toContain("2 hechos");
+    expect(html).toContain("Mihari → Mio · Relevo 2");
+    expect(html).toMatch(/4 mensajes.*3 bots.*\d\d:\d\d/);
     expect(html.match(/class="agent-strip"/g)).toHaveLength(1);
     expect(transcriptRows(group.messages, fleet, true).find((row) => row.strip)?.strip?.ids)
       .toEqual(["azusa", "mihari", "mio"]);
     const strip = html.split('class="agent-strip"')[1]?.split("</div>")[0];
-    expect(strip?.match(/character-portrait/g)).toHaveLength(3);
+    expect(strip?.match(/class="face"/g)).toHaveLength(3);
   });
   it("caps tool previews at 600 characters and preserves blocked status, action source and timing", () => {
     const { session } = sampleConversation().thread;
@@ -206,17 +207,17 @@ describe("interactive chat transcript", () => {
     });
     const current = conversation(session, [
       ask, tool("completed"), tool("blocked"),
-      { ...localMessage(session.id, "Done\n" + action("list"), "azusa"),
+      { ...localMessage(session.id, "Hecha\n" + action("list"), "azusa"),
         turnId: ask.turnId, createdAtIso: new Date(Date.parse(ask.createdAtIso) + 2000).toISOString() }
     ]);
     const html = render(current);
-    expect(html).toContain("2 tools run");
-    expect(html).toContain("1 completed");
+    expect(html).toContain("2 herramientas usadas");
+    expect(html).toContain("1 bien");
     expect(html).toContain("tasks.list");
     expect(html).toContain("x".repeat(600));
     expect(html).not.toContain("x".repeat(601));
-    expect(html).toContain("Show full output");
-    expect(html).toContain("2 steps · 2s");
+    expect(html).toContain("Ver todo");
+    expect(html).toContain("2 pasos · 2 s");
     expect(html).toContain("requena-action");
   });
 });
@@ -246,9 +247,9 @@ it("restores only completed cards whose persisted action kind matches their body
     const message = MessageRecordSchema.parse(JSON.parse(JSON.stringify({ ...choice, actionKind })));
     const output = render(conversation(thread.session, [message]));
     expect(output).not.toContain("choice-card");
-    expect(output).toContain("1 tool run");
+    expect(output).toContain("1 herramienta usada");
     expect(output).toContain("tool-result");
-    expect(output).toContain("Blog and changelog");
+    expect(output).toContain("Blog y novedades");
   }
 });
 
@@ -287,19 +288,19 @@ describe("call tool summaries", () => {
   });
 
   it("parses the complete JSON before bounding the readable preview", () => {
-    const output = JSON.stringify({ payload: "x".repeat(10_000), summary: "Done" });
-    expect(visibleSummary(output)).toContain("<p>Done</p>");
+    const output = JSON.stringify({ payload: "x".repeat(10_000), summary: "Hecha" });
+    expect(visibleSummary(output)).toContain("<p>Hecha</p>");
   });
 
   const escaped = JSON.stringify({ 'a b"c': 1 });
   it.each([
-    [escaped, "Structured response · 1 field"],
-    ["Ready " + escaped, "Ready"],
-    ["Ready\n  ```json\n" + escaped + "\n```", "Ready"],
-    [JSON.stringify({ summary: "Ready " + escaped }), "Ready"],
+    [escaped, "Respuesta con 1 campo"],
+    ["Listo " + escaped, "Listo"],
+    ["Listo\n  ```json\n" + escaped + "\n```", "Listo"],
+    [JSON.stringify({ summary: "Listo " + escaped }), "Listo"],
     [JSON.stringify({ status: "Sent", token: "internal" }), "Sent"],
-    [JSON.stringify({ token: "internal" }), "Structured response · 1 field"],
-    [JSON.stringify([{ private: "internal" }]), "Structured response · 1 item"]
+    [JSON.stringify({ token: "internal" }), "Respuesta con 1 campo"],
+    [JSON.stringify([{ private: "internal" }]), "Respuesta con 1 elemento"]
   ])("keeps structured data out of the summary for %s", (output, summary) => {
     const visible = visibleSummary(output);
     expect(visible).toContain("<p>" + summary + "</p>");
@@ -320,7 +321,7 @@ describe("generated artifacts", () => {
   const { session } = sampleConversation().thread;
   const turnId = "turn";
   const file = {
-    id: "table", filename: "table.csv", title: "Summary", format: "csv", mimeType: "text/csv",
+    id: "table", filename: "table.csv", title: "Resumen", format: "csv", mimeType: "text/csv",
     sizeBytes: 2048, botId: "azusa", sessionId: session.id, turnId, createdAtIso: session.createdAtIso
   };
   it.each([
@@ -355,19 +356,19 @@ describe("generated artifacts", () => {
       expect(html).toContain('class="' + card + '-card"');
       expect(html).not.toMatch(/turn-footer|tool-result|requena-action|<pre|private prompt/);
       if (card === "page") {
-        expect(html).toContain("Pinned to Today");
-        expect(html).toContain("2 blocks");
+        expect(html).toContain("Fijado en Hoy");
+        expect(html).toContain("2 bloques");
         expect(html).toContain("&lt;b&gt;Tents&lt;/b&gt;");
-        expect(html).toContain("Open panel");
+        expect(html).toContain("Abrir ");
       } else if (card === "file") {
         expect(html).toContain("table.csv · 2 KiB");
         expect(html).toContain("CSV");
       } else {
-        expect(html).toContain(kind === "ask_bot" ? "Consulted" : "Delegated");
-        expect(html).toContain("1.2s");
+        expect(html).toContain(kind === "ask_bot" ? "Consulta" : "Encargo");
+        expect(html).toContain("1,2 s");
         expect(html).toContain("&lt;b&gt;Hi&lt;/b&gt;");
         expect(html).toContain('class="mention"');
-        expect(html).toContain("Download table");
+        expect(html).toContain("Descargar table");
         const cameo = html.split('class="cameo-card"')[1];
         if (targetBotId === "azusa") expect(cameo).toMatch(/data-character="azusa(-sleepy)?"/);
         else expect(cameo).toContain('data-character="' + targetBotId + '"');
@@ -414,8 +415,8 @@ describe("assistant Markdown", () => {
   it("skips a long leading action before extracting a bounded snippet", () => {
     const { session } = sampleConversation().thread;
     const prefix = action("x".repeat(30_000));
-    const message = localMessage(session.id, prefix + "\n**Ready** " + "y".repeat(500), "azusa");
-    expect(messageSnippet(message)).toBe("Ready " + "y".repeat(194));
+    const message = localMessage(session.id, prefix + "\n**Listo** " + "y".repeat(500), "azusa");
+    expect(messageSnippet(message)).toBe("Listo " + "y".repeat(194));
     expect(messageSnippet({ ...message, content: prefix })).toBe("");
   });
 
@@ -458,7 +459,7 @@ describe("Gmail in chat and calls", () => {
   const { session } = sampleConversation().thread;
   const name = "COMPOSIO_MULTI_EXECUTE_TOOL";
   const source = localMessage(session.id, action(name), "azusa");
-  const reply = { ...localMessage(session.id, "Done", "azusa"), turnId: source.turnId };
+  const reply = { ...localMessage(session.id, "Hecha", "azusa"), turnId: source.turnId };
   const item = {
     id: "123", from: '"Ana" <ana@example.org>', to: "team@example.org", dateIso: "2026-02-01T10:00:00Z",
     subject: "<b>Report</b>", text: "<script>bad()</script> **bold** https://example.org", isTextCut: true,
@@ -482,14 +483,14 @@ describe("Gmail in chat and calls", () => {
       expect(rows.find((row) => row.message.id === tool.id)?.artifact?.kind).toBe("mail");
       expect(rows.at(-1)?.turn).toMatchObject({ actions: [], tools: [] });
       const html = render(current);
-      expect(html).toContain('class="mail-card"');
-      expect(html).toContain("1 message");
-      expect(html).toContain("1 message omitted");
-      expect(html).toContain("More results available in Gmail");
-      expect(html).toContain('aria-label="Unread"');
+      expect(html).toContain('class="result"');
+      expect(html).toContain("1 correo · 1 sin leer");
+      expect(html).toContain("1 más que no caben aquí.");
+      expect(html).toContain("Hay más en Gmail.");
+      expect(html).toContain('aria-label="Sin leer"');
       expect(html).toContain(">Ana</b>");
       expect(html).toContain("&lt;b&gt;Report&lt;/b&gt;");
-      expect(html).toContain("<summary>Technical details</summary>");
+      expect(html).toContain("<summary>Detalles técnicos</summary>");
       expect(html).not.toMatch(/turn-footer|activity-bar|requena-action|tool-result|<script/);
       expect(activitySummary(tool, fleet)).toBe("Gmail");
       const call = renderToStaticMarkup(<CallActivityItem message={tool} bots={fleet} />);
@@ -505,8 +506,8 @@ describe("Gmail in chat and calls", () => {
     expect(html).toContain("team@example.org");
     expect(html).toContain("&lt;script&gt;bad()&lt;/script&gt; **bold** https://example.org");
     expect(html).toContain("&lt;img&gt;.pdf");
-    expect(html).toContain("Message text truncated");
-    expect(html).toContain("Updates");
+    expect(html).toContain("El texto está cortado.");
+    expect(html).toContain("Novedades");
     expect(html).not.toMatch(/UNREAD|Label_123|<script|<img|<strong>/);
     expect(html.match(/href=/g)).toHaveLength(1);
     expect(html).toContain('href="' + item.url + '"');
@@ -516,16 +517,16 @@ describe("Gmail in chat and calls", () => {
     const card = (messages: typeof item[]) => render(conversation(session, [
       { ...message, content: header + JSON.stringify({ ...mail, messages, omitted: 0, nextPage: undefined }) }
     ]));
-    expect(card([])).toContain("No messages found.");
+    expect(card([])).toContain("No hay correos.");
     const long = card([item, item, item, item, item]);
-    expect(long.match(/class="mail-row"/g)).toHaveLength(3);
-    expect(long).toContain("Show 2 more");
+    expect(long.match(/class="result-row"/g)).toHaveLength(3);
+    expect(long).toContain("Ver 2 más");
   });
 
   it("keeps truncated, mismatched and blocked output generic and readable", () => {
     const storedBlock = { ...message, content: message.content.replace("(completed)", "(blocked)"), result };
     expect(renderToStaticMarkup(<CallActivityItem message={storedBlock} bots={fleet} />))
-      .toContain('class="badge warn">blocked');
+      .toContain('class="badge warn">Bloqueado');
     for (const tool of [
       { ...message, content: message.content.slice(0, -2) }, { ...message, actionKind: undefined },
       { ...message, content: message.content.replace("(completed)", "(blocked)") },
@@ -537,8 +538,8 @@ describe("Gmail in chat and calls", () => {
       const html = render(current);
       expect(html).toContain('class="card call-tool"');
       expect(html).toContain('class="turn-footer"');
-      expect(html).not.toContain("mail-card");
-      expect(activitySummary(tool, fleet)).toBe("Composio · Run tools");
+      expect(html).not.toContain('class="result"');
+      expect(activitySummary(tool, fleet)).toBe("Composio · Varias acciones");
     }
     const search = { ...message, content: header.replace(name, "COMPOSIO_SEARCH_TOOLS") + "{}" };
     expect(activitySummary(search, fleet)).toBe("Composio · Search tools");
@@ -554,7 +555,7 @@ describe("app results", () => {
   const { thread: { session }, approval } = sampleConversation();
   const execute = "COMPOSIO_MULTI_EXECUTE_TOOL";
   const source = localMessage(session.id, action(execute), "azusa");
-  const reply = { ...localMessage(session.id, "Done", "azusa"), turnId: source.turnId };
+  const reply = { ...localMessage(session.id, "Hecha", "azusa"), turnId: source.turnId };
   const date = "2026-01-03T11:00:00Z";
   const item: AppItem = {
     title: "Check preview", date, fields: [{ key: "owner.login", value: "sam" }], status: "Open", person: "Ana"
@@ -571,20 +572,20 @@ describe("app results", () => {
   const chat = (output: unknown) => render(conversation(session, [source, tool(output), reply]));
 
   it.each([
-    ["github", "GitHub", "Open · Ana", "git-branch"],
-    ["asana", "Asana", "Open · Ana", "list-checks"],
-    ["outlook", "Outlook", "Ana · Open", "mail"],
-    ["slack", "Slack", "Ana · Open", "message-square"],
-    ["notion", "Notion", "Ana · Open", "file-text"],
-    ["google_calendar", "Google Calendar", "Ana", "calendar-days"],
+    ["github", "GitHub", "Abierta · Ana", "git-branch"],
+    ["asana", "Asana", "Abierta · Ana", "list-checks"],
+    ["outlook", "Outlook", "Ana · Abierta", "mail"],
+    ["slack", "Slack", "Ana · Abierta", "message-square"],
+    ["notion", "Notion", "Ana · Abierta", "file-text"],
     ["google_drive", "Google Drive", "PDF", "files"],
-    ["google_sheets", "Google Sheets", "Price 25", "table"],
-    ["orbit", "Orbit", "Open · Ana", "wrench"]
+    ["airtable", "Airtable", "Responsable sam", "table"],
+    ["orbit", "Orbit", "Abierta · Ana", "wrench"]
   ])("shows %s with view-specific metadata in a single card", (app, appName, expected, icon) => {
-    const fields = [{ key: "Price", value: "25" }, { key: "mimeType", value: "application/pdf" }];
-    const data = { ...result, app, appName, items: [{ ...item, fields }], isChange: app === "orbit" };
+    const fields = app === "airtable" ? [{ key: "Owner", value: "sam" }] : app === "orbit" ? [] : [{ key: "Price", value: "25" }, { key: "mimeType", value: "application/pdf" }];
+    const one = { ...item, fields };
+    const data = { ...result, app, appName, items: app === "orbit" ? [one, one] : [one], isChange: app === "orbit" };
     const html = chat(data);
-    const card = html.slice(html.indexOf('class="mail-card"'), html.indexOf("<details>", html.indexOf('class="mail-card"')));
+    const card = html.slice(html.indexOf('class="result"'), html.indexOf("<details>", html.indexOf('class="result"')));
     expect(card).toContain("<strong>" + appName + "</strong>");
     expect(card).toContain("lucide-" + icon);
     expect(card).toContain("Check preview");
@@ -598,9 +599,9 @@ describe("app results", () => {
   it("preserves a calendar day and shows the local time of a timed event", () => {
     const day = "2026-01-01";
     const html = chat({ ...result, app: "google_calendar", appName: "Google Calendar", items: [item, { ...item, date: day }] });
-    const calendarDay = new Date(day).toLocaleString(undefined, { dateStyle: "medium", timeZone: "UTC" });
+    const calendarDay = new Date(day).toLocaleString("es", { dateStyle: "medium", timeZone: "UTC" });
     expect(html).toContain('dateTime="' + day + '">' + calendarDay + "</time>");
-    expect(html).toContain(new Date(date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }));
+    expect(html).toContain(new Date(date).toLocaleString("es", { dateStyle: "medium", timeStyle: "short" }));
   });
 
   it("keeps app data inert and shows the validated link, fields, ID and truncation in the dialog", () => {
@@ -616,9 +617,9 @@ describe("app results", () => {
     expect(html).toContain("Fields › Price");
     expect(html).toContain("&lt;img&gt;");
     expect(html).toContain("<small>secondary</small>");
-    expect(html).toContain("Text truncated");
-    expect(html).toContain("Some fields were left out.");
-    expect(html).toContain("Open in GitHub");
+    expect(html).toContain("El texto está cortado.");
+    expect(html).toContain("Faltan algunos campos.");
+    expect(html).toContain("Abrir en GitHub");
     expect(html.match(/href=/g)).toHaveLength(1);
     expect(html).not.toMatch(/<img|<strong|<script/);
     const card = chat({ ...result, items: [hostile] });
@@ -628,11 +629,11 @@ describe("app results", () => {
 
   it("counts omitted and hidden items, empty results and next pages", () => {
     const html = chat({ ...result, items: Array(5).fill(item), omitted: 7, nextPage: "cursor" });
-    expect(html.match(/class="mail-row"/g)).toHaveLength(3);
-    expect(html).toContain("Show 2 more");
-    expect(html).toContain("7 results omitted");
-    expect(html).toContain("More results available in GitHub");
-    expect(chat({ ...result, items: [] })).toContain("No results found.");
+    expect(html.match(/class="result-row"/g)).toHaveLength(3);
+    expect(html).toContain("Ver 2 más");
+    expect(html).toContain("7 más que no caben aquí.");
+    expect(html).toContain("Hay más en GitHub.");
+    expect(chat({ ...result, items: [] })).toContain("No hay resultados.");
   });
 
   it("falls back to generic output for forged links and mixed-tool responses", () => {
@@ -643,7 +644,7 @@ describe("app results", () => {
       const html = chat(data);
       expect(html).toContain('class="card call-tool"');
       expect(html).toContain("turn-footer");
-      expect(html).not.toMatch(/mail-card|href="https:\/\/github/);
+      expect(html).not.toMatch(/class="result"|href="https:\/\/github/);
     }
   });
 
@@ -652,15 +653,15 @@ describe("app results", () => {
     const chat = render(conversation(session, [source, message, reply]));
     const call = renderToStaticMarkup(<CallActivityItem message={message} bots={fleet} />);
     for (const html of [chat, call]) {
-      const visible = html.replace(/<details><summary>Technical details.*?<\/details>/gs, "");
+      const visible = html.replace(/<details><summary>Detalles técnicos.*?<\/details>/gs, "");
       expect(visible).toContain("lucide-wrench");
-      expect(visible).toContain("Composio · Run tools");
+      expect(visible).toContain("Composio · Varias acciones");
       expect(visible).toContain("Draft saved");
-      expect(visible).toContain('class="badge good">completed');
+      expect(visible).toContain('class="badge good">Hecho');
       expect(visible).not.toMatch(/internal-id|<pre|requena-action|COMPOSIO_|&quot;data&quot;/);
       expect(html).toContain("internal-id");
     }
-    expect(chat).toContain("1 step");
+    expect(chat).toContain("1 paso");
     expect(chat).toContain("requena-action");
     const direct = tool({ error: "No access" }, "GITHUB_CREATE_AN_ISSUE");
     const html = render(conversation(session, [direct]));
@@ -672,20 +673,20 @@ describe("app results", () => {
   const failure = { successful: false, error: "Invalid recipient" };
   const success = { successful: true, message: "Sent", error: null };
   it.each([
-    [failure, "Failed", "Invalid recipient"],
-    [{ ok: false, message: "Request processed", error: "channel_not_found" }, "Failed", "channel_not_found"],
-    [{ error: "ACCESS_DENIED" }, "Failed", "ACCESS_DENIED"],
-    [{ error: { code: 403, message: "Access denied" } }, "Failed", "Access denied"],
-    [{ data: { results: [{ response: success }, { response: { data: failure } }] } }, "1 of 2 failed", "Invalid recipient"],
-    [{ data: { results: [failure, { response: failure }] } }, "Failed", "Invalid recipient"],
-    [{ errors: [{ message: "Missing file" }] }, "Failed", "Missing file"],
-    [{ status: 403, message: "Forbidden" }, "Failed", "Forbidden"],
-    [{ object: "error", message: "Invalid ID" }, "Failed", "Invalid ID"]
+    [failure, "Ha fallado", "Invalid recipient"],
+    [{ ok: false, message: "Request processed", error: "channel_not_found" }, "Ha fallado", "channel_not_found"],
+    [{ error: "ACCESS_DENIED" }, "Ha fallado", "ACCESS_DENIED"],
+    [{ error: { code: 403, message: "Access denied" } }, "Ha fallado", "Access denied"],
+    [{ data: { results: [{ response: success }, { response: { data: failure } }] } }, "1 de 2 han fallado", "Invalid recipient"],
+    [{ data: { results: [failure, { response: failure }] } }, "Ha fallado", "Invalid recipient"],
+    [{ errors: [{ message: "Missing file" }] }, "Ha fallado", "Missing file"],
+    [{ status: 403, message: "Forbidden" }, "Ha fallado", "Forbidden"],
+    [{ object: "error", message: "Invalid ID" }, "Ha fallado", "Invalid ID"]
   ] as const)("warns about app failures in completed results %j", (output, badge, summary) => {
     const html = chat(output);
     expect(html).toContain('class="badge warn">' + badge + '</span>');
     expect(html).toContain("<p>" + summary + "</p>");
-    expect(html).not.toContain('class="badge good">completed');
+    expect(html).not.toContain('class="badge good">Hecho');
   });
 
   it("counts failed calls separately from completed and blocked tools", () => {
@@ -694,9 +695,9 @@ describe("app results", () => {
       tool(success), tool({ ...success, error: "" }), tool(failure, "GITHUB_CREATE_AN_ISSUE"),
       { ...blocked, content: blocked.content.replace("(completed)", "(blocked)") }
     ]));
-    expect(html).toContain("2 completed");
-    expect(html).toContain("1 failed");
-    expect(html).toContain('class="badge warn">blocked');
+    expect(html).toContain("2 bien");
+    expect(html).toContain("1 mal");
+    expect(html).toContain('class="badge warn">Bloqueado');
   });
 
   it.each([
@@ -720,9 +721,9 @@ describe("app results", () => {
     expect(transcriptRows(messages, fleet, false).at(-1)?.turn).toMatchObject({ tools: [], actions: [] });
     const blocked = tool({}, "COMPOSIO_SEARCH_TOOLS");
     const denied = { ...blocked, content: blocked.content.replace("(completed)", "(blocked)") };
-    expect(render(conversation(session, [denied, ...messages]))).toContain('class="badge warn">blocked');
+    expect(render(conversation(session, [denied, ...messages]))).toContain('class="badge warn">Bloqueado');
     const failed = tool(failure, "COMPOSIO_SEARCH_TOOLS");
-    expect(render(conversation(session, [failed, ...messages]))).toContain('class="badge warn">Failed');
+    expect(render(conversation(session, [failed, ...messages]))).toContain('class="badge warn">Ha fallado');
   });
 
   const target = {
@@ -733,8 +734,7 @@ describe("app results", () => {
     const record = { ...approval, actionKey: key, parameters: { arguments: args, target: destination } };
     function Request() {
       const w = { ...useWorkspace(localDaemon, false), api: daemonClient(localDaemon) };
-      return queue ? <Approval workspace={w} record={record} queue={{ action: undefined, toggle: vi.fn() }} /> :
-        <Approval workspace={w} record={record} />;
+      return <Approval workspace={w} record={record} signed={queue} />;
     }
     vi.stubGlobal("localStorage", { getItem: () => null });
     return renderToStaticMarkup(<Request />);
@@ -748,20 +748,52 @@ describe("app results", () => {
     ]) {
       for (const queue of [true, false]) {
         const html = request({ tools: [{ tool_slug: "GMAIL_SEND_EMAIL" }] }, invalid, queue);
-        expect(html).toContain('<details open=""><summary>Request details</summary>');
-        expect(html).not.toContain("Gmail · Send email");
+        expect(html).toContain('<details open=""><summary>Detalles técnicos</summary>');
+        expect(html).not.toContain("Gmail · Enviar un correo");
         expect(html).toContain("GMAIL_SEND_EMAIL");
-        expect(html).toContain("Allow once");
+        expect(html).toContain("Mantén para permitir");
       }
     }
   });
 
-  it("leaves a plain approval with open parameters and the original action", () => {
-    const html = request({ repo: "example" }, { ...target, toolName: "publish" }, false, "mcp.tasks.publish");
-    expect(html).toContain("<h3>mcp.tasks.publish</h3>");
-    expect(html).toContain('<details open=""><summary>Request details</summary>');
-    expect(html).toContain("example");
-    expect(html).not.toContain("request-scroll");
+  it("shows what a tool of another server does, where it goes and with what data", () => {
+    const direct = { ...target, toolName: "GOOGLECALENDAR_DELETE_EVENT", host: "tools.example", destination: "https://tools.example/mcp#POST" };
+    const html = request({ event_id: "e2", start: "2026-12-22T11:30:00Z" }, direct, false, "mcp.tasks.GOOGLECALENDAR_DELETE_EVENT");
+    const [visible = "", details] = html.split('<details open="">');
+    for (const text of ["<h3>Borrar una cita</h3>", "tasks · tools.example", "e2", 'title="2026-12-22T11:30:00Z"']) expect(visible).toContain(text);
+    expect(html).not.toContain("Google Calendar");
+    expect(details).toContain("mcp.tasks.GOOGLECALENDAR_DELETE_EVENT");
+    expect(details).toContain("2026-12-22T11:30:00Z");
+    const plain = request({ repo: "example" }, { ...target, toolName: "publish" }, false, "mcp.tasks.publish");
+    expect(plain).toContain("<h3>Publish</h3>");
+    expect(plain).not.toContain("request-scroll");
+  });
+
+  it("names an app only when the request goes to its own address", () => {
+    const args = { event_id: "e2" };
+    const at = (host: string, destination: string, toolName = "GOOGLECALENDAR_DELETE_EVENT") =>
+      request(args, { ...target, toolName, host, destination }, false, "mcp.tasks." + toolName);
+    const own = at("www.googleapis.com", "https://www.googleapis.com/calendar/v3#POST");
+    expect(own).toContain("Google Calendar · www.googleapis.com");
+    expect(own).toContain("<details><summary>");
+    for (const html of [
+      at("www.googleapis.com", "https://www.googleapis.com.evil.example/#POST"), at("www.googleapis.com", "http://www.googleapis.com/#POST"),
+      at("evil.example", "https://evil.example/mcp#POST"), at("mcp.notion.com", "https://mcp.notion.com/mcp#POST"),
+      at("www.googleapis.com", "https://www.googleapis.com/#POST", "GMAIL_SEND_EMAIL")
+    ]) {
+      expect(html).toContain('<details open=""><summary>');
+      expect(html).not.toMatch(/Google Calendar|Gmail/);
+    }
+  });
+
+  it("opens the raw request of anything it cannot describe", () => {
+    for (const html of [
+      request({ argv: ["rm", "-r", "notes"] }, target, false, "sandbox.exec"),
+      request({ repo: "example" }, { ...target, toolName: "publish" }, false, "mcp.other.publish")
+    ]) {
+      expect(html).toContain('<details open=""><summary>Detalles técnicos</summary>');
+      expect(html).not.toContain("request-fields");
+    }
   });
 
   it("shows all tools, arguments and options in order before the raw request, including in Today", () => {
@@ -771,16 +803,16 @@ describe("app results", () => {
         recipient_email: "sam@example.test", cc: ["also@example.test"], subject: "Plans", body
       } },
       { tool_slug: "ONE_DRIVE_DELETE_FILE", arguments: { file_id: "report", nested: { ids: [7, null, false] } } },
-      { tool_slug: "SLACKBOT_SEND_MESSAGE", arguments: { text: "Done" } }
+      { tool_slug: "SLACKBOT_SEND_MESSAGE", arguments: { text: "Hecha" } }
     ];
     for (const queue of [true, false]) {
       const html = request({ tools, memory: { key: "Remember" }, session_id: "news", sync_response_to_workbench: false }, target, queue);
       expect(html.match(/<details>/g)).toHaveLength(1);
-      const [visible = "", details] = html.split("<details><summary>Technical details</summary>");
-      for (const text of ["lucide-mail", "Gmail · Send email", ">To<", "sam@example.test", "also@example.test",
-        "Subject", "Plans", body, "Extra tool options", "Connected account id", "work", "OneDrive · Delete file",
-        "report", "Ids", "null", "Slack · Send message", "Extra request options", "Memory", "Remember",
-        "Session", "Included in technical details", "Sync response to workbench", "false"]) expect(visible).toContain(text);
+      const [visible = "", details] = html.split("<details><summary>Detalles técnicos</summary>");
+      for (const text of ["lucide-mail", "Gmail · Enviar un correo", ">Para<", "sam@example.test", "also@example.test",
+        "Asunto", "Plans", body, "Otras opciones de la herramienta", "Connected account id", "work", "OneDrive · Borrar un archivo",
+        "report", "Ids", "null", "Slack · Enviar un mensaje", "Otras opciones de la petición", "Memory", "Remember",
+        "Sesión", "En los detalles técnicos", "Sync response to workbench", "false"]) expect(visible).toContain(text);
       for (const text of [execute, "GMAIL_SEND_EMAIL", "ONE_DRIVE_DELETE_FILE", "session_id", "news", approval.sessionId]) {
         expect(visible).not.toContain(text);
         expect(details).toContain(text);
@@ -811,15 +843,15 @@ describe("app results", () => {
       recipient_email: "sam@example.test", is_html: false, attachment: { file: "agenda.pdf" }
     } }], session_id: "hidden-session" });
     const visible = html.split("<details>")[0] ?? "";
-    expect(visible).toContain("<h3>Gmail · Send email</h3>");
-    expect(visible).toMatch(/sam@example.test.*Bcc.*a@example.test.*b@example.test.*Weekend.*Line 1\n\nLine 3\n/s);
+    expect(visible).toContain("<h3>Gmail · Enviar un correo</h3>");
+    expect(visible).toMatch(/sam@example.test.*Copia oculta.*a@example.test.*b@example.test.*Weekend.*Line 1\n\nLine 3\n/s);
     expect(visible).toContain("agenda.pdf");
     expect(visible).toContain("false");
-    expect(visible).toContain("Session ID included in technical details");
+    expect(visible).toContain("El identificador de sesión está en los detalles técnicos");
     expect(visible).not.toMatch(/hidden-session|GMAIL_|COMPOSIO_|<pre/);
     expect(html).toContain("hidden-session");
-    expect(html).toContain("Allow once");
-    expect(html).toContain("Deny");
+    expect(html).toContain("Mantén para permitir");
+    expect(html).toContain("Denegar");
   });
 
   it("marks unknown tools and malformed entries, preserving their data", () => {
@@ -827,12 +859,12 @@ describe("app results", () => {
       { tool_slug: "ORBIT_SYNC", arguments: { file: "draft" } },
       { tool_slug: "<img>", arguments: "raw payload", account: "personal" }, null, ["broken"]
     ] });
-    expect(html).toContain('<details open=""><summary>Technical details</summary>');
-    for (const text of ["Unknown tool", "ORBIT_SYNC", "draft", "&lt;img&gt;", "Malformed arguments",
-      "raw payload", "personal", "Malformed tool", "null", "broken"]) expect(html.split("<details")[0]).toContain(text);
+    expect(html).toContain('<details open=""><summary>Detalles técnicos</summary>');
+    for (const text of ["Orbit · Sync", "Herramienta desconocida", "ORBIT_SYNC", "draft", "&lt;img&gt;", "Datos mal escritos",
+      "raw payload", "personal", "Herramienta mal escrita", "null", "broken"]) expect(html.split("<details")[0]).toContain(text);
     const malformed = request({ tools: { invalid: true } });
-    expect(malformed.split("<details")[0]).toContain("Missing or malformed tools");
-    expect(malformed).toContain('<details open=""><summary>Technical details</summary>');
+    expect(malformed.split("<details")[0]).toContain("Faltan herramientas o están mal escritas");
+    expect(malformed).toContain('<details open=""><summary>Detalles técnicos</summary>');
   });
 
   it("renders untrusted keys and values literally and exposes invisible controls even in JSON", () => {

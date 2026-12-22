@@ -80,12 +80,12 @@ describe("QR reader", () => {
     ]);
   });
   it.each([
-    ["NotAllowedError", "permission denied"],
-    ["SecurityError", "permission denied"],
-    ["NotFoundError", "No camera found"],
-    ["OverconstrainedError", "No camera found"],
-    ["NotReadableError", "in use by another app"],
-    ["TypeError", "unavailable"]
+    ["NotAllowedError", "No hay permiso para la cámara"],
+    ["SecurityError", "No hay permiso para la cámara"],
+    ["NotFoundError", "no tiene cámara"],
+    ["OverconstrainedError", "no tiene cámara"],
+    ["NotReadableError", "la usa otra app"],
+    ["TypeError", "Aquí no se puede escanear"]
   ])("explains %s", (name, message) => {
     expect(classifyQRError(new DOMException("", name))).toContain(message);
   });

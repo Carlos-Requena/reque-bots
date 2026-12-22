@@ -87,7 +87,7 @@ export function Stage({
         ref={ref}
         tabIndex={status === "ready" ? 0 : -1}
         aria-hidden={status !== "ready"}
-        aria-label={label + ". Drag or use arrow keys to rotate. Double-click or press Home to reset."}
+        aria-label={label + ". Arrastra o usa las flechas para girarlo. Con doble clic o Inicio vuelve a su sitio."}
       />
       {status !== "ready" ? (
         <div className="fallback">
@@ -95,22 +95,22 @@ export function Stage({
           {status === "invalid" ? (
             <span role="alert">
               {source
-                ? "Cannot display this GLB. Choose a model with embedded textures."
-                : "This 3D companion could not load. Showing the 2D avatar instead."}
+                ? "Este GLB no se puede ver. Elige uno con las texturas dentro."
+                : "El 3D no se ha cargado. Este es su dibujo."}
             </span>
           ) : status === "offline" ? (
-            "Enable WebGL 2 for 3D."
+            "Activa WebGL 2 para ver el 3D."
           ) : (
-            "Loading companion…"
+            "Cargando"
           )}
         </div>
       ) : (
         <>
-          <button type="button" className="icon" title="Reset view" onClick={() => setReset((r) => r + 1)}>
+          <button type="button" className="icon" title="Vista normal" onClick={() => setReset((r) => r + 1)}>
             <RotateCcw />
           </button>
           <small>
-            <MoveHorizontal /> Drag to rotate
+            <MoveHorizontal /> Arrastra para girarlo
           </small>
         </>
       )}

@@ -1,47 +1,45 @@
 import { useId, useState, type ReactNode } from "react";
 import {
-  CalendarDays, ChevronRight, ExternalLink, Files, FileText, GitBranch, ListChecks, Mail,
+  CalendarDays, ChevronDown, ChevronRight, ExternalLink, Files, FileText, GitBranch, ListChecks, Mail,
   MessageSquare, Table2, Wrench, X, type LucideIcon
 } from "lucide-react";
 import { APP_CATALOG, isKnownApp, type AppResult, type AppView, type MailResult } from "@requena-bots/shared";
 import { ChatLink } from "./ChatLink.js";
+import { shortWhen } from "./look/when.js";
 import { useDialog } from "./useDialog.js";
 
 const VISIBLE_ITEMS = 3;
 const views = {
-  mail: [Mail, "message"], events: [CalendarDays, "event"], files: [Files, "file"],
-  code: [GitBranch, "result"], messages: [MessageSquare, "message"], pages: [FileText, "page"],
-  rows: [Table2, "row"], tasks: [ListChecks, "task"]
-} as const satisfies Record<AppView, readonly [LucideIcon, string]>;
+  mail: [Mail, "correo", "correos"], events: [CalendarDays, "cita", "citas"], files: [Files, "archivo", "archivos"],
+  code: [GitBranch, "resultado", "resultados"], messages: [MessageSquare, "mensaje", "mensajes"],
+  pages: [FileText, "página", "páginas"], rows: [Table2, "fila", "filas"], tasks: [ListChecks, "tarea", "tareas"]
+} as const satisfies Record<AppView, readonly [LucideIcon, string, string]>;
 
 export function appPresentation(app: string, appName: string) {
   const view = isKnownApp(app) ? APP_CATALOG[app].view : undefined;
-  const [Icon, noun] = view ? views[view] : [Wrench, "result"];
-  return { label: appName, Icon, noun, view };
+  const [Icon, noun, plural] = view ? views[view] : [Wrench, "resultado", "resultados"];
+  return { label: appName, Icon, noun, plural, view };
 }
 
 export function resultPresentation(result: AppResult | MailResult) {
   const info = appPresentation(result.app, result.kind === "mail" ? APP_CATALOG.gmail.name : result.appName);
-  const noun = result.kind === "app" && result.isChange ? "result" : info.noun;
+  const [noun, plural] = result.kind === "app" && result.isChange ? ["resultado", "resultados"] : [info.noun, info.plural];
   const count = result.kind === "mail" ? result.messages.length : result.items.length;
-  return { ...info, noun, count: quantity(count, noun) };
+  return { ...info, noun, plural, count: quantity(count, noun, plural) };
 }
 
-function quantity(count: number, noun: string) {
-  return count + " " + noun + (count === 1 ? "" : "s");
+function quantity(count: number, noun: string, plural: string) {
+  return count + " " + (count === 1 ? noun : plural);
 }
 
 export function ResultDate({ dateIso, full = false }: { dateIso: string; full?: boolean }) {
   const date = new Date(dateIso);
-  const today = new Date();
-  const options: Intl.DateTimeFormatOptions = dateIso.length === 10 ? { dateStyle: "medium", timeZone: "UTC" } :
-    full ? { dateStyle: "medium", timeStyle: "short" } :
-    today.toDateString() === date.toDateString() ? { hour: "numeric", minute: "2-digit" } :
-      { month: "short", day: "numeric", year: today.getFullYear() === date.getFullYear() ? undefined : "numeric" };
-  return <time dateTime={dateIso}>{date.toLocaleString(undefined, options)}</time>;
+  const text = dateIso.length === 10 ? date.toLocaleDateString("es", { dateStyle: "medium", timeZone: "UTC" }) :
+    full ? date.toLocaleString("es", { dateStyle: "medium", timeStyle: "short" }) : shortWhen(dateIso);
+  return <time dateTime={dateIso}>{text}</time>;
 }
 
-export function ResultDialog({ label, Icon, heading, url, close, children, closeLabel = "Close result" }: {
+export function ResultDialog({ label, Icon, heading, url, close, children, closeLabel = "Cerrar resultado" }: {
   label: string; Icon: LucideIcon; heading: string; url: string | undefined; close: () => void;
   children: ReactNode; closeLabel?: string;
 }) {
@@ -53,47 +51,58 @@ export function ResultDialog({ label, Icon, heading, url, close, children, close
       <div className="sheet">
         <div className="row sheet-head">
           <Icon aria-hidden="true" /><b>{label}</b>
-          <button type="button" className="icon" aria-label={closeLabel} onClick={dismiss}><X /></button>
+          <button type="button" className="round" aria-label={closeLabel} onClick={dismiss}><X /></button>
         </div>
         <h2 id={title} dir="auto">{heading}</h2>
         {children}
-        {url && <ChatLink href={url}>Open in {label} <ExternalLink aria-hidden="true" /></ChatLink>}
+        {url && <ChatLink href={url}>Abrir en {label} <ExternalLink aria-hidden="true" /></ChatLink>}
       </div>
     </dialog>
   );
 }
 
-export function ResultCard<T>({ result, items, output, row, dialog, unread }: {
+export function Technical({ output }: { output: string }) {
+  return <details className="technical"><summary>Detalles técnicos</summary><pre tabIndex={0}>{output}</pre></details>;
+}
+
+/** A result list that is one line until it is opened. The most important rows come first. */
+export function ResultCard<T>({ result, items, output, row, dialog, unread, lead, note, folded = false, children }: {
   result: MailResult | AppResult; items: T[]; output: string;
   row: (item: T) => ReactNode; dialog: (item: T, close: () => void) => ReactNode;
-  unread?: (item: T) => boolean;
+  unread?: (item: T) => boolean; lead?: ((item: T) => ReactNode) | undefined; note?: string | undefined; folded?: boolean; children?: ReactNode;
 }) {
   const [selected, select] = useState<T>();
   const [expanded, expand] = useState(false);
-  const { Icon, label, count, noun } = resultPresentation(result);
+  const [open, fold] = useState(!folded);
+  const { Icon, label, count, plural } = resultPresentation(result);
   const more = items.length - VISIBLE_ITEMS;
   const visible = expanded ? items : items.slice(0, VISIBLE_ITEMS);
   return (
-    <article className="mail-card" aria-label={label}>
-      <div className="actions mail-head">
-        <Icon aria-hidden="true" /><strong>{label}</strong>
-        <small>{count}</small>
-      </div>
-      {!items.length && <small>No {noun}s found.</small>}
-      {visible.map((item, index) => (
-        <button key={index} type="button" aria-haspopup="dialog" className="mail-row" data-unread={unread?.(item)}
-          onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); select(item); }}>
-          {unread && <span role="img" aria-label={unread(item) ? "Unread" : "Read"} />}
-          <span className="mail-summary">{row(item)}</span>
-          <ChevronRight aria-hidden="true" />
-        </button>
-      ))}
-      {more > 0 && <button className="mail-toggle" type="button" aria-expanded={expanded} onClick={() => expand(!expanded)}>
-        {expanded ? "Show fewer " + noun + "s" : "Show " + more + " more"}
-      </button>}
-      {result.omitted > 0 && <small>{quantity(result.omitted, noun)} omitted.</small>}
-      {result.nextPage && <small>More results available in {label}.</small>}
-      <details><summary>Technical details</summary><pre tabIndex={0}>{output}</pre></details>
+    <article className="result" aria-label={label} data-open={open}>
+      <button type="button" className="result-line" aria-expanded={open} onClick={() => fold(!open)}>
+        <Icon aria-hidden="true" />
+        <span><strong>{label}</strong><small>{count}{note && " · " + note}</small></span>
+        <ChevronDown aria-hidden="true" />
+      </button>
+      {open && <div className="result-body">
+        {children}
+        {!items.length && <small>No hay {plural}.</small>}
+        {visible.map((item, index) => (
+          <button key={index} type="button" aria-haspopup="dialog" className="result-row" data-unread={unread?.(item)}
+            onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); select(item); }}>
+            {lead?.(item)}
+            {unread && <span role="img" aria-label={unread(item) ? "Sin leer" : "Leído"} />}
+            <span className="result-text">{row(item)}</span>
+            <ChevronRight aria-hidden="true" />
+          </button>
+        ))}
+        {more > 0 && <button className="link" type="button" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+          {expanded ? "Ver menos " + plural : "Ver " + more + " más"}
+        </button>}
+        {result.omitted > 0 && <small>{result.omitted} más que no caben aquí.</small>}
+        {result.nextPage && <small>Hay más en {label}.</small>}
+        <Technical output={output} />
+      </div>}
       {selected && dialog(selected, () => select(undefined))}
     </article>
   );

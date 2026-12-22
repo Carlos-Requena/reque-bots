@@ -73,7 +73,7 @@ describe("SSE", () => {
         headers: streamHeaders
       })
     );
-    await expect(client.send(session.id, azusa.id, "Hi", emit)).rejects.toThrow("Turn interrupted");
+    await expect(client.send(session.id, azusa.id, "Hi", emit)).rejects.toThrow("Se ha cortado");
     expect(emit.mock.calls).toEqual([[started]]);
   });
   it("allows 45 seconds of silence after each heartbeat or partial frame", async () => {
@@ -89,7 +89,7 @@ describe("SSE", () => {
       });
       const { client } = mock(new Response(body, { headers: streamHeaders }));
       const result = expect(client.send(session.id, azusa.id, "Hi", vi.fn())).rejects.toThrow(
-        "Turn interrupted"
+        "Se ha cortado"
       );
       for (const chunk of [": keep-alive\n\n", "d", "ata: "]) {
         await vi.advanceTimersByTimeAsync(44_999);
@@ -149,10 +149,10 @@ describe("SSE", () => {
       turnId: "turn",
       approval: sampleConversation().approval
     });
-    const decided = { ...pending, notice: "Allowed once" };
+    const decided = { ...pending, notice: "Permitido una vez" };
     const streamed = applyEvent(decided, event);
-    expect(streamed.notice).toBe("Allowed once");
-    expect(applyEvent(streamed, completed).notice).toBe("Allowed once");
+    expect(streamed.notice).toBe("Permitido una vez");
+    expect(applyEvent(streamed, completed).notice).toBe("Permitido una vez");
     const compacted = applyEvent(streamed, {
       type: "compaction_triggered",
       turnId: "turn",
@@ -161,7 +161,7 @@ describe("SSE", () => {
       tokensAfter: 330,
       compactionCount: 1
     });
-    expect(applyEvent(compacted, completed).notice).toContain("Allowed once · Context compacted");
+    expect(applyEvent(compacted, completed).notice).toContain("Permitido una vez · He resumido lo anterior");
     expect(applyEvent(streamed, started).notice).toBe("");
   });
   it.each(["{", "null", '{"type":"status"}', '{"type":"text_delta","text":1,"turnId":"x"}'])(
@@ -178,8 +178,8 @@ describe("SSE", () => {
         (item) => new Response("data: " + JSON.stringify(item) + "\n\n", { headers: streamHeaders })
       )
     );
-    await expect(client.send(session.id, azusa.id, "Hi", vi.fn())).rejects.toThrow(/interrupted/);
-    await expect(client.send("different", azusa.id, "Hi", vi.fn())).rejects.toThrow(/Unexpected/);
+    await expect(client.send(session.id, azusa.id, "Hi", vi.fn())).rejects.toThrow(/Se ha cortado/);
+    await expect(client.send("different", azusa.id, "Hi", vi.fn())).rejects.toThrow(/desordenada/);
   });
   it("rejects mixed turn streams and unrelated approvals", async () => {
     const approval = sampleConversation().approval;
@@ -196,7 +196,7 @@ describe("SSE", () => {
       )
     );
     for (let index = 0; index < cases.length; index++)
-      await expect(client.send(session.id, azusa.id, "Hi", vi.fn())).rejects.toThrow(/Unexpected/);
+      await expect(client.send(session.id, azusa.id, "Hi", vi.fn())).rejects.toThrow(/desordenada/);
   });
   it("posts a message and streams each validated event", async () => {
     const events = [started, event, completed];
@@ -232,7 +232,7 @@ describe("SSE", () => {
       compactionCount: 1
     });
     expect(thread.session).toMatchObject({ activeTokens: 330, compactionCount: 1 });
-    expect(thread.notice).toMatch(/compacted/);
+    expect(thread.notice).toMatch(/He resumido lo anterior · 58\.000 → 330/);
     thread = applyEvent(thread, {
       type: "approval_required",
       turnId: "turn",
@@ -245,7 +245,7 @@ describe("SSE", () => {
       turnId: "turn",
       message: "Offline"
     });
-    expect(error).toMatchObject({ mood: "error", delta: "", error: expect.stringContaining("Settings") });
+    expect(error).toMatchObject({ mood: "error", delta: "", error: expect.stringContaining("Ajustes") });
     const result = applyEvent(thread, completed);
     expect(result).toMatchObject({
       messages: [userMessage, reply],
@@ -288,10 +288,10 @@ describe("daemon HTTP contract", () => {
     const { client, transport } = mock(new Response(null, { status: 401 }), new Response(null, { status: 401 }));
     const paired = daemonClient({ ...connection, paired: true }, undefined, transport);
     await expect(paired.approvals()).rejects.toMatchObject({
-      name: "DaemonError", status: 401, message: expect.stringContaining("Access expired or revoked")
+      name: "DaemonError", status: 401, message: expect.stringContaining("El acceso ha caducado")
     });
     await expect(client.access.devices()).rejects.toMatchObject({
-      name: "DaemonError", status: 401, message: expect.stringContaining("Access denied")
+      name: "DaemonError", status: 401, message: expect.stringContaining("Acceso denegado")
     });
   });
   it.each([401, 403, 409, 500])("keeps echoed credentials out of errors for HTTP %i", async (status) => {
@@ -322,8 +322,8 @@ describe("daemon HTTP contract", () => {
       new Response("<html>error</html>", { status: 403 }),
       Response.json({ error: { code: "invalid", message: {} } }, { status: 400 })
     );
-    await expect(client.bots()).rejects.toThrow("Permission denied");
-    await expect(client.bots()).rejects.toThrow("Check the submitted values");
+    await expect(client.bots()).rejects.toThrow("No tienes permiso");
+    await expect(client.bots()).rejects.toThrow("Revisa los datos");
   });
   it.each([
     "http://100.64.1.1",
@@ -349,7 +349,7 @@ describe("daemon HTTP contract", () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
   it("distinguishes session creation, compaction, and context reset", async () => {
-    const compacted = { ...session, compactionCount: 1, activeTokens: 221, compactedSummary: "Summary" };
+    const compacted = { ...session, compactionCount: 1, activeTokens: 221, compactedSummary: "Resumen" };
     const { client, transport } = mock(
       Response.json(session),
       Response.json({ session: compacted, compacted: true }),
@@ -386,7 +386,7 @@ describe("daemon HTTP contract", () => {
       expect(canDecide(page, "allow_once")).toBe(true);
       expect(canDecide(page, "deny")).toBe(true);
       const { client, transport } = mock();
-      await expect(client.decide(page, "always_allow")).rejects.toThrow("unavailable");
+      await expect(client.decide(page, "always_allow")).rejects.toThrow("Ahora no puedes decidir esto");
       expect(transport).not.toHaveBeenCalled();
       expect(canDecide(request({ skillHash }), "always_allow")).toBe(false);
       expect(canDecide(request({ destination, skillHash: " " }), "always_allow")).toBe(false);
@@ -507,7 +507,7 @@ describe("group turn streams", () => {
     const resume = () => client.resumeApproval(session.id, "approval", "allow_once", emit, undefined, expected);
     await resume();
     expect(emit.mock.calls.map(([item]) => item)).toEqual(rest);
-    await expect(resume()).rejects.toThrow("Unexpected turn");
+    await expect(resume()).rejects.toThrow("desordenada");
   });
   it("rejects orphaned, incomplete, misdirected and foreign handoffs", async () => {
     const first = events.slice(0, 3);
@@ -524,7 +524,7 @@ describe("group turn streams", () => {
     for (const input of cases) {
       const { client } = mock(frames(input));
       await expect(client.send(session.id, "mihari", "Go", vi.fn(), undefined, members)).rejects.toThrow(
-        /Unexpected|interrupted/
+        /desordenada|cortado/
       );
     }
   });
@@ -563,9 +563,9 @@ describe("governed APIs", () => {
       new Response(null, { status: 429 })
     );
     await expect(client.sandboxes()).rejects.toThrow(
-      "Enter your Daemon Bearer Token in Settings to manage governed features"
+      "Escribe la clave (token) de tu Mac en Ajustes para usar esto"
     );
-    await expect(client.testRoutine("r")).rejects.toThrow(/429.*not be retried/);
+    await expect(client.testRoutine("r")).rejects.toThrow(/no se volverá a intentar/);
     expect(transport).toHaveBeenCalledTimes(2);
   });
   it("enforces metadata-only responses and rejects invalid requests locally", async () => {
@@ -704,7 +704,7 @@ describe("v1.0 desktop and automation", () => {
     expect((await client.health()).scheduler).toEqual(scheduler);
     expect((await client.bots())[0]?.proactivity.rejectedAtIso).toBe(rejectedAtIso);
     expect(await client.sessions()).toEqual([session]);
-    await expect(client.health()).rejects.toThrow("Invalid scheduler");
+    await expect(client.health()).rejects.toThrow("reloj de rutinas");
   });
 
   it.each(["sandbox.exec", "SANDBOX.read", "page.update_action"])(
@@ -754,8 +754,8 @@ describe("v1.0 desktop and automation", () => {
     expect(thread.messages[1]?.result).toMatchObject(result);
     await send();
     expect(thread.requests.get(approval.id)).toMatchObject(request);
-    await expect(send()).rejects.toThrow("Unexpected turn event");
-    await expect(send()).rejects.toThrow("Unexpected turn event");
+    await expect(send()).rejects.toThrow("desordenada");
+    await expect(send()).rejects.toThrow("desordenada");
   });
 
   it("sends a compile request without saving and validates the returned draft", async () => {
@@ -798,7 +798,7 @@ describe("daily chat transport", () => {
   });
   it("rejects cross-turn resume events and distinguishes a conflict from a malformed stream", async () => {
     const { client } = mock(stream([tool, { ...event, turnId: "other" }]), new Response(null, { status: 409 }));
-    await expect(client.resumeApproval(session.id, "a", "allow_once", vi.fn())).rejects.toThrow("Unexpected turn");
+    await expect(client.resumeApproval(session.id, "a", "allow_once", vi.fn())).rejects.toThrow("desordenada");
     await expect(client.resumeApproval(session.id, "b", "allow_once", vi.fn())).rejects.toMatchObject({ status: 409 });
   });
   it("sends an attachment without text and downloads it with a header-only token", async () => {
@@ -878,7 +878,7 @@ describe("generated files", () => {
     expect(transport).not.toHaveBeenCalled();
     await expect(client.files()).rejects.toThrow();
     await expect(client.downloadFile(file.id)).rejects.toMatchObject({ status: 401 });
-    await expect(client.deleteFile(file.id)).rejects.toThrow("confirm file deletion");
+    await expect(client.deleteFile(file.id)).rejects.toThrow("No sé si se ha borrado");
   });
 });
 
@@ -887,7 +887,7 @@ describe("daily routes", () => {
     const proposal = {
       scope: "bot", botId: azusa.id, content: "Buy milk", layer: "daily", category: "preference"
     } as const;
-    const daily = { scope: "bot", id: "item", botId: azusa.id, layer: "daily", content: "Buy milk", snippet: "milk" };
+    const daily = { scope: "bot", id: "cosa", botId: azusa.id, layer: "daily", content: "Buy milk", snippet: "milk" };
     const { client, transport } = mock(
       Response.json({ ...proposal, status: "pending", id: "p", createdAtIso: session.createdAtIso }),
       Response.json({ results: [daily, { ...daily, layer: "long_term" }] }),

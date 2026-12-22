@@ -15,6 +15,8 @@ import {
   type TailscaleStatus
 } from "./access.js";
 import { daemonClient, localDaemon, type Connection, type Daemon } from "./daemonClient.js";
+import { networkText } from "./auditWords.js";
+import { clock } from "./look/when.js";
 import { describe } from "./useWorkspace.js";
 import { Confirm, stamp } from "./Controls.js";
 
@@ -27,7 +29,7 @@ function QR({ value }: { value: string }) {
     <svg
       className="pair-qr"
       role="img"
-      aria-label="One-time pairing QR code"
+      aria-label="Código QR de un solo uso"
       viewBox={`0 0 ${size} ${size}`}
       shapeRendering="crispEdges"
     >
@@ -83,7 +85,7 @@ export function DeviceManager({ api }: { api: Daemon }) {
         if (active) {
           set(undefined);
           show(undefined);
-          fail("Could not check the invitation. Reopen Settings to retry.");
+          fail("No se ha podido comprobar el código. Abre esto otra vez.");
         }
       }
     }
@@ -125,7 +127,7 @@ export function DeviceManager({ api }: { api: Daemon }) {
     const url = pairingOrigin(address);
     const current = await check();
     if (typeof current === "object" && current.url === url && current.status !== "ready")
-      throw new Error("Remote access is not ready at this address yet.");
+      throw new Error("Tu Mac aún no responde en esa dirección.");
     await pair(url);
   }
   const pending = state?.pending;
@@ -140,20 +142,20 @@ export function DeviceManager({ api }: { api: Daemon }) {
           <Smartphone />
         </span>
         <div>
-          <h3>Paired devices</h3>
-          <small>Use your bots on a trusted iPhone.</small>
+          <h3>Aparatos emparejados</h3>
+          <small>Usa tus bots en tu iPhone.</small>
         </div>
       </div>
       {!pending ? (
         <>
           {tailscale === "checking" ? (
-            <small role="status">Checking Tailscale…</small>
+            <small role="status">Mirando Tailscale</small>
           ) : tailscale === "unavailable" ? (
-            <small role="status">Automatic setup is unavailable. Enter the HTTPS address of this Mac.</small>
+            <small role="status">No se puede hacer solo. Escribe la dirección HTTPS de este Mac.</small>
           ) : ready ? (
             <>
               <div className="row wrap" role="status">
-                <span className="badge good">Remote access ready</span>
+                <span className="badge good">Listo para emparejar</span>
                 <small>{ready}</small>
               </div>
               <button
@@ -162,7 +164,7 @@ export function DeviceManager({ api }: { api: Daemon }) {
                 disabled={!state || busy}
                 onClick={() => void run(async () => pairReady(await check()))}
               >
-                <QrCode /> Create pairing code
+                <QrCode /> Crear código
               </button>
               {tailscale.serveMode === "background" && (
                 <button
@@ -171,18 +173,18 @@ export function DeviceManager({ api }: { api: Daemon }) {
                   disabled={busy}
                   onClick={() => void run(async () => detect(await api.access.disableTailscale()))}
                 >
-                  Turn off remote access
+                  Apagar el acceso desde fuera
                 </button>
               )}
               {(tailscale.detail || tailscale.serveMode === "foreground") && (
                 <small>
-                  {tailscale.detail ?? "A Tailscale Serve session in a terminal keeps this address open."}
+                  {tailscale.detail ? networkText(tailscale.detail) : "Una ventana de la terminal con Tailscale Serve mantiene abierta esta dirección."}
                 </small>
               )}
             </>
           ) : canEnable ? (
             <>
-              <small>Reach this Mac from your iPhone over your private Tailscale network.</small>
+              <small>Llega a este Mac desde tu iPhone por tu red privada de Tailscale.</small>
               <button
                 type="button"
                 className="primary"
@@ -195,11 +197,11 @@ export function DeviceManager({ api }: { api: Daemon }) {
                   })
                 }
               >
-                <QrCode /> {busy ? "Setting up…" : "Enable remote access & create QR"}
+                <QrCode /> {busy ? "Preparando" : "Permitirlo y crear el código"}
               </button>
             </>
           ) : (
-            <small role="status">{tailscale.detail ?? "Tailscale is not ready on this Mac."}</small>
+            <small role="status">{tailscale.detail ? networkText(tailscale.detail) : "Tailscale no está listo en este Mac."}</small>
           )}
           {tailscale !== "checking" && !ready && !canEnable && (
             <button
@@ -212,11 +214,11 @@ export function DeviceManager({ api }: { api: Daemon }) {
                 })
               }
             >
-              Check again
+              Mirar otra vez
             </button>
           )}
           <details key={String(tailscale === "unavailable")} open={tailscale === "unavailable"}>
-            <summary>Enter address manually</summary>
+            <summary>Escribir la dirección a mano</summary>
             <form
               className="stack"
               onSubmit={(e) => {
@@ -225,7 +227,7 @@ export function DeviceManager({ api }: { api: Daemon }) {
               }}
             >
               <label>
-                Mac HTTPS address
+                Dirección HTTPS del Mac
                 <input
                   type="url"
                   required
@@ -237,9 +239,9 @@ export function DeviceManager({ api }: { api: Daemon }) {
                   onChange={(e) => type(e.target.value)}
                 />
               </label>
-              <small>Use a .ts.net or .local address. Both devices need to be on your private network.</small>
+              <small>Usa una dirección .ts.net o .local. Los dos aparatos tienen que estar en tu red privada.</small>
               <button className="pill" disabled={!state || busy || !address.trim()}>
-                <QrCode /> Create code for this address
+                <QrCode /> Usar esa dirección
               </button>
             </form>
           </details>
@@ -249,8 +251,7 @@ export function DeviceManager({ api }: { api: Daemon }) {
           {claim ? (
             <>
               <small>
-                Only approve if <b>{claim.name}</b> shows this exact code. It will be able to use your bots
-                and approve actions.
+                Acéptalo solo si <b>{claim.name}</b> enseña este mismo código. Podrá usar tus bots y dar permisos.
               </small>
               <strong className="pair-code" role="status">
                 {claim.code}
@@ -266,18 +267,18 @@ export function DeviceManager({ api }: { api: Daemon }) {
                   })
                 }
               >
-                Codes match · Approve device
+                Es el mismo. Aceptar
               </button>
             </>
           ) : invite?.id === pending.id ? (
             <>
               <QR value={pairingPayload(invite.url, invite.ticket)} />
-              <small>On iPhone, open Settings → Scan Mac QR code. Check that the address is {invite.url}.</small>
+              <small>En el iPhone, abre Ajustes, Conexión, y escanea este código. Comprueba que la dirección es {invite.url}.</small>
             </>
           ) : (
-            <small>A pairing invitation is already open. Cancel it to generate a new QR code.</small>
+            <small>Ya hay un código abierto. Cancélalo para crear otro.</small>
           )}
-          <small>Expires at {new Date(pending.expiresAt).toLocaleTimeString()}</small>
+          <small>Caduca a las {clock(new Date(pending.expiresAt))}</small>
           <button
             type="button"
             className="pill"
@@ -289,7 +290,7 @@ export function DeviceManager({ api }: { api: Daemon }) {
               })
             }
           >
-            Cancel pairing
+            Cancelar
           </button>
         </>
       )}
@@ -297,10 +298,10 @@ export function DeviceManager({ api }: { api: Daemon }) {
         <div key={device.id} className="row wrap item">
           <div>
             <b>{device.name}</b>
-            <small>Expires {stamp(device.expiresAt)}</small>
+            <small>Caduca {stamp(device.expiresAt)}</small>
           </div>
           <Confirm
-            label="Revoke"
+            label="Quitarle el acceso"
             onConfirm={() => void run(async () => set(await api.access.revokeDevice(device.id)))}
           />
         </div>
@@ -313,8 +314,8 @@ export function DeviceManager({ api }: { api: Daemon }) {
 type PairingTarget = ReturnType<typeof parsePairing>;
 
 async function scanImage(file: File) {
-  if (file.size > 20 * 1024 * 1024) throw new Error("Choose a photo up to 20 MB.");
-  const unreadable = "This image cannot be read. Choose a JPEG or PNG photo.";
+  if (file.size > 20 * 1024 * 1024) throw new Error("Elige una foto de hasta 20 MB.");
+  const unreadable = "Esta imagen no se puede leer. Elige una foto JPEG o PNG.";
   if (!file.type.startsWith("image/") || file.type === "image/svg+xml") throw new Error(unreadable);
   const image = new Image();
   image.src = URL.createObjectURL(file);
@@ -336,11 +337,11 @@ async function scanImage(file: File) {
   } finally {
     URL.revokeObjectURL(image.src);
   }
-  if (!text) throw new Error("No QR code found. Choose a sharp photo that shows the whole code.");
+  if (!text) throw new Error("No se ve ningún código. Elige una foto nítida en la que salga entero.");
   try {
     return parsePairing(text);
   } catch {
-    throw new Error("This is not a Requena Bots pairing code. Create one in Settings on your Mac.");
+    throw new Error("Ese código no es de Requena Bots. Crea uno en los Ajustes de tu Mac.");
   }
 }
 
@@ -352,7 +353,7 @@ function LiveScanner({
   close: (error?: string) => void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
-  const [hint, tell] = useState("Point the camera at the QR code on your Mac.");
+  const [hint, tell] = useState("Apunta la cámara al código de tu Mac.");
   useEffect(() => {
     const element = video.current;
     if (!element) return;
@@ -366,7 +367,7 @@ function LiveScanner({
           try {
             return parsePairing(text);
           } catch {
-            tell("Not a Requena Bots pairing code. Point at the one on your Mac.");
+            tell("Ese no es. Apunta al código de tu Mac.");
             return undefined;
           }
         });
@@ -384,7 +385,7 @@ function LiveScanner({
     }
     document.addEventListener("visibilitychange", hide);
     void scan(element).catch(() => {
-      if (!signal.aborted) close("The QR reader did not load. Reopen the app and scan again.");
+      if (!signal.aborted) close("El lector no se ha cargado. Abre la app otra vez.");
     });
     return () => {
       controller.abort();
@@ -394,14 +395,14 @@ function LiveScanner({
   return (
     <>
       <div className="qr-scanner">
-        <video ref={video} className="qr-scanner-video" aria-label="Camera preview" playsInline muted autoPlay />
+        <video ref={video} className="qr-scanner-video" aria-label="Imagen de la cámara" playsInline muted autoPlay />
         <div className="qr-scanner-frame" aria-hidden="true" />
       </div>
       <small className="qr-scanner-status" role="status">
         {hint}
       </small>
       <button type="button" className="pill" onClick={() => close()}>
-        Cancel
+        Cancelar
       </button>
     </>
   );
@@ -448,7 +449,7 @@ export function DeviceJoin({
       await forgetDevice(connection);
       connect(localDaemon, false);
     } catch {
-      fail("Could not forget this Mac. Unlock your device and retry.");
+      fail("No se ha podido olvidar este Mac. Desbloquea el iPhone y prueba otra vez.");
     } finally {
       lock(false);
     }
@@ -476,10 +477,10 @@ export function DeviceJoin({
         if (!signal.aborted) connect(device, false);
         return;
       }
-      if (!signal.aborted) fail("Pairing expired. Generate a new QR code on your Mac.");
+      if (!signal.aborted) fail("El código ha caducado. Crea otro en tu Mac.");
     } catch {
       if (!signal.aborted)
-        fail("Pairing failed. Check your private network and generate a new code on your Mac.");
+        fail("No se han emparejado. Revisa tu red privada y crea otro código en tu Mac.");
     } finally {
       if (!signal.aborted) {
         wait(undefined);
@@ -495,9 +496,9 @@ export function DeviceJoin({
           <ScanLine />
         </span>
         <div>
-          <h3>{connection.paired ? "Paired Mac" : "Pair with your Mac"}</h3>
+          <h3>{connection.paired ? "Mac emparejado" : "Emparejar con tu Mac"}</h3>
           <small>
-            {connection.paired ? connection.url : "Open Settings on your Mac to create a pairing code."}
+            {connection.paired ? connection.url : "Abre Ajustes en tu Mac para crear un código."}
           </small>
         </div>
       </div>
@@ -505,30 +506,30 @@ export function DeviceJoin({
         <>
           <small>
             {connection.sessionOnly || !iosKeychain()
-              ? "This connection lasts for this session."
-              : "This iPhone uses Keychain."}{" "}
-            To revoke access, use Settings on your Mac.
+              ? "Vale solo hasta que cierres la app."
+              : "Guardado en el llavero de este iPhone."}{" "}
+            Para quitarle el acceso, usa los Ajustes de tu Mac.
           </small>
           {connection.sessionOnly && iosKeychain() && (
-            <small role="alert">Keychain unavailable. Pair again after you reopen the app.</small>
+            <small role="alert">El llavero no responde. Tendrás que emparejar otra vez al abrir la app.</small>
           )}
-          {!busy && <Confirm label="Forget Mac" onConfirm={() => void forget()} />}
+          {!busy && <Confirm label="Olvidar este Mac" onConfirm={() => void forget()} />}
         </>
       ) : target ? (
         <>
-          <small>Check this matches the HTTPS address shown on your Mac.</small>
+          <small>Comprueba que es la dirección que sale en tu Mac.</small>
           <b>{target.url}</b>
           {claim ? (
             <>
               <strong className="pair-code" role="status">
                 {claim.code}
               </strong>
-              <small>Check that both codes match, then approve this device on your Mac.</small>
+              <small>Mira que los dos códigos sean iguales y acéptalo en tu Mac.</small>
             </>
           ) : (
             <>
               <label>
-                Device name
+                Nombre de este aparato
                 <input
                   value={name}
                   disabled={busy}
@@ -542,12 +543,12 @@ export function DeviceJoin({
                 disabled={busy || !DeviceNameSchema.safeParse(name).success}
                 onClick={() => void join()}
               >
-                Request access
+                Pedir acceso
               </button>
             </>
           )}
           <button type="button" className="pill" onClick={cancel}>
-            Cancel
+            Cancelar
           </button>
         </>
       ) : camera === "scanning" ? (
@@ -568,7 +569,7 @@ export function DeviceJoin({
             hidden
             type="file"
             accept="image/*"
-            aria-label="Saved QR image"
+            aria-label="Foto del código"
             onChange={(e) => scan(e.currentTarget)}
           />
           <button
@@ -580,7 +581,7 @@ export function DeviceJoin({
               aim("scanning");
             }}
           >
-            <ScanLine /> Scan Mac QR code
+            <ScanLine /> Escanear el código del Mac
           </button>
           <button
             type="button"
@@ -588,9 +589,9 @@ export function DeviceJoin({
             className={camera === "failed" ? "primary" : "pill"}
             onClick={() => photo.current?.click()}
           >
-            Choose a photo
+            Elegir una foto
           </button>
-          <small>The camera and photos are read on this device only.</small>
+          <small>La cámara y las fotos solo se leen aquí.</small>
         </>
       )}
       {error && <small role="alert">{error}</small>}

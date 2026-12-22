@@ -26,7 +26,7 @@ describe("Provider order", () => {
     expect(() => routePatch([])).toThrow();
     expect(() => routePatch([{}])).toThrow();
     expect(() => routePatch([{ endpointId: "test", provider: "codex" }])).toThrow();
-    expect(() => routePatch([{ provider: "codex" }, { provider: "codex" }])).toThrow(/different/);
+    expect(() => routePatch([{ provider: "codex" }, { provider: "codex" }])).toThrow(/distinto/);
     expect(() =>
       routePatch(Array.from({ length: MAX_PROVIDER_FALLBACK_CHAIN + 2 }, (_, i) => ({ endpointId: "e" + i })))
     ).toThrow();
@@ -41,8 +41,8 @@ describe("Connection credentials", () => {
     const secrets = await previewControls().vaultSecrets();
     const render = (host: string) =>
       renderToStaticMarkup(<Credential secrets={secrets} host={host} header="authorization" />);
-    expect(render("news.example.org")).toContain("News API");
-    expect(render("news.example.org.evil.example")).not.toContain("News API");
+    expect(render("news.example.org")).toContain("API de noticias");
+    expect(render("news.example.org.evil.example")).not.toContain("API de noticias");
     expect(render("")).not.toContain("<input");
     for (const raw of [
       "http://localhost",
@@ -79,10 +79,10 @@ describe("Connection credentials", () => {
         <Credential secrets={secrets} host="news.example.org" header={header} current={current} />
       );
     const initial = render("authorization", "news");
-    expect(initial).toContain("News API");
+    expect(initial).toContain("API de noticias");
     expect(initial).not.toMatch(/No bearer|Anthropic|type="password"/);
     const changed = render("x-api-key", "news");
-    expect(changed).not.toMatch(/News API|Wrong prefix/);
+    expect(changed).not.toMatch(/API de noticias|Wrong prefix/);
     expect(changed).toContain('type="password"');
     expect(changed).toContain("Anthropic");
     expect(render("x-api-key", valid.id)).not.toContain('type="password"');
@@ -98,12 +98,12 @@ describe("Connection credentials", () => {
       const key = { apiKey: "synthetic-key" };
       for (const header of ["x-api-key", "authorization"]) {
         await expect(api.install({ ...input, ...integrationCredential(key, header) })).rejects.toThrow(
-          "Permission denied"
+          "No tienes permiso"
         );
       }
       await expect(
         api.install({ ...input, ...integrationCredential({ vaultSecretId: "existing" }, "authorization") })
-      ).rejects.toThrow("Permission denied");
+      ).rejects.toThrow("No tienes permiso");
       expect(transport.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as unknown)).toEqual([
         { ...input, ...key, discoverTools: false, vaultHeader: "x-api-key", vaultPrefix: "" },
         { ...input, ...key, discoverTools: false, vaultHeader: "authorization", vaultPrefix: "Bearer " },

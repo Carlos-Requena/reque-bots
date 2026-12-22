@@ -24,6 +24,7 @@ import {
   resolvePlaybackRate,
   type AvatarSignal
 } from "./stateMachine.js";
+import { say } from "../labels.js";
 import { AvatarOverlays } from "./AvatarOverlays.js";
 import { VideoAvatar, type AvatarPlaybackInfo, type VideoAvatarProps } from "./VideoAvatar.js";
 import { analyserRms, createSpeechPauseDetector, useSpeechPause, type SpeechPauseOptions } from "./speechPause.js";
@@ -216,11 +217,11 @@ describe("video avatar rendering, overlays, and debug panel", () => {
       />
     );
     for (const id of VIDEO_CHARACTER_IDS) expect(html).toContain(VIDEO_CHARACTERS[id].name);
-    for (const emotion of AVATAR_EMOTIONS) expect(html).toContain(`>${emotion}</button>`);
+    for (const emotion of AVATAR_EMOTIONS) expect(html).toContain(`>${say(emotion)}</button>`);
     expect(html).toContain("A · HablarFeliz.mp4");
     expect(html).not.toContain("Effect");
-    expect(html).toContain("Speech paused");
-    expect(html).toContain("Offering");
+    expect(html).toContain("Pausa al hablar");
+    expect(html).toContain("Ofreciendo");
   });
 });
 

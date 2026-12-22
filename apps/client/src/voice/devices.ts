@@ -4,7 +4,7 @@ function audioContextConstructor(): typeof AudioContext {
     readonly webkitAudioContext?: typeof AudioContext;
   };
   const constructor = standard ?? prefixed;
-  if (!constructor) throw new Error("This browser cannot play or record audio.");
+  if (!constructor) throw new Error("Este navegador no puede grabar ni reproducir audio.");
   return constructor;
 }
 
@@ -61,11 +61,21 @@ export async function openMicrophone(onFrame: (frame: Float32Array) => void): Pr
   }
 }
 
+/**
+ * `from` skips seconds at the start of the clip. `started` runs when the clip is heard, not when it is
+ * queued, and `finished` when it reaches its end, which a stopped clip never does.
+ */
+export interface PlaybackCue {
+  from?: number;
+  started?: () => void;
+  finished?: () => void;
+}
+
 export interface Player {
   readonly analyser: AnalyserNode | null;
   readonly playing: boolean;
   unlock?(): void;
-  enqueue(wav: Uint8Array<ArrayBuffer>): Promise<void>;
+  enqueue(wav: Uint8Array<ArrayBuffer>, cue?: PlaybackCue): Promise<void>;
   stop(): void;
   close(): void;
 }
@@ -81,6 +91,7 @@ export function createPlayer(onIdle: () => void = () => {}): Player {
   let endAt = 0;
   let epoch = 0;
   const sources = new Set<AudioBufferSourceNode>();
+  const cues = new Set<ReturnType<typeof setTimeout>>();
   function ensure() {
     if (!context) {
       context = new (audioContextConstructor())();
@@ -110,7 +121,7 @@ export function createPlayer(onIdle: () => void = () => {}): Player {
         return;
       }
     },
-    async enqueue(wav) {
+    async enqueue(wav, { from = 0, started, finished } = {}) {
       const mine = epoch;
       const { context: audio, analyser: output } = ensure();
       if (audio.state === "suspended") await audio.resume();
@@ -120,13 +131,21 @@ export function createPlayer(onIdle: () => void = () => {}): Player {
       source.buffer = buffer;
       source.connect(output);
       const start = Math.max(audio.currentTime + 0.02, endAt);
-      endAt = start + buffer.duration;
+      const skipped = Math.min(from, buffer.duration);
+      endAt = start + buffer.duration - skipped;
       sources.add(source);
       source.onended = () => {
         sources.delete(source);
+        finished?.();
         if (sources.size === 0) onIdle();
       };
-      source.start(start);
+      source.start(start, skipped);
+      if (!started) return;
+      const cue = setTimeout(() => {
+        cues.delete(cue);
+        started();
+      }, Math.max(0, (start - audio.currentTime) * 1000));
+      cues.add(cue);
     },
     stop() {
       epoch++;
@@ -135,6 +154,8 @@ export function createPlayer(onIdle: () => void = () => {}): Player {
         source.stop();
       }
       sources.clear();
+      for (const cue of cues) clearTimeout(cue);
+      cues.clear();
       endAt = 0;
     },
     close() {

@@ -14,8 +14,8 @@ import { iosKeychain, native } from "./access.js";
 declare const __APP_VERSION__: string;
 
 const TIMEOUT_MS = 10_000;
-const NO_RELEASE = "No published release was found.";
-const INVALID = "The published update information is not valid.";
+const NO_RELEASE = "No hay ninguna versión publicada.";
+const INVALID = "La información de la versión no se entiende.";
 
 const DesktopReplySchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("unconfigured") }),
@@ -27,8 +27,8 @@ const DesktopReplySchema = z.discriminatedUnion("status", [
 function reason(failure: unknown) {
   if (typeof failure === "string") return failure;
   if (failure instanceof TypeError || failure instanceof DOMException)
-    return "Cannot reach GitHub. Check your connection and retry.";
-  return failure instanceof Error ? failure.message : "The update failed. Retry later.";
+    return "No se llega a GitHub. Revisa tu conexión.";
+  return failure instanceof Error ? failure.message : "No se ha podido actualizar. Prueba más tarde.";
 }
 
 function valid<S extends z.ZodTypeAny>(schema: S, value: unknown): z.output<S> {
@@ -58,8 +58,8 @@ async function readUpstreamRelease(currentVersion: string): Promise<UpdateState>
   });
   if (response.status === 404) return { status: "unavailable", currentVersion, error: NO_RELEASE };
   if (response.status === 403 || response.status === 429)
-    throw new Error("GitHub is limiting requests from this network. Retry later.");
-  if (!response.ok) throw new Error("GitHub is unavailable. Retry later.");
+    throw new Error("GitHub pide esperar un poco. Prueba más tarde.");
+  if (!response.ok) throw new Error("GitHub no responde. Prueba más tarde.");
   const release = valid(UpstreamReleaseSchema, await response.json().catch(() => null));
   if (compareVersions(release.tag_name, currentVersion) <= 0) return upToDate(currentVersion);
   const ios = iosKeychain();

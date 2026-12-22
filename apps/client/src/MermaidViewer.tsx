@@ -3,13 +3,13 @@ import { AlertCircle, Check, Copy, Download, Maximize2, Minus, Plus, Workflow, X
 import { validateMermaidSource, type MermaidDiagramType } from "@requena-bots/shared";
 
 const titles: Record<MermaidDiagramType, string> = {
-  flowchart: "Flowchart", graph: "Flowchart", sequenceDiagram: "Sequence Diagram",
-  stateDiagram: "State Diagram", "stateDiagram-v2": "State Diagram", classDiagram: "Class Diagram",
-  erDiagram: "ER Diagram", gantt: "Gantt Chart", pie: "Pie Chart", mindmap: "Mindmap",
-  timeline: "Timeline", gitGraph: "Git Graph", "xychart-beta": "XY Chart", quadrantChart: "Quadrant Chart",
-  journey: "User Journey", C4Context: "C4 Context", C4Container: "C4 Container", C4Component: "C4 Component",
-  "sankey-beta": "Sankey Diagram", "block-beta": "Block Diagram", "packet-beta": "Packet Diagram",
-  "architecture-beta": "Architecture Diagram"
+  flowchart: "Flujo", graph: "Flujo", sequenceDiagram: "Secuencia",
+  stateDiagram: "Estados", "stateDiagram-v2": "Estados", classDiagram: "Clases",
+  erDiagram: "Entidades", gantt: "Gantt", pie: "Circular", mindmap: "Mapa mental",
+  timeline: "Línea de tiempo", gitGraph: "Git", "xychart-beta": "Ejes", quadrantChart: "Cuadrantes",
+  journey: "Recorrido", C4Context: "C4, contexto", C4Container: "C4, contenedores", C4Component: "C4, componentes",
+  "sankey-beta": "Sankey", "block-beta": "Bloques", "packet-beta": "Paquetes",
+  "architecture-beta": "Arquitectura"
 };
 
 function watchTheme(refresh: () => void) {
@@ -20,7 +20,7 @@ function watchTheme(refresh: () => void) {
 }
 
 export async function renderDiagram(code: string, dark: boolean) {
-  if (!validateMermaidSource(code).ok) throw new Error("Invalid diagram source");
+  if (!validateMermaidSource(code).ok) throw new Error("Este diagrama no se puede dibujar");
   const { default: mermaid } = await import("mermaid");
   const ink = dark ? "#f4f4f5" : "#18181b";
   const background = dark ? "#18181b" : "#ffffff";
@@ -92,13 +92,13 @@ function DiagramCanvas({ url, title, close }: { url: string; title: string; clos
       onLostPointerCapture={() => { drag.current = null; }}>
       {url ? <img alt={title} src={url} draggable={false}
         style={{ transform: "translate(" + view.x + "px," + view.y + "px) scale(" + view.zoom + ")" }} />
-        : <small role="status">Drawing diagram…</small>}
+        : <small role="status">Dibujando</small>}
       <div className="diagram-zoom" onPointerDown={(event) => event.stopPropagation()}>
-        <button title="Zoom out" aria-label="Zoom out" onClick={() => zoom(0.8)}><Minus /></button>
-        <button title="Reset zoom" onClick={() => setView(initial)}>{Math.round(view.zoom * 100) + "%"}</button>
-        <button title="Zoom in" aria-label="Zoom in" onClick={() => zoom(1.25)}><Plus /></button>
-        <button onClick={() => setView(initial)}>Fit</button>
-        {close && <button aria-label="Close diagram" onClick={close}><X /></button>}
+        <button title="Alejar" aria-label="Alejar" onClick={() => zoom(0.8)}><Minus /></button>
+        <button title="Tamaño normal" onClick={() => setView(initial)}>{Math.round(view.zoom * 100) + "%"}</button>
+        <button title="Acercar" aria-label="Acercar" onClick={() => zoom(1.25)}><Plus /></button>
+        <button onClick={() => setView(initial)}>Ajustar</button>
+        {close && <button aria-label="Cerrar el diagrama" onClick={close}><X /></button>}
       </div>
     </div>
   );
@@ -115,13 +115,13 @@ export const MermaidViewer = memo(function MermaidViewer({ code, title, caption 
   const dark = useSyncExternalStore(watchTheme, () => document.documentElement.dataset.theme === "Dark", () => false);
   const [rendered, setRendered] = useState<{ code: string; dark: boolean; url: string }>();
   const [source, setSource] = useState(false);
-  const [copied, setCopied] = useState<"Copy" | "Copied" | "Copy failed">("Copy");
+  const [copied, setCopied] = useState<"Copiar" | "Copiado" | "No se ha copiado">("Copiar");
   const dialog = useRef<HTMLDialogElement>(null);
   const [expanded, expand] = useState(false);
   const type = validation.ok ? titles[validation.diagramType] : "Mermaid";
   const label = title ?? type;
   const result = rendered?.code === code && rendered.dark === dark ? rendered.url : undefined;
-  const problem = !validation.ok ? validation.reason : result === "" ? "Check the diagram syntax and try again." : "";
+  const problem = !validation.ok ? validation.reason : result === "" ? "El diagrama está mal escrito." : "";
   useEffect(() => {
     if (!validation.ok) return;
     let active = true;
@@ -132,8 +132,8 @@ export const MermaidViewer = memo(function MermaidViewer({ code, title, caption 
     return () => { active = false; };
   }, [code, dark, validation.ok]);
   useEffect(() => {
-    if (copied === "Copy") return;
-    const timer = setTimeout(() => setCopied("Copy"), 1800);
+    if (copied === "Copiar") return;
+    const timer = setTimeout(() => setCopied("Copiar"), 1800);
     return () => clearTimeout(timer);
   }, [copied]);
   useEffect(() => {
@@ -142,9 +142,9 @@ export const MermaidViewer = memo(function MermaidViewer({ code, title, caption 
   async function copy() {
     try {
       await navigator.clipboard.writeText(code);
-      setCopied("Copied");
+      setCopied("Copiado");
     } catch {
-      setCopied("Copy failed");
+      setCopied("No se ha copiado");
       setSource(true);
     }
   }
@@ -155,23 +155,23 @@ export const MermaidViewer = memo(function MermaidViewer({ code, title, caption 
           <Workflow /><strong>{label}</strong><small>{title ? type : "Mermaid"}</small>
         </div>
         <div className="diagram-tools">
-          {!problem && <div role="group" aria-label="Diagram view">
-            <button aria-pressed={!source} onClick={() => setSource(false)}>Diagram</button>
-            <button aria-pressed={source} onClick={() => setSource(true)}>Source</button>
+          {!problem && <div role="group" aria-label="Vista del diagrama">
+            <button aria-pressed={!source} onClick={() => setSource(false)}>Diagrama</button>
+            <button aria-pressed={source} onClick={() => setSource(true)}>De dónde</button>
           </div>}
-          <button onClick={copy} title="Copy Mermaid source">{copied === "Copied" ? <Check /> : <Copy />}{copied}</button>
-          {!problem && <a aria-label="Export SVG" title="Export SVG" download="diagram.svg" href={result || undefined}
-            aria-disabled={!result}><Download /><span>Export SVG</span></a>}
+          <button onClick={copy} title="Copiar el código">{copied === "Copiado" ? <Check /> : <Copy />}{copied}</button>
+          {!problem && <a aria-label="Descargar SVG" title="Descargar SVG" download="diagrama.svg" href={result || undefined}
+            aria-disabled={!result}><Download /><span>Descargar SVG</span></a>}
         </div>
-        {!problem && <button className="diagram-expand" title="Expand" aria-label="Expand" aria-haspopup="dialog"
-          disabled={!result} onClick={() => expand(true)}><Maximize2 /><span>Expand</span></button>}
+        {!problem && <button className="diagram-expand" title="Ampliar" aria-label="Ampliar" aria-haspopup="dialog"
+          disabled={!result} onClick={() => expand(true)}><Maximize2 /><span>Ampliar</span></button>}
       </div>
       {problem && <div className="diagram-warning" role="status"><AlertCircle />{problem}</div>}
       {source || problem ? <pre><code>{code}</code></pre> : <DiagramCanvas url={result ?? ""} title={label} />}
       {caption && <p className="diagram-caption">{caption}</p>}
       {expanded && <dialog className="diagram-lightbox" aria-label={label} ref={dialog} onClose={() => expand(false)}>
         <strong>{label}</strong>
-        {problem ? <button onClick={() => dialog.current?.close()}>Close diagram</button> :
+        {problem ? <button onClick={() => dialog.current?.close()}>Cerrar el diagrama</button> :
           <DiagramCanvas url={result ?? ""} title={label} close={() => dialog.current?.close()} />}
       </dialog>}
     </article>

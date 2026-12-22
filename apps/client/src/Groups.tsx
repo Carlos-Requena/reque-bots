@@ -1,28 +1,7 @@
 import { useState } from "react";
 import { MAX_GROUP_CHAT_BOTS, MIN_GROUP_CHAT_BOTS } from "@requena-bots/shared";
-import { BotMark } from "./Avatar.js";
+import { Face, Faces } from "./look/Face.js";
 import type { Workspace } from "./useWorkspace.js";
-
-export function Faces({ workspace: w, ids }: { workspace: Workspace; ids: string[] }) {
-  return (
-    <span className="faces">
-      {ids.map((id) => {
-        const bot = w.bots.find((b) => b.id === id);
-        return (
-          bot && (
-            <BotMark
-              key={id}
-              botId={id}
-              character={w.portraitFor(id)} variant={w.variants.get(id)}
-              appearance={w.markAppearance(bot)}
-              mood={w.session?.isGroupChat && id === w.selected ? w.mood : "idle"}
-            />
-          )
-        );
-      })}
-    </span>
-  );
-}
 
 export function NewGroup({ workspace: w, done }: { workspace: Workspace; done: () => void }) {
   const [ids, set] = useState([w.selected]);
@@ -36,19 +15,19 @@ export function NewGroup({ workspace: w, done }: { workspace: Workspace; done: (
       }}
     >
       <div className="row">
-        <Faces workspace={w} ids={ids} />
+        <Faces w={w} ids={ids} />
         <small>
-          {ids.length} of {MAX_GROUP_CHAT_BOTS} bots
+          {ids.length} de {MAX_GROUP_CHAT_BOTS} bots
         </small>
       </div>
       <label>
-        Group name
-        <input name="title" placeholder="Optional" maxLength={200} />
+        Nombre de la sala
+        <input name="title" placeholder="Opcional" maxLength={200} />
       </label>
       <div className="group-picker">
         {w.bots.map((bot) => (
           <label key={bot.id}>
-            <BotMark botId={bot.id} character={w.portraitFor(bot.id)} variant={w.variants.get(bot.id)} appearance={w.markAppearance(bot)} />
+            <Face w={w} bot={bot} size={52} still={!ids.includes(bot.id)} />
             <span>{bot.name}</span>
             <input
               type="checkbox"
@@ -60,7 +39,7 @@ export function NewGroup({ workspace: w, done }: { workspace: Workspace; done: (
         ))}
       </div>
       <button className="primary" disabled={w.busy || ids.length < MIN_GROUP_CHAT_BOTS}>
-        Create group
+        Crear la sala
       </button>
     </form>
   );

@@ -14,20 +14,20 @@ function specialist(id: string) {
 export const primary = specialist("azusa");
 
 export const moods = {
-  idle: "Idle",
-  thinking: "Thinking",
-  working: "Working",
-  waiting_approval: "Waiting for approval",
-  happy: "Happy",
+  idle: "Tranquila",
+  thinking: "Pensando",
+  working: "Trabajando",
+  waiting_approval: "Pide permiso",
+  happy: "Contenta",
   error: "Error"
 } satisfies Record<BotVisualMood, string>;
 
 export const colors = {
-  hatColor: "Hat",
-  scarfColor: "Scarf",
-  glassesColor: "Glasses",
-  robeColor: "Robe",
-  heartColor: "Heart",
+  hatColor: "Sombrero",
+  scarfColor: "Bufanda",
+  glassesColor: "Gafas",
+  robeColor: "Túnica",
+  heartColor: "Corazón",
   accentGlowColor: "Aura"
 } satisfies Record<Exclude<keyof RalseiAppearanceConfig, "wearingHat" | "furVariant">, string>;
 

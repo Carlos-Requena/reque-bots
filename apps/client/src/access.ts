@@ -38,7 +38,7 @@ export function pairingOrigin(value: string) {
     !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(ts\.net|local)$/.test(url.hostname) ||
     url.port === "0"
   )
-    throw new Error("Enter the HTTPS address of your Mac on Tailscale or .local, without a path.");
+    throw new Error("Escribe la dirección HTTPS de tu Mac en Tailscale o .local, sin nada detrás.");
   return url.origin;
 }
 
@@ -47,7 +47,7 @@ export function pairingPayload(url: string, value: string) {
 }
 
 export function parsePairing(text: string) {
-  if (text.length > 1024) throw new Error("Invalid pairing code.");
+  if (text.length > 1024) throw new Error("Ese código no vale.");
   const data = z
     .object({ type: z.literal("requena-pair-v1"), url: z.string(), ticket })
     .strict()
@@ -64,7 +64,7 @@ export function googleUrl(value: unknown) {
     url.password ||
     url.href.includes("#")
   )
-    throw new Error("Invalid Google sign-in address.");
+    throw new Error("La dirección de Google no vale.");
   return url.href;
 }
 
@@ -76,12 +76,12 @@ export function access(json: Request) {
   return {
     google: async () => google.parse(await json("google")),
     configureGoogle: async (file: File) => {
-      if (file.size > 32768) throw new Error("Choose the Desktop app JSON downloaded from Google.");
+      if (file.size > 32768) throw new Error("Elige el JSON de «Desktop app» que descargaste de Google.");
       let installed;
       try {
         installed = googleDesktopFile.parse(JSON.parse(await file.text())).installed;
       } catch {
-        throw new Error("Choose the Desktop app JSON downloaded from Google.");
+        throw new Error("Elige el JSON de «Desktop app» que descargaste de Google.");
       }
       return google.parse(
         await json("google/configure", "POST", {
@@ -131,15 +131,15 @@ export async function restoreDevice(connection: Connection): Promise<Connection>
   const url = pairingOrigin(connection.url);
   if (connection.token) return { ...connection, url, token: ticket.parse(connection.token) };
   if (!iosKeychain() || connection.sessionOnly)
-    throw new Error("This pairing ended. Forget this Mac and scan a new code.");
+    throw new Error("Este emparejamiento ha terminado. Olvida este Mac y escanea otro código.");
   let saved: unknown;
   try {
     saved = await native()?.invoke("paired_token", { url });
   } catch {
-    throw new Error("Cannot read Keychain. Unlock your device and retry.");
+    throw new Error("No se puede leer el llavero. Desbloquea el iPhone y prueba otra vez.");
   }
   const token = ticket.safeParse(saved);
-  if (!token.success) throw new Error("Pairing missing from Keychain. Forget this Mac and scan a new code.");
+  if (!token.success) throw new Error("El emparejamiento no está en el llavero. Olvida este Mac y escanea otro código.");
   return { ...connection, url, token: token.data };
 }
 
@@ -166,7 +166,7 @@ export async function openGoogle(start: () => Promise<string>) {
     try {
       await bridge.invoke("open_google", { url });
     } catch {
-      throw new Error("Could not open your Mac browser. Choose Open Google again.");
+      throw new Error("No se ha abierto el navegador de tu Mac. Pulsa Abrir Google otra vez.");
     }
     return;
   }
@@ -174,7 +174,7 @@ export async function openGoogle(start: () => Promise<string>) {
   if (popup) popup.opener = null;
   try {
     const url = googleUrl({ url: await start() });
-    if (!popup || popup.closed) throw new Error("Allow pop-ups and choose Open Google again.");
+    if (!popup || popup.closed) throw new Error("Permite las ventanas emergentes y pulsa Abrir Google otra vez.");
     popup.location.replace(url);
   } catch (error) {
     popup?.close();

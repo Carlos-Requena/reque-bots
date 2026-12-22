@@ -16,6 +16,10 @@ import {
 import { DaemonError } from "./daemonClient.js";
 import { FileCard } from "./ChatFiles.js";
 import { toolOptions } from "./Computer.js";
+import { say } from "./labels.js";
+import { dollOf, roleOf } from "./look/cast.js";
+import { Siesta } from "./look/Siesta.js";
+import { countOf } from "./look/when.js";
 import { useDialog } from "./useDialog.js";
 import {
   args,
@@ -118,7 +122,7 @@ export function BlockView({
     case "action_button": {
       const action = block.action;
       const target = action.kind === "run_routine"
-        ? "Run routine · " + (routines.find((r) => r.id === action.routineId)?.name ?? action.routineId)
+        ? "Hacer la rutina · " + (routines.find((r) => r.id === action.routineId)?.name ?? action.routineId)
         : action.serverId + " · " + action.toolName;
       return <div className="queue-row">
         <div>
@@ -128,17 +132,17 @@ export function BlockView({
             <details><summary>{target}</summary><pre>{JSON.stringify(action.arguments ?? {}, null, 2)}</pre></details>}
         </div>
         <div className="queue-buttons">
-          {select && <Selection selected={selected} label={selected ? "Selected" : "Select"}
+          {select && <Selection selected={selected} label={selected ? "Elegida" : "Elegir"}
             disabled={pending} toggle={select} />}
           <button type="button" className="icon" disabled={!trigger || pending || selected}
-            aria-label={"Run " + block.label} title="Run now" onClick={trigger}><Play /></button>
+            aria-label={"Hacer " + block.label} title="Hacer ahora" onClick={trigger}><Play /></button>
         </div>
       </div>;
     }
   }
 }
 
-const kinds = { checklist: "Checklist", chart: "Chart", tabs: "Tabs", markdown: "Markdown", metric: "Metric", table: "Table", action_button: "Action button" };
+const kinds = { checklist: "Lista", chart: "Gráfica", tabs: "Pestañas", markdown: "Texto", metric: "Número", table: "Tabla", action_button: "Botón" };
 
 function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock; targets: Targets }) {
   const [kind, select] = useState<string>(initial?.kind ?? "markdown");
@@ -149,7 +153,7 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
   return (
     <>
       <label>
-        Block type
+        Qué es
         <select name={id + "kind"} value={kind} onChange={(e) => select(e.target.value)}>
           {Object.entries(kinds).map(([v, label]) => (
             <option key={v} value={v}>
@@ -161,7 +165,7 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
       <InteractiveFields key={kind} kind={kind} id={id} initial={initial} />
       {kind !== "metric" && kind !== "action_button" && (
         <label>
-          Heading
+          Título
           <input
             name={id + "title"}
             maxLength={200}
@@ -171,20 +175,20 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
       )}
       {kind === "markdown" && (
         <label>
-          Markdown
+          Texto
           <textarea
             name={id + "body"}
             required
             rows={4}
             maxLength={50000}
             defaultValue={initial?.kind === "markdown" ? initial.markdown : ""}
-            placeholder="Text and lists only. No links or images."
+            placeholder="Solo texto y listas. Sin enlaces ni imágenes."
           />
         </label>
       )}
       {(kind === "metric" || kind === "action_button") && (
         <label>
-          Label
+          Nombre
           <input
             name={id + "label"}
             required
@@ -196,7 +200,7 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
         <>
           <div className="field-pair">
             <label>
-              Value
+              Valor
               <input
                 name={id + "value"}
                 required
@@ -204,16 +208,16 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
               />
             </label>
             <label>
-              Change
+              Cambio
               <input name={id + "delta"} defaultValue={initial?.kind === "metric" ? initial.delta : ""} />
             </label>
           </div>
           <label>
-            Tone
+            Tono
             <select name={id + "tone"} defaultValue={initial?.kind === "metric" ? initial.tone : "neutral"}>
-              <option>neutral</option>
-              <option>positive</option>
-              <option>warning</option>
+              <option value="neutral">Neutro</option>
+              <option value="positive">Bueno</option>
+              <option value="warning">Atención</option>
             </select>
           </label>
         </>
@@ -221,16 +225,16 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
       {kind === "table" && (
         <>
           <label>
-            Columns · separate with |
+            Columnas, separadas con |
             <input
               name={id + "columns"}
               required
-              placeholder="Topic | Count"
+              placeholder="Tema | Veces"
               defaultValue={initial?.kind === "table" ? initial.columns.join(" | ") : ""}
             />
           </label>
           <label>
-            Rows · one per line
+            Filas, una por línea
             <textarea
               name={id + "rows"}
               placeholder="Shipping | 14"
@@ -243,30 +247,30 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
       )}
       {kind === "action_button" && (
         <>
-          <label>Description
+          <label>Descripción
             <input name={id + "description"} maxLength={400}
               defaultValue={initial?.kind === "action_button" ? initial.description : ""} />
           </label>
           <label>
-            Action
+            Acción
             <select
               name={id + "action"}
               value={type}
               onChange={(e) => choose(e.target.value === "invoke_mcp" ? "invoke_mcp" : "run_routine")}
             >
-              <option value="run_routine">Run routine</option>
-              <option value="invoke_mcp">Invoke MCP tool</option>
+              <option value="run_routine">Hacer una rutina</option>
+              <option value="invoke_mcp">Usar una herramienta</option>
             </select>
           </label>
           {type === "run_routine" ? (
             <label>
-              Routine
+              Rutina
               <select
                 required
                 name={id + "routine"}
                 defaultValue={action?.kind === "run_routine" ? action.routineId : ""}
               >
-                <option value="">Choose a routine</option>
+                <option value="">Elige una rutina</option>
                 {targets.routines.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name}
@@ -277,9 +281,9 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
           ) : (
             <>
               <label>
-                Tool
+                Herramienta
                 <select required name={id + "tool"} defaultValue={index < 0 ? "" : index}>
-                  <option value="">Choose a tool</option>
+                  <option value="">Elige una herramienta</option>
                   {targets.tools.map((t, i) => (
                     <option key={i} value={i}>
                       {t.label}
@@ -288,11 +292,11 @@ function BlockFields({ id, initial, targets }: { id: string; initial?: PageBlock
                 </select>
               </label>
               <label>
-                Arguments (JSON)
+                Datos (JSON)
                 <textarea name={id + "args"} defaultValue={JSON.stringify(tool?.arguments ?? {})} />
               </label>
               <label>
-                Skill ID (optional)
+                Habilidad (opcional)
                 <input name={id + "skill"} defaultValue={tool?.skillId} />
               </label>
             </>
@@ -315,7 +319,7 @@ export function buildBlock(data: FormData, id: string, targets: Targets): PageBl
     const columns = cells(get("columns"));
     const rows = get("rows") ? get("rows").split("\n").map(cells) : [];
     if (rows.some((row) => row.length !== columns.length))
-      throw new Error("Every row needs one cell per column.");
+      throw new Error("Cada fila necesita una celda por columna.");
     return PageBlockSchema.parse({ kind, id, title, columns, rows });
   }
   if (kind === "markdown") return PageBlockSchema.parse({ kind, id, title, markdown: get("body") });
@@ -350,11 +354,11 @@ function Builder({ targets }: { targets: Targets }) {
         <div className="item stack" key={id}>
           <input type="hidden" name="blocks" value={id} />
           <div className="row">
-            <b>Block {i + 1}</b>
+            <b>Bloque {i + 1}</b>
             <button
               type="button"
               className="icon"
-              title="Remove block"
+              title="Quitar bloque"
               onClick={() => set(ids.filter((v) => v !== id))}
             >
               <X />
@@ -370,7 +374,7 @@ function Builder({ targets }: { targets: Targets }) {
         onClick={() => set([...ids, crypto.randomUUID()])}
       >
         <Plus />
-        Add block
+        Añadir bloque
       </button>
     </>
   );
@@ -396,11 +400,11 @@ function CommentFields({ block, targets }: Pick<BlockProps, "block" | "targets">
   return (
     <>
       <label>
-        Comment
+        Comentario
         <textarea required maxLength={4000} name="comment" />
       </label>
       <label className="switch">
-        Surgical edit · replace this block
+        Cambiar solo este bloque
         <input type="checkbox" name="edit" checked={edit} onChange={(e) => change(e.target.checked)} />
       </label>
       {edit && <BlockFields id={block.id} initial={block} targets={targets} />}
@@ -477,9 +481,9 @@ function PanelBlocks({ page, w, run, targets }: Omit<BlockProps, "block">) {
                 pending={pending} trigger={() => trigger(block.id, key)}
                 selected={selected.get(block.id) === key} select={() => toggle(block.id, key)} />
               {result?.kind === "run_routine" && <span className="badge good" role="status">
-                Started · {result.run.status} · {result.run.id}
+                Empezada · {say(result.run.status)} · {result.run.id}
               </span>}
-              {pending && <small className="approval-needed" role="status">Approval required</small>}
+              {pending && <small className="approval-needed" role="status">Necesita tu permiso</small>}
               {result?.kind === "invoke_mcp" && <Outcome w={w} outcome={result.outcome} run={run}
                 clear={() => save(key)}
                 resume={async (api) => save(key, await api.triggerBlock(page.id, block.id, correlation(result)))} />}
@@ -496,14 +500,14 @@ function PanelBlocks({ page, w, run, targets }: Omit<BlockProps, "block">) {
 function BlockComments({ run, page, block, targets }: Omit<BlockProps, "w">) {
   const comments = page.comments.filter((c) => c.blockId === block.id);
   return <details className="block-comments">
-    <summary aria-label={"Comments and edits for " + ("label" in block ? block.label : block.title ?? block.kind)}
-      title="Comment / Surgical edit"><MessageSquare />{comments.length || null}</summary>
+    <summary aria-label={"Comentarios y cambios de " + ("label" in block ? block.label : block.title ?? block.kind)}
+      title="Comentar o cambiar"><MessageSquare />{comments.length || null}</summary>
     <div className="stack">
       {comments.map((c) => <div key={c.id}>
-        <small>{c.author} · {stamp(c.createdAtIso)}{c.replacedBlock ? " · Edited" : ""}</small>
+        <small>{c.author} · {stamp(c.createdAtIso)}{c.replacedBlock ? " · Cambiado" : ""}</small>
         <p>{c.comment}</p>
       </div>)}
-      <Editor title="Comment / Surgical edit" save="Post comment"
+      <Editor title="Comentar o cambiar" save="Comentar"
         submit={(data) => run((api) => api.commentBlock(page.id, block.id, commentRequest(data, block.id, targets)))}>
         <CommentFields block={block} targets={targets} />
       </Editor>
@@ -518,7 +522,7 @@ export async function refreshPanel(w: ToolProps["w"], page: PageRecord) {
     if (page.dataBinding?.kind === "mcp_read" && failure instanceof DaemonError &&
       failure.status === 403 && /waits for approval/.test(failure.message)) {
       void w.refreshToday();
-      throw new Error("Approval required. Review the read in Today, then refresh this panel again.", { cause: failure });
+      throw new Error("Necesita tu permiso. Míralo en Hoy y luego actualiza el panel.", { cause: failure });
     }
     throw failure;
   }
@@ -531,7 +535,7 @@ function PanelDialog({ title, close, children }: { title: string; close: () => v
       <div className="sheet">
         <div className="row sheet-head">
           <h2>{title}</h2>
-          <button type="button" className="icon" aria-label="Close panel" onClick={dismiss}><X /></button>
+          <button type="button" className="round" aria-label="Cerrar panel" onClick={dismiss}><X /></button>
         </div>
         {children}
       </div>
@@ -543,32 +547,35 @@ function Files({ w }: ToolProps) {
   useEffect(() => {
     void w.refreshFiles();
   }, [w.refreshFiles]);
-  if (!w.api) return <small>Connect a daemon in Settings to see generated files.</small>;
+  if (!w.api) return <Siesta doll="mio" title="Aquí irán los archivos">Conecta tu Mac para ver los que hagan.</Siesta>;
   return (
-    <section aria-label="Generated files" className="stack gallery">
+    <section aria-label="Archivos hechos por los bots" className="stack gallery">
       <div className="row">
-        <small role="status">{w.loadingFiles ? "Loading files…" : w.files.length === 1 ? "1 file" : w.files.length + " files"}</small>
-        <button className="icon" aria-label="Refresh files" disabled={w.loadingFiles}
+        <small role="status">{w.loadingFiles ? "Buscando archivos" : countOf(w.files.length, "archivo", "archivos")}</small>
+        <button className="icon" aria-label="Actualizar archivos" disabled={w.loadingFiles}
           onClick={() => void w.refreshFiles()}><RefreshCw /></button>
       </div>
       {w.filesError && <small role="alert">{w.filesError}</small>}
-      {!w.loadingFiles && !w.filesError && !w.files.length && <small>Files your agents create will appear here.</small>}
+      {!w.loadingFiles && !w.filesError && !w.files.length && <Siesta doll="mio" title="Ningún archivo todavía">Los que hagan tus bots saldrán aquí.</Siesta>}
       {w.files.map((file) => <FileCard key={file.id} file={file} w={w} />)}
     </section>
   );
 }
 
-export function Panels({ initialPageId, ...props }: ToolProps & { initialPageId?: string }) {
-  const [tab, select] = useState<"Panels" | "Files">("Panels");
+/** `opened` tells that the page asked for has been shown, so it does not open again when the list comes back. */
+export function Panels({ initialPageId, opened, ...props }: ToolProps & { initialPageId?: string; opened?: () => void }) {
+  const [tab, select] = useState<"Paneles" | "Archivos">("Paneles");
   const [panel, setPanel] = useState({ id: initialPageId ?? "", nonce: 0 });
+  useEffect(() => { if (initialPageId) opened?.(); }, [initialPageId, opened]);
   function choose(id: string, from?: number) {
     setPanel((current) => from !== undefined && from !== current.nonce ? current :
       { id, nonce: current.nonce + (id ? 1 : 0) });
   }
   return (
     <>
-      <Tabs items={["Panels", "Files"]} active={tab} select={select} />
-      {tab === "Files" ? <Files {...props} /> : <Pages {...props} {...panel} choose={choose} />}
+      <header className="page-head"><div><h1>Paneles</h1></div></header>
+      <Tabs items={["Paneles", "Archivos"]} active={tab} select={select} />
+      {tab === "Archivos" ? <Files {...props} /> : <Pages {...props} {...panel} choose={choose} />}
     </>
   );
 }
@@ -585,11 +592,11 @@ function Pages({ id, nonce, choose, ...props }: ToolProps & {
         return (
           <>
             <div className="row">
-              <small>New pages belong to {w.bot.name}</small>
-              <button className="primary" onClick={() => choose("new")}><Plus /> New panel</button>
+              <small>Los nuevos serán de {w.bot.name}</small>
+              <button className="primary" onClick={() => choose("new")}><Plus /> Panel nuevo</button>
             </div>
-            {!pages.length && <small>Create your first panel.</small>}
-            {id && id !== "new" && !page && <small role="status">This panel is unavailable.</small>}
+            {!pages.length && <Siesta doll={dollOf(w, w.bot.id)} tint={roleOf(w.bot).tint} title="Ningún panel todavía">Crea el primero o pídeselo a {w.bot.name}.</Siesta>}
+            {id && id !== "new" && !page && <small role="status">Este panel ya no está.</small>}
             <div className="panel-grid">
               {pages.map((item) => {
                 const metric = item.blocks.find((block) => block.kind === "metric");
@@ -601,18 +608,18 @@ function Pages({ id, nonce, choose, ...props }: ToolProps & {
                       <b>{item.title}</b>
                       {metric ? <span className="panel-metric">{metric.value} <small>{metric.label}</small></span>
                         : <small>{item.summary}</small>}
-                      <small>{item.blocks.length} {item.blocks.length === 1 ? "block" : "blocks"} · {" "}
-                        {new Date(item.updatedAtIso).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</small>
+                      <small>{countOf(item.blocks.length, "bloque", "bloques")} · {" "}
+                        {new Date(item.updatedAtIso).toLocaleDateString("es", { month: "short", day: "numeric" })}</small>
                     </button>
-                    <button className="pin icon" aria-pressed={pinned} title={pinned ? "Unpin from Today" : "Pin to Today"}
-                      aria-label={(pinned ? "Unpin from Today" : "Pin to Today") + " · " + item.title}
+                    <button className="pin icon" aria-pressed={pinned} title={pinned ? "Quitar de Hoy" : "Fijar en Hoy"}
+                      aria-label={(pinned ? "Quitar de Hoy" : "Fijar en Hoy") + " · " + item.title}
                       onClick={() => run((api) => api.patchPage(item.id, { pinnedToToday: !pinned }))}><Pin /></button>
                   </article>
                 );
               })}
             </div>
             {(page || id === "new") && (
-              <PanelDialog key={id + ":" + nonce} title={page?.title ?? "New panel"} close={() => choose("", nonce)}>
+              <PanelDialog key={id + ":" + nonce} title={page?.title ?? "Panel nuevo"} close={() => choose("", nonce)}>
                 <PanelContent {...props} page={page} selectPage={(next) => { choose(next, nonce); void run(); }}
                   refresh={() => run()} />
               </PanelDialog>
@@ -641,9 +648,9 @@ function PanelContent({ page, selectPage, refresh, ...props }: ToolProps & {
         if (!page) return (
             <Editor
               primary
-              title="New page"
+              title="Panel nuevo"
               initiallyOpen
-              save="Create page"
+              save="Crear panel"
               submit={(data) =>
                 run(async (api) => {
                   const blocks = data
@@ -661,11 +668,11 @@ function PanelContent({ page, selectPage, refresh, ...props }: ToolProps & {
               }
             >
               <label>
-                Title
+                Título
                 <input required name="title" maxLength={200} />
               </label>
               <label>
-                Summary
+                Resumen
                 <textarea name="summary" maxLength={2000} />
               </label>
               <IconField />
@@ -675,23 +682,23 @@ function PanelContent({ page, selectPage, refresh, ...props }: ToolProps & {
         return (
               <div key={page.id} className="stack">
                 <div className="source-meta">
-                  <span><PageIcon name={page.icon} />Sources · {w.bots.find((bot) => bot.id === page.botId)?.name ?? page.botId}
-                    {page.dataBinding && (" · Linked to " + (page.dataBinding.kind === "mcp_read" ? page.dataBinding.toolName :
-                      page.dataBinding.kind === "web_watch" ? "Web Watch" : "Today"))}</span>
-                  <span>Last refreshed · {stamp(page.lastRefreshedAtIso)}</span>
-                  <span>Version · {page.version}</span>
+                  <span><PageIcon name={page.icon} />De {w.bots.find((bot) => bot.id === page.botId)?.name ?? page.botId}
+                    {page.dataBinding && (", conectado a " + (page.dataBinding.kind === "mcp_read" ? page.dataBinding.toolName :
+                      page.dataBinding.kind === "web_watch" ? "Webs" : "Hoy"))}</span>
+                  <span>Al día: {stamp(page.lastRefreshedAtIso)}</span>
+                  <span>Versión {page.version}</span>
                 </div>
                 {page.summary && <p className="briefing">{page.summary}</p>}
                 <div className="actions wrap">
                   <button className="pill" onClick={() => run(async () => {
                     await refreshPanel(w, page);
-                    actions.note("Panel refreshed.");
+                    actions.note("Panel al día.");
                   })}>
                     <RefreshCw />
-                    Refresh
+                    Actualizar
                   </button>
                   <Editor
-                    title="Edit page"
+                    title="Cambiar"
                     submit={(data) =>
                       run((api) =>
                         api.patchPage(page.id, {
@@ -701,11 +708,11 @@ function PanelContent({ page, selectPage, refresh, ...props }: ToolProps & {
                     }
                   >
                     <label>
-                      Title
+                      Título
                       <input name="title" defaultValue={page.title} required maxLength={200} />
                     </label>
                     <label>
-                      Summary
+                      Resumen
                       <textarea name="summary" defaultValue={page.summary} maxLength={2000} />
                     </label>
                     <IconField value={page.icon} />
@@ -717,7 +724,7 @@ function PanelContent({ page, selectPage, refresh, ...props }: ToolProps & {
                 </div>
                 <PanelBlocks page={page} w={w} run={run} targets={targets} />
                 <Editor
-                  title="Add block"
+                  title="Añadir bloque"
                   submit={(data) =>
                     run((api) =>
                       api.patchPage(page.id, {

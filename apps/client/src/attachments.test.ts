@@ -22,9 +22,9 @@ it("validates the entire selection before reading and accepts the exact size and
   const file = new File(["abc"], "note.txt");
   const big = new File([new Uint8Array(MAX_ATTACHMENT_BYTES)], "document.pdf");
   expect(validateFiles([file, file, file, big])).toHaveLength(4);
-  expect(() => validateFiles([file, file, file, file, file])).toThrow("4 files");
+  expect(() => validateFiles([file, file, file, file, file])).toThrow("4 archivos");
   expect(() => validateFiles([new File([big, "x"], "large.pdf")])).toThrow("10 MiB");
-  expect(() => validateFiles([new File([], "empty.txt")])).toThrow("non-empty");
-  expect(() => validateFiles([new File(["x"], "../bad.txt")])).toThrow("filename");
-  expect(() => validateFiles([new File(["x"], "bad.svg", { type: "image/svg+xml" })])).toThrow("PNG");
+  expect(() => validateFiles([new File([], "empty.txt")])).toThrow("algo dentro");
+  expect(() => validateFiles([new File(["x"], "../bad.txt")])).toThrow("nombre del archivo");
+  expect(() => validateFiles([new File(["x"], "bad.svg", { type: "image/svg+xml" })])).toThrow("Elige una imagen");
 });

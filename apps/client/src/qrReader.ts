@@ -8,7 +8,7 @@ type FrameReader = (video: HTMLVideoElement) => Promise<string[]>;
 
 export function readQR(pixels: ImageData): string {
   const decode: unknown = jsQR;
-  if (typeof decode !== "function") throw new Error("QR reader unavailable.");
+  if (typeof decode !== "function") throw new Error("El lector no está disponible.");
   const result: unknown = decode(pixels.data, pixels.width, pixels.height, {
     inversionAttempts: "attemptBoth"
   });
@@ -21,15 +21,15 @@ export function classifyQRError(error: unknown) {
   switch (error instanceof Error ? error.name : "") {
     case "NotAllowedError":
     case "SecurityError":
-      return "Camera permission denied. Allow camera access in your device settings, or choose a photo.";
+      return "No hay permiso para la cámara. Dáselo en los ajustes del aparato o elige una foto.";
     case "NotFoundError":
     case "OverconstrainedError":
-      return "No camera found on this device. Choose a photo instead.";
+      return "Este aparato no tiene cámara. Elige una foto.";
     case "NotReadableError":
     case "AbortError":
-      return "The camera stopped or is in use by another app. Scan again, or choose a photo.";
+      return "La cámara se ha parado o la usa otra app. Prueba otra vez o elige una foto.";
     default:
-      return "Live scanning is unavailable here. Choose a photo instead.";
+      return "Aquí no se puede escanear. Elige una foto.";
   }
 }
 
@@ -55,7 +55,7 @@ async function createNativeDetector() {
 function createCanvasReader() {
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (!context) throw new Error("Canvas unavailable.");
+  if (!context) throw new Error("No se puede dibujar aquí.");
   let isCropped = false;
   return (video: HTMLVideoElement) => {
     const { videoWidth, videoHeight } = video;
@@ -112,7 +112,7 @@ export async function scanCamera<T>(
   parse: (text: string) => T | undefined
 ): Promise<T | undefined> {
   const { mediaDevices } = navigator as { readonly mediaDevices?: MediaDevices };
-  if (!mediaDevices) throw new Error("Camera API unavailable.");
+  if (!mediaDevices) throw new Error("La cámara no está disponible.");
   const stream = await mediaDevices.getUserMedia({
     video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
     audio: false
@@ -130,7 +130,7 @@ export async function scanCamera<T>(
     const readFrame = await createFrameReader();
     while (!signal.aborted) {
       if (tracks.some((track) => track.readyState === "ended"))
-        throw new DOMException("The camera stopped.", "NotReadableError");
+        throw new DOMException("La cámara se ha parado.", "NotReadableError");
       if (video.readyState >= 2 && video.videoWidth > 0) {
         const texts = await readFrame(video);
         if (signal.aborted) return;

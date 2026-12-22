@@ -5,7 +5,9 @@ import {
 import { useSpeechPause } from "../avatar/speechPause.js";
 import { isCompanionModel, type Model } from "../preferences.js";
 import type { VideoCharacterId } from "../avatar/manifest.js";
-import type { Workspace } from "../useWorkspace.js";
+import { applyEvent, conversation, resumeConversation, type Conversation } from "../conversation.js";
+import { DaemonError } from "../daemonClient.js";
+import type { CallTarget, Workspace } from "../useWorkspace.js";
 import { fromBase64, toBase64 } from "./audio.js";
 import { createCall, createDictation, type Call, type CallState } from "./call.js";
 import { createPlayer, openMicrophone } from "./devices.js";
@@ -50,6 +52,7 @@ export function callMood(state: CallState | null): BotVisualMood {
   if (!state) return "idle";
   if (state.phase === "failed") return "error";
   if (state.phase === "transcribing" || state.phase === "thinking") return "thinking";
+  if (state.phase === "lost") return "error";
   if (state.phase === "speaking") {
     const style = voiceStyleForEmotion(state.emotion);
     return style === "happy" ? "happy" : style === "annoyed" ? "working" : "idle";
@@ -57,16 +60,37 @@ export function callMood(state: CallState | null): BotVisualMood {
   return "idle";
 }
 
+const NO_MAC = "Conecta con tu Mac para usar la voz.";
+const RETRY_MS = 1500;
+const GIVE_UP_MS = 60_000;
+
+function isOffline(error: unknown) {
+  return error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError") ||
+    (error instanceof DaemonError && [502, 503, 504].includes(error.status ?? 0));
+}
+
+/** Asks the Mac for its health until it answers, for up to a minute. */
+export async function waitForMac(health: () => Promise<unknown>, signal: AbortSignal) {
+  const deadline = Date.now() + GIVE_UP_MS;
+  while (!signal.aborted && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+    if (signal.aborted) break;
+    if (await health().then(() => true, () => false) && !signal.aborted) return;
+  }
+  throw new Error("Tu Mac no responde.");
+}
+
 function transcriber(w: Workspace) {
   return async (wav: Uint8Array, language: TranscribeLanguage) => {
-    if (!w.api) throw new Error("Connect to your Mac to use voice.");
+    if (!w.api) throw new Error(NO_MAC);
     return (await w.api.transcribe(toBase64(wav), language)).text;
   };
 }
 
 /**
- * Voice call with the selected bot: hands-free listening, local transcription, a spoken reply in
- * `character`'s voice and an AnalyserNode for lip sync. The turns also appear in the chat.
+ * Voice call with the bot that is open when it starts: hands-free listening, local transcription, a
+ * spoken reply in `character`'s voice and an AnalyserNode for lip sync. The turns also appear in the
+ * chat of that bot, and `talk` holds what happened in the call, whatever chat is open meanwhile.
  */
 export function useVoiceCall(
   w: Workspace, character: VoiceCharacterId, language: TranscribeLanguage = "auto", speechPauseDetection = true
@@ -74,6 +98,8 @@ export function useVoiceCall(
   const [state, setState] = useState<CallState | null>(null);
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const isSpeechPaused = useSpeechPause(analyser, state?.phase === "speaking", { enabled: speechPauseDetection });
+  const [talk, setTalk] = useState<Conversation | null>(null);
+  const target = useRef<CallTarget | null>(null);
   const call = useRef<Call | null>(null);
   const preload = useRef<AbortController | null>(null);
   const latest = useRef(w);
@@ -87,6 +113,9 @@ export function useVoiceCall(
     hangUp();
     const { signal: ended } = (preload.current = new AbortController());
     const voice = preloadCallVoice(latest.current.api, character, ended);
+    const line: CallTarget = { botId: latest.current.bot.id, session: latest.current.session };
+    target.current = line;
+    setTalk(line.session ? conversation(line.session) : null);
     const next = createCall({
       openMicrophone,
       createPlayer,
@@ -94,17 +123,28 @@ export function useVoiceCall(
       transcribe: (wav, lang) => transcriber(latest.current)(wav, lang),
       async speak(text, emotion) {
         const api = latest.current.api;
-        if (!api) throw new Error("Connect to your Mac to use voice.");
+        if (!api) throw new Error(NO_MAC);
         const effective = await voice;
-        if (ended.aborted) throw new Error("The call ended.");
+        if (ended.aborted) throw new Error("La llamada ha terminado.");
         return fromBase64((await api.speak(text, effective, emotion)).audio);
       },
       async send(text, onEvent, signal) {
         const effective = await voice;
         if (signal.aborted || ended.aborted) return;
-        const request = { voice: { character: effective }, onEvent, signal };
-        const ok = await latest.current.send(text, () => {}, () => {}, request);
-        if (!ok) throw new Error("The bot could not take this turn. Try again in a moment.");
+        await latest.current.callTurn(line, text, {
+          voice: { character: effective }, signal,
+          opened: (session) => setTalk((old) => old ?? conversation(session)),
+          onEvent: (event) => {
+            setTalk((old) => old && applyEvent(old, event));
+            onEvent(event);
+          }
+        });
+      },
+      isOffline,
+      async reconnect(signal) {
+        const api = latest.current.api;
+        if (!api) throw new Error(NO_MAC);
+        await waitForMac(() => api.health(), signal);
       },
       onState(next) {
         setState(next);
@@ -116,6 +156,8 @@ export function useVoiceCall(
   }
   return {
     state,
+    talk,
+    target: target.current,
     analyser,
     isSpeechPaused,
     mood: callMood(state),
@@ -128,11 +170,21 @@ export function useVoiceCall(
     },
     mute: (muted: boolean) => call.current?.mute(muted),
     interrupt: () => call.current?.interrupt(),
+    carryOn: () => call.current?.carryOn(),
+    replay: (time: number) => void call.current?.replay(time),
+    stopReplay: () => call.current?.stopReplay(),
     decide(...[record, action]: Parameters<Workspace["decide"]>): ReturnType<Workspace["decide"]> {
       const active = call.current;
       if (!active || action === "deny") return latest.current.decide(record, action);
       let decision: ReturnType<Workspace["decide"]> | undefined;
-      void active.resume((onEvent) => (decision = latest.current.decide(record, action, onEvent)));
+      void active.resume((onEvent) => {
+        let resumed = false;
+        return (decision = latest.current.decide(record, action, (event) => {
+          setTalk((old) => old && applyEvent(resumed ? old : resumeConversation(old, record), event));
+          resumed = true;
+          onEvent(event);
+        }));
+      });
       return decision ?? latest.current.decide(record, action);
     },
     type: (text: string) => call.current?.ask(text)
@@ -163,7 +215,7 @@ export function useDictation(w: Workspace, language: TranscribeLanguage = "auto"
         await dictation.current.start();
         setRecording(true);
       } catch (failure) {
-        setError(failure instanceof Error ? failure.message : "Microphone unavailable.");
+        setError(failure instanceof Error ? failure.message : "No se puede usar el micrófono.");
       }
     },
     async stop(): Promise<string> {
@@ -172,7 +224,7 @@ export function useDictation(w: Workspace, language: TranscribeLanguage = "auto"
       try {
         return await dictation.current.stop();
       } catch (failure) {
-        setError(failure instanceof Error ? failure.message : "Transcription failed.");
+        setError(failure instanceof Error ? failure.message : "No se ha podido transcribir.");
         return "";
       } finally {
         setTranscribing(false);

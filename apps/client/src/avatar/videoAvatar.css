@@ -7,7 +7,7 @@
   height: 100%;
   flex: none;
   pointer-events: none;
-  background: var(--bubble);
+  background: #6b5a52;
   --zoom: 1.05;
   --eye: 20cqh;
   --cheek: 7cqh;
@@ -25,7 +25,7 @@
   --cheek: 3cqh;
 }
 .video-avatar[data-character="azusa"] { --eye: calc(3cqh + max(17cqh, 19cqw)); }
-.video-avatar[data-variant="dock"][data-style="framed"] { border-radius: 20px; }
+.video-avatar[data-variant="dock"][data-style="framed"] { border-radius: var(--r3); }
 .video-avatar::after,
 .avatar-motion, .avatar-motion > * {
   position: absolute;
@@ -125,13 +125,12 @@
 .avatar-stats {
   display: grid;
   padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+    border-radius: 16px;
   background: var(--card);
-  font-size: 12px;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
-  color: var(--muted);
+  color: var(--dim);
 }
 .avatar-stats b { color: var(--ink); font-size: 14px; }
 .avatar-switches, .avatar-emotions {
@@ -142,18 +141,17 @@
 .avatar-switches label:has(input) {
   display: flex;
   align-items: center;
-  font-size: 13px;
-  min-height: 32px;
+  font-size: 14.5px;
+  min-height: 42px;
 }
 .avatar-emotions { grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); }
 .avatar-emotions button {
-  border: 1px solid var(--line);
-  border-radius: 10px;
+    border-radius: 18px;
   background: var(--card);
-  min-height: 34px;
-  font-size: 13px;
+  min-height: 42px;
+  font-size: 14.5px;
 }
 .avatar-emotions button[aria-pressed="true"] {
-  background: var(--button);
-  color: var(--on-button);
+  background: var(--tint);
+  color: #fff;
 }

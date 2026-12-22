@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Monitor, Moon, Play, ShieldCheck } from "lucide-react";
 import { DEFAULT_SANDBOX_ZONES, type McpServerRecord } from "@requena-bots/shared";
 import { args, Confirm, Editor, hosts, Resource, stamp, text, type ToolProps } from "./Controls.js";
+import { say } from "./labels.js";
 
 export function Computer(props: ToolProps) {
   const { w } = props;
@@ -15,19 +16,19 @@ export function Computer(props: ToolProps) {
               {runtime.runtime === "orbstack" ? "OrbStack" : "Docker"} {runtime.version}
             </h3>
             <span className={"badge " + (runtime.available ? "good" : "warn")}>
-              {runtime.available ? "Available" : "Stopped"}
+              {runtime.available ? "En marcha" : "Parado"}
             </span>
             <button className="pill" onClick={() => run()}>
-              Refresh
+              Actualizar
             </button>
           </div>
           {!runtime.available && (
             <div className="item">
-              Wake a zone to start OrbStack automatically on macOS. For Docker Desktop, start it and refresh.
+              Despierta una zona y OrbStack se abre solo en el Mac. Si usas Docker Desktop, ábrelo y actualiza.
             </div>
           )}
           {!zones.some((z) => z.zoneId === w.bot.securityZoneId) && (
-            <small>No registered zone for {w.bot.name}.</small>
+            <small>No hay ninguna zona para {w.bot.name}.</small>
           )}
           {zones.map((z) => {
             const active = z.zoneId === w.bot.securityZoneId;
@@ -40,17 +41,17 @@ export function Computer(props: ToolProps) {
                       "badge " + (z.status === "running" ? "good" : z.status === "degraded" ? "warn" : "")
                     }
                   >
-                    {z.status}
+                    {say(z.status)}
                   </span>
                 </div>
                 <small>
                   {z.zoneId}
-                  {active ? " · Selected" : ""} · {z.networkPolicy} · Idle {z.idleHibernateSeconds}s
+                  {active ? " · la de este bot" : ""} · {say(z.networkPolicy)} · se duerme a los {z.idleHibernateSeconds} s
                 </small>
                 {z.networkPolicy === "allowlist_only" && (
-                  <small>Local filtering proxy · DNS pinned · Ports 80/443 · TLS SNI verified</small>
+                  <small>Filtro de red en tu Mac: DNS fijo, puertos 80 y 443, y TLS comprobado</small>
                 )}
-                <p>{z.allowedHosts.join(", ") || "No hosts allowed"}</p>
+                <p>{z.allowedHosts.join(", ") || "Sin salida a internet"}</p>
                 {z.lastError && <small role="alert">{z.lastError}</small>}
                 <div className="actions wrap">
                   <button
@@ -59,7 +60,7 @@ export function Computer(props: ToolProps) {
                     onClick={() => run((api) => api.wake(z.zoneId))}
                   >
                     <Play />
-                    Wake
+                    Despertar
                   </button>
                   <button
                     className="pill"
@@ -67,10 +68,10 @@ export function Computer(props: ToolProps) {
                     onClick={() => run((api) => api.hibernate(z.zoneId))}
                   >
                     <Moon />
-                    Hibernate
+                    Dormir
                   </button>
                   <Editor
-                    title="Edit policy"
+                    title="Cambiar"
                     submit={(data) =>
                       run((api) => {
                         const networkPolicy =
@@ -84,23 +85,23 @@ export function Computer(props: ToolProps) {
                     }
                   >
                     <label>
-                      Network policy
+                      Salida a internet
                       <select name="policy" defaultValue={z.networkPolicy}>
-                        <option>deny_all</option>
-                        <option>allowlist_only</option>
+                        <option value="deny_all">{say("deny_all")}</option>
+                        <option value="allowlist_only">{say("allowlist_only")}</option>
                       </select>
                     </label>
                     <label>
-                      Allowed hosts
+                      Sitios permitidos
                       <input
                         name="hosts"
                         placeholder="docs.example.org, api.example.org"
                         defaultValue={z.allowedHosts.join(", ")}
                       />
                     </label>
-                    <small>Deny all clears the host list.</small>
+                    <small>Sin salida, la lista se vacía.</small>
                     <label>
-                      Hibernate after (seconds)
+                      Se duerme a los (segundos)
                       <input
                         name="idle"
                         type="number"
@@ -116,7 +117,7 @@ export function Computer(props: ToolProps) {
             );
           })}
           {DEFAULT_SANDBOX_ZONES.filter((z) => !zones.some((item) => z.zoneId === item.zoneId)).map((z) => (
-            <small key={z.zoneId}>{z.label} · Not registered</small>
+            <small key={z.zoneId}>{z.label} · sin registrar</small>
           ))}
         </>
       )}
@@ -150,19 +151,18 @@ export function Proactivity(props: ToolProps) {
         const tools = toolOptions(servers, true);
         return (
           <article className="card stack">
-            <h3>Opt-In Proactivity · {w.bot.name}</h3>
+            <h3>Iniciativa de {w.bot.name}</h3>
             <div className="actions wrap">
               <span className="badge good">
                 <ShieldCheck />
-                Read-only tools only
+                Solo puede mirar
               </span>
               <span>
-                {rejected ? "Rejected on " + stamp(rejected) : state.enabled ? "Enabled (read-only)" : "Off"}
+                {rejected ? "La rechazaste el " + stamp(rejected) : state.enabled ? "Encendida, solo mira" : "Apagada"}
               </span>
             </div>
             <small>
-              The gateway blocks writes and logs every background call. Rejection lasts until you explicitly
-              opt in again.
+              No puede cambiar nada y todo lo que mira queda en el registro. Si la rechazas, no vuelve hasta que la enciendas tú.
             </small>
             <div className="actions wrap">
               <button
@@ -171,11 +171,11 @@ export function Proactivity(props: ToolProps) {
                   run(async (api) => w.recordActivity(await api.setProactivity(id, !state.enabled)), false)
                 }
               >
-                {state.enabled ? "Disable" : "Enable Opt-In"}
+                {state.enabled ? "Apagar" : "Encender"}
               </button>
               {!rejected && (
                 <Confirm
-                  label="Reject permanently"
+                  label="Rechazar"
                   onConfirm={() =>
                     run(async (api) => w.recordActivity(await api.rejectProactivity(id)), false)
                   }
@@ -198,18 +198,18 @@ export function Proactivity(props: ToolProps) {
                   const bot = tick.bots[0];
                   note(
                     bot?.status === "skipped"
-                      ? "Skipped · Proactivity is off."
+                      ? "No ha hecho nada: está apagada."
                       : bot?.calls
-                          .map((c) => c.toolName + " · " + c.status + " " + (c.reason ?? ""))
-                          .join(" · ") || "Checked · No tools called."
+                          .map((c) => c.toolName + " · " + say(c.status) + " " + (c.reason ?? ""))
+                          .join(" · ") || "Ha mirado y no ha usado nada."
                   );
                 }, false);
               }}
             >
               <label>
-                Test with
+                Probar con
                 <select value={selected} onChange={(e) => choose(e.target.value)}>
-                  <option value="">Check status only</option>
+                  <option value="">Solo ver si funciona</option>
                   {tools.map((t, i) => (
                     <option key={i} value={i}>
                       {t.label}
@@ -219,11 +219,11 @@ export function Proactivity(props: ToolProps) {
               </label>
               {selected && (
                 <label>
-                  Arguments (JSON)
+                  Datos (JSON)
                   <textarea name="args" defaultValue="{}" />
                 </label>
               )}
-              <button className="pill">Run check tick</button>
+              <button className="pill">Probar ahora</button>
             </form>
           </article>
         );

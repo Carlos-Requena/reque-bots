@@ -26,17 +26,19 @@ import { Resource, text, useReturnFocus, type Actions, type ToolProps } from "./
 import { GoogleConnect } from "./GoogleConnect.js";
 import { Credential, credentialPrefix, httpsHost, readCredential } from "./Credentials.js";
 import type { Daemon } from "./daemonClient.js";
+import { say } from "./labels.js";
+import { Siesta } from "./look/Siesta.js";
 
 const cards = {
-  google_gmail: [Mail, "coral", "Gmail", "Search threads and prepare replies"],
-  google_calendar: [CalendarDays, "blue", "Google Calendar", "Check availability and plan events"],
-  google_drive: [HardDrive, "teal", "Google Drive", "Find files and update documents"],
-  google_sheets: [FileSpreadsheet, "teal", "Google Sheets", "Read ranges and update spreadsheets"],
-  github: [GitBranch, "ink", "GitHub", "Explore code, issues and pull requests"],
-  composio: [Network, "amber", "Composio", "Connect your apps in one place"],
-  linear: [CircleDashed, "violet", "Linear", "Track and update issues"],
-  notion: [FileText, "ink", "Notion", "Search and edit workspace pages"],
-  filesystem_stdio: [Folder, "blue", "Local files", "Limit access to selected folders"]
+  google_gmail: [Mail, "coral", "Gmail", "Buscar correos y preparar respuestas"],
+  google_calendar: [CalendarDays, "blue", "Google Calendar", "Ver huecos y organizar citas"],
+  google_drive: [HardDrive, "teal", "Google Drive", "Encontrar archivos y cambiar documentos"],
+  google_sheets: [FileSpreadsheet, "teal", "Google Sheets", "Leer y cambiar hojas de cálculo"],
+  github: [GitBranch, "ink", "GitHub", "Ver código, incidencias y pull requests"],
+  composio: [Network, "amber", "Composio", "Todas tus apps en un sitio"],
+  linear: [CircleDashed, "violet", "Linear", "Seguir y cambiar tareas"],
+  notion: [FileText, "ink", "Notion", "Buscar y cambiar páginas"],
+  filesystem_stdio: [Folder, "blue", "Archivos del Mac", "Solo las carpetas que elijas"]
 } as const;
 
 function CardTitle({ entry }: { entry: IntegrationCatalogView }) {
@@ -86,18 +88,18 @@ function Install({
     <>
       <div className="row">
         <button autoFocus className="pill" onClick={back}>
-          <ChevronLeft /> All integrations
+          <ChevronLeft /> Todas las apps
         </button>
       </div>
       <article className="card stack">
         <CardTitle entry={entry} />
         <small>
           {entry.category === "google_workspace"
-            ? "Use a Google MCP server or a Composio Tool Router URL and project key. For a shared Google connection, choose Composio in the catalog."
+            ? "Usa un servidor MCP de Google, o un enlace del Tool Router de Composio con la clave del proyecto. Para compartir la conexión de Google, elige Composio."
             : entry.setupHint}
         </small>
         <details>
-          <summary>{entry.starterTools.length} starter tools</summary>
+          <summary>{entry.starterTools.length} herramientas para empezar</summary>
           {entry.starterTools.map((tool) => (
             <div key={tool.name} className="tool-line">
               <span>{tool.name}</span>
@@ -106,13 +108,13 @@ function Install({
           ))}
         </details>
         {!api || !actions ? (
-          <small>Connect a daemon in Settings to install.</small>
+          <small>Conecta tu Mac para instalar.</small>
         ) : installed ? (
           <button className="primary" onClick={manage}>
-            Manage MCP servers
+            Servidores MCP
           </button>
         ) : local && !stdio ? (
-          <small className="badge warn">Local stdio is off on this daemon.</small>
+          <small className="badge warn">Tu Mac tiene apagados los servidores locales.</small>
         ) : (
           <form
             autoComplete="off"
@@ -139,12 +141,12 @@ function Install({
                 });
                 actions.note(
                   result.server.name +
-                    " installed. " +
+                    " instalada. " +
                     (result.discoveryError
-                      ? "Discovery failed. Retry in MCP Servers."
+                      ? "No se han encontrado sus herramientas. Prueba en Servidores MCP."
                       : result.discovery?.truncated
-                        ? "Only some tools were discovered."
-                        : result.server.tools.length + " tools registered.")
+                        ? "Solo se han encontrado algunas herramientas."
+                        : result.server.tools.length + " herramientas añadidas.")
                 );
               });
               if (ok) back();
@@ -152,13 +154,13 @@ function Install({
           >
             {local ? (
               <label>
-                Allowed directories
-                <textarea name="paths" placeholder="One absolute path per line" required />
+                Carpetas permitidas
+                <textarea name="paths" placeholder="Una ruta completa por línea" required />
               </label>
             ) : (
               <>
                 <label>
-                  HTTPS endpoint
+                  Dirección HTTPS
                   <input
                     required
                     type="url"
@@ -173,10 +175,10 @@ function Install({
                 </label>
                 {!entry.defaultEndpointUrl && (
                   <label>
-                    Authentication
+                    Cómo entra
                     <select value={header} onChange={(event) => setHeader(event.target.value)}>
-                      <option value="x-api-key">API key (x-api-key)</option>
-                      <option value="authorization">Bearer token (authorization)</option>
+                      <option value="x-api-key">Clave de API (x-api-key)</option>
+                      <option value="authorization">Bearer (authorization)</option>
                     </select>
                   </label>
                 )}
@@ -189,17 +191,17 @@ function Install({
               </>
             )}
             <label className="switch">
-              Discover and register tools now
+              Buscar y añadir sus herramientas
               <input type="checkbox" name="discover" />
             </label>
             <small>
               {local
-                ? "Discovery starts the local server."
-                : "Discovery contacts this host with the selected credential."}{" "}
-              Leave off to preview tools later in MCP Servers.
+                ? "Para buscarlas, arranca el servidor en tu Mac."
+                : "Para buscarlas, entra en ese sitio con la clave elegida."}{" "}
+              Si lo dejas apagado, las verás luego en Servidores MCP.
             </small>
             <button className="primary" disabled={!local && !host}>
-              Install {cards[entry.id][2]}
+              Instalar {cards[entry.id][2]}
             </button>
           </form>
         )}
@@ -209,11 +211,11 @@ function Install({
 }
 
 const guided = {
-  google_gmail: "Gmail", google_calendar: "Calendar", google_drive: "Drive", google_sheets: "Sheets",
-  composio: "Paste your Composio consumer key. Choose the apps to share in your Composio account.",
-  github: "Paste a fine-grained personal access token for the repositories you want to share.",
-  linear: "Paste your Linear API token to connect your team’s issues.",
-  notion: "Paste your Notion token and share the pages you want your agents to access."
+  google_gmail: "Gmail", google_calendar: "Calendario", google_drive: "Drive", google_sheets: "Sheets",
+  composio: "Pega tu clave de Composio. Las apps que compartes se eligen en tu cuenta de Composio.",
+  github: "Pega un token personal con acceso solo a los repositorios que quieras compartir.",
+  linear: "Pega tu token de Linear para conectar las tareas del equipo.",
+  notion: "Pega tu token de Notion y comparte las páginas que quieras que vean."
 };
 
 interface CatalogProps {
@@ -244,13 +246,13 @@ function PluginRow({ entry, api, actions, secrets }: Pick<CatalogProps, "api" | 
       <button className="catalog-row" aria-expanded={open} onClick={() => toggle(!open)}>
         <CardTitle entry={entry} />
         <span className={"connect-pill" + (connected ? " connected" : "")}>
-          {connected ? <><Check /> Connected</> : "Connect"}
+          {connected ? <><Check /> Conectada</> : "Conectar"}
         </span>
       </button>
       {open && (connected ? (
-        <small>Manage this connection in Settings → General → Advanced → Plugins &amp; Security.</small>
+        <small>Se cambia en Ajustes, Servidores y permisos de apps.</small>
       ) : !api || !actions ? (
-        <small>Connect a daemon in Settings to set up {name}.</small>
+        <small>Conecta tu Mac para preparar {name}.</small>
       ) : (
         <form className="stack" autoComplete="off" onSubmit={async (event) => {
           event.preventDefault();
@@ -263,21 +265,21 @@ function PluginRow({ entry, api, actions, secrets }: Pick<CatalogProps, "api" | 
               ...integrationCredential(readCredential(form), header),
               discoverTools: false
             });
-            actions.note(name + " connected.");
+            actions.note(name + " conectada.");
           });
           if (ok) toggle(false);
         }}>
           {entry.defaultEndpointUrl ? <small>{hint}</small> : <>
-            <small>Connect {hint} in Composio. Copy the Tool Router URL with {hint} tools enabled, then enter your project API key.</small>
-            <label>Composio Tool Router URL
+            <small>Conecta {hint} en Composio. Copia el enlace del Tool Router con {hint} activado y pega la clave del proyecto.</small>
+            <label>Enlace del Tool Router de Composio
               <input type="url" value={router} onChange={(event) => change(event.target.value)}
                 autoCapitalize="none" spellCheck={false} required maxLength={2048}
                 placeholder="https://backend.composio.dev/tool_router/…/mcp" />
             </label>
-            {router && !valid && <small role="alert">Use the Tool Router link from backend.composio.dev.</small>}
+            {router && !valid && <small role="alert">Usa el enlace del Tool Router de backend.composio.dev.</small>}
           </>}
           {valid && <Credential key={host} host={host} secrets={secrets} header={header} />}
-          <button className="primary" disabled={!valid}>Connect {name}</button>
+          <button className="primary" disabled={!valid}>Conectar {name}</button>
         </form>
       ))}
     </article>
@@ -322,8 +324,8 @@ function Browse({
         <Search />
         <input
           type="search"
-          aria-label="Search integrations"
-          placeholder="Search integrations"
+          aria-label="Buscar apps"
+          placeholder="Buscar apps"
           value={query}
           onChange={(e) => search(e.target.value)}
         />
@@ -332,14 +334,14 @@ function Browse({
       {!manage && <section className="plugin-list">
         {items.map((item) => <PluginRow key={item.id} {...props} entry={item} />)}
       </section>}
-      {manage && (["Google Workspace", "More integrations"] as const).map((group) => {
+      {manage && (["Google Workspace", "Más apps"] as const).map((group) => {
         const groupItems = items.filter(
           (item) => (group === "Google Workspace") === (item.category === "google_workspace")
         );
         return (
           groupItems.length > 0 && (
             <section key={group} className="catalog-group">
-              <h3>{group === "Google Workspace" ? "Google Workspace · Manual MCP" : group}</h3>
+              <h3>{group === "Google Workspace" ? "Google Workspace, a mano" : group}</h3>
               {groupItems.map((item) => (
                 <button
                   key={item.id}
@@ -353,10 +355,10 @@ function Browse({
                   <CardTitle entry={item} />
                   {item.installedServerIds.includes(item.defaultServerId) ? (
                     <span className="badge good">
-                      <Check /> Installed
+                      <Check /> Instalada
                     </span>
                   ) : item.requiresStdioOptIn && !props.stdio ? (
-                    <span className="badge">Off</span>
+                    <span className="badge">Apagado</span>
                   ) : (
                     <ChevronRight />
                   )}
@@ -366,7 +368,7 @@ function Browse({
           )
         );
       })}
-      {!items.length && !google && <small role="status">No matching integrations.</small>}
+      {!items.length && !google && <Siesta doll="mio" title="Aquí no hay nada">No hay ninguna app así.</Siesta>}
     </>
   );
 }
@@ -418,18 +420,17 @@ export function Discover({
           }, false)
         }
       >
-        <Search /> Discover tools
+        <Search /> Buscar herramientas
       </button>
       {preview && (
         <section className="item stack">
-          <b>Preview · {preview.discoveredTools.length} tools</b>
+          <b>Vista previa · {preview.discoveredTools.length} herramientas</b>
           {!!preview.skippedInvalidTools && (
-            <small>{preview.skippedInvalidTools} invalid tools skipped.</small>
+            <small>{preview.skippedInvalidTools} herramientas no válidas, sin añadir.</small>
           )}
-          {preview.truncated && <small>Partial list. The discovery limit was reached.</small>}
+          {preview.truncated && <small>La lista está incompleta: ha llegado al límite.</small>}
           <small>
-            New tools need approval, even when the server suggests read-only access. Applying fetches the
-            latest list again.
+            Las nuevas piden permiso, aunque el servidor diga que solo miran. Al usarlas se vuelve a pedir la lista.
           </small>
           <div className="tool-results">
             {preview.discoveredTools.map((tool) => {
@@ -438,10 +439,10 @@ export function Discover({
                 <div className="tool-line" key={tool.name}>
                   <span>
                     {tool.name}
-                    {!current && tool.suggestedReadOnly && <small>Suggested read-only</small>}
+                    {!current && tool.suggestedReadOnly && <small>Solo mira</small>}
                   </span>
                   <span className={"badge " + ((current ?? tool.toolClass) === "destructive" ? "warn" : "")}>
-                    {current ? "Current · " + current : tool.toolClass}
+                    {current ? "Ahora · " + say(current) : say(tool.toolClass)}
                   </span>
                 </div>
               );
@@ -449,7 +450,7 @@ export function Discover({
           </div>
           <div className="row wrap">
             <button className="pill" onClick={() => show(undefined)}>
-              Dismiss
+              Descartar
             </button>
             <button
               className="primary"
@@ -462,13 +463,13 @@ export function Discover({
                     server.name +
                       " · " +
                       result.registeredToolsCount +
-                      " tools registered." +
-                      (result.truncated ? " The discovery limit was reached." : "")
+                      " herramientas añadidas." +
+                      (result.truncated ? " Ha llegado al límite." : "")
                   );
                 })
               }
             >
-              Apply latest tools
+              Usar estas herramientas
             </button>
           </div>
         </section>

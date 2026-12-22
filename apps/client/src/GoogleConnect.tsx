@@ -6,9 +6,9 @@ import type { Daemon } from "./daemonClient.js";
 import { describe } from "./useWorkspace.js";
 
 const services = [
-  ["gmail", "Gmail", "Find and read email"],
-  ["calendar", "Calendar", "Look up events"],
-  ["drive", "Drive", "Find files"]
+  ["gmail", "Gmail", "Buscar y leer correo"],
+  ["calendar", "Calendario", "Ver citas"],
+  ["drive", "Drive", "Buscar archivos"]
 ] as const;
 
 export function GoogleConnect({ api }: { api: Daemon }) {
@@ -35,7 +35,7 @@ export function GoogleConnect({ api }: { api: Daemon }) {
           if (result.connected) fail("");
         }
       } catch {
-        if (active) fail("Cannot check Google access. Reopen the catalog on your Mac to retry.");
+        if (active) fail("No se puede comprobar Google. Abre esto en tu Mac y prueba otra vez.");
       }
     }
     void refresh();
@@ -75,21 +75,21 @@ export function GoogleConnect({ api }: { api: Daemon }) {
           <span className="connector-icon blue"><KeyRound /></span>
           <span>
             <strong>Google Workspace</strong>
-            <small>{status?.connected ? status.email || "Google account connected" : "Read Gmail, Calendar and Drive"}</small>
+            <small>{status?.connected ? status.email || "Google conectado" : "Leer Gmail, Calendario y Drive"}</small>
           </span>
         </button>
         <button type="button" className={"connect-pill" + (status?.connected ? " connected" : "")}
-          aria-label={status?.connected ? "Connected Google account" : "Connect Google"}
+          aria-label={status?.connected ? "Cuenta de Google conectada" : "Conectar Google"}
           disabled={!status || busy || status.pending || (status.configured && !status.connected && !selected.length)}
           onClick={() => status?.configured && !status.connected ? signIn() : expand(!expanded)}>
-          {status?.connected ? <><Check /> Connected</> : status?.pending ? "Pending" : "Connect"}
+          {status?.connected ? <><Check /> Conectada</> : status?.pending ? "Esperando" : "Conectar"}
         </button>
       </div>
       {status?.configured && !status.connected && !status.pending && !expanded &&
-        <button className="choose-services" onClick={() => expand(true)}>Choose services</button>}
+        <button className="choose-services" onClick={() => expand(true)}>Qué quieres conectar</button>}
       {status?.pending ? (
         <>
-          <small role="status">Finish signing in through your Mac browser, then return here.</small>
+          <small role="status">Termina de entrar en el navegador de tu Mac y vuelve aquí.</small>
           {link && (
             <button
               type="button"
@@ -97,7 +97,7 @@ export function GoogleConnect({ api }: { api: Daemon }) {
               disabled={busy}
               onClick={() => void run(() => openGoogle(async () => link))}
             >
-              <ExternalLink /> Open Google again
+              <ExternalLink /> Abrir Google otra vez
             </button>
           )}
           <button
@@ -106,7 +106,7 @@ export function GoogleConnect({ api }: { api: Daemon }) {
             disabled={busy}
             onClick={() => void run(async () => set(await api.access.cancelGoogle()))}
           >
-            Cancel sign-in
+            Cancelar
           </button>
         </>
       ) : status?.connected ? expanded && (
@@ -121,10 +121,10 @@ export function GoogleConnect({ api }: { api: Daemon }) {
               ))}
           </div>
           <small>
-            Manage access to individual tools in MCP Servers. Disconnect to change accounts or permissions.
+            El acceso de cada herramienta se cambia en Servidores MCP. Para cambiar de cuenta o de permisos, desconecta.
           </small>
           <Confirm
-            label="Disconnect Google"
+            label="Desconectar Google"
             onConfirm={() =>
               void run(async () => {
                 set(await api.access.disconnectGoogle());
@@ -138,8 +138,8 @@ export function GoogleConnect({ api }: { api: Daemon }) {
           <>
             {!status.configured && (
               <small>
-                One-time setup on your Mac. Enable the Google APIs you need in Google Cloud, then import
-                the OAuth client JSON for a Desktop app. Keep this file private.
+                Solo se hace una vez, en tu Mac. Activa en Google Cloud las APIs que quieras y elige aquí el JSON
+                del cliente OAuth de escritorio. No compartas ese archivo.
               </small>
             )}
             <input
@@ -147,7 +147,7 @@ export function GoogleConnect({ api }: { api: Daemon }) {
               hidden
               type="file"
               accept=".json,application/json"
-              aria-label="Google Desktop client JSON"
+              aria-label="JSON de cliente de Google (Desktop)"
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 e.target.value = "";
@@ -160,7 +160,7 @@ export function GoogleConnect({ api }: { api: Daemon }) {
               disabled={busy}
               onClick={() => input.current?.click()}
             >
-              <Upload /> {status.configured ? "Replace Google client JSON" : "Import Google client JSON"}
+              <Upload /> {status.configured ? "Cambiar el JSON de Google" : "Elegir el JSON de Google"}
             </button>
             {status.configured && (
               <>
@@ -188,7 +188,7 @@ export function GoogleConnect({ api }: { api: Daemon }) {
                   disabled={busy || !selected.length}
                   onClick={signIn}
                 >
-                  <ExternalLink /> Sign in with Google
+                  <ExternalLink /> Entrar con Google
                 </button>
               </>
             )}

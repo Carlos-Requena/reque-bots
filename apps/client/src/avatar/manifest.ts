@@ -37,7 +37,7 @@ export const VIDEO_CHARACTERS: Readonly<Record<VideoCharacterId, VideoCharacter>
     availableClips: [...shared, ...expressive], objectPosition: "50% 3%", aspectRatio: 1374 / 1510
   },
   "azusa-sleepy": {
-    id: "azusa-sleepy", name: "Azusa Sleepy", basePath: "/avatars/azusa-sleepy/",
+    id: "azusa-sleepy", name: "Azusa con sueño", basePath: "/avatars/azusa-sleepy/",
     availableClips: [...shared, "Asentir.mp4", "Enfadado.mp4"],
     objectPosition: "50% 18%", aspectRatio: 1174 / 1768
   },

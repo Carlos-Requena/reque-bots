@@ -1,11 +1,17 @@
-import { Fragment } from "react";
+import { Fragment, useMemo, useState } from "react";
 import type { AppItem, AppResult, AppView } from "@requena-bots/shared";
-import { ResultCard, ResultDate, ResultDialog, resultPresentation } from "./ResultCard.js";
+import { Initial, type Ask } from "./MailCard.js";
+import { BigNumber, Changed, Compare, DayBoard, SeriesNumber, Ticket } from "./ResultArt.js";
+import { ResultCard, ResultDate, ResultDialog, resultPresentation, Technical } from "./ResultCard.js";
+import { fieldLabel, stateName } from "./labels.js";
+import { shapeOf } from "./resultShapes.js";
 
 type Field = AppItem["fields"][number];
 
+const ISO = /^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d))?$/;
+
 function fieldName(key: string) {
-  return key.split(".").map((part) => part.replace(/([a-z])([A-Z])/g, "$1 $2")
+  return fieldLabel(key) ?? key.split(".").map((part) => part.replace(/([a-z])([A-Z])/g, "$1 $2")
     .replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase())).join(" › ");
 }
 
@@ -19,7 +25,8 @@ function fileType(value: string) {
 }
 
 function summary(item: AppItem, view: AppView | undefined) {
-  const { status, person, title, text, id } = item;
+  const { person, title, text, id } = item;
+  const status = item.status && stateName(item.status);
   const fields = item.fields.filter((field) => !identifier(field) && field.value !== id && field.value !== title &&
     field.value !== item.date && !/^(?:start\.date(?:Time)?|updated_at|modifiedTime|ts|timestamp)$/.test(field.key));
   const values = fields.slice(0, 3).map(({ key, value }) => fieldName(key) + " " + value).join(" · ");
@@ -37,7 +44,7 @@ function AppRow({ item, view }: { item: AppItem; view: AppView | undefined }) {
   const detail = summary(item, view);
   const event = view === "events" && item.date;
   return <>
-    <span className="actions">
+    <span className="result-title">
       <b dir="auto">{item.title}</b>
       {item.date && !event && <ResultDate dateIso={item.date} />}
     </span>
@@ -55,27 +62,51 @@ export function AppDialog({ result, item, close }: { result: AppResult; item: Ap
   return (
     <ResultDialog label={label} Icon={Icon} heading={item.title} url={item.url} close={close}>
       <dl>
-        {item.status && !has(item.status) && <><dt>Status</dt><dd dir="auto">{item.status}</dd></>}
-        {item.person && !has(item.person) && <><dt>Person</dt><dd dir="auto">{item.person}</dd></>}
-        {item.date && <><dt>Date</dt><dd><ResultDate dateIso={item.date} full /></dd></>}
+        {item.status && !has(item.status) && <><dt>Estado</dt><dd dir="auto">{stateName(item.status)}</dd></>}
+        {item.person && !has(item.person) && <><dt>Persona</dt><dd dir="auto">{item.person}</dd></>}
+        {item.date && <><dt>Fecha</dt><dd><ResultDate dateIso={item.date} full /></dd></>}
         {fields.map((field, index) => <Fragment key={index}>
           <dt dir="auto" title={field.key}>{fieldName(field.key)}</dt>
-          <dd dir="auto">{identifier(field) ? <small>{field.value}</small> : field.value}</dd>
+          <dd dir="auto">{identifier(field) ? <small>{field.value}</small> :
+            ISO.test(field.value) && !Number.isNaN(Date.parse(field.value)) ? <ResultDate dateIso={field.value} full /> : field.value}</dd>
         </Fragment>)}
         {item.id && <><dt>ID</dt><dd dir="auto"><small>{item.id}</small></dd></>}
       </dl>
-      {item.areFieldsCut && <small>Some fields were left out.</small>}
+      {item.areFieldsCut && <small>Faltan algunos campos.</small>}
       {(item.text || item.isTextCut) && <div className="mail-body">
         {item.text && <p dir="auto">{item.text}</p>}
-        {item.isTextCut && <small>Text truncated.</small>}
+        {item.isTextCut && <small>El texto está cortado.</small>}
       </div>}
     </ResultDialog>
   );
 }
 
-export function AppCard({ result, output }: { result: AppResult; output: string }) {
-  const { view } = resultPresentation(result);
-  return <ResultCard result={result} items={result.items} output={output}
+export function AppCard({ result, output, reply }: { result: AppResult; output: string } & Ask) {
+  const [selected, select] = useState<AppItem>();
+  const { view, label, Icon, count } = resultPresentation(result);
+  const shape = useMemo(() => shapeOf(result, view), [result, view]);
+  if (shape.kind === "list") return <ResultCard result={result} items={result.items} output={output}
+    folded={result.items.length > 6}
+    lead={view === "messages" ? (item) => <Initial name={item.person ?? item.title} /> : undefined}
     row={(item) => <AppRow item={item} view={view} />}
     dialog={(item, close) => <AppDialog result={result} item={item} close={close} />} />;
+  return (
+    <article className="result" data-open="true" data-shape={shape.kind} aria-label={label}>
+      <div className="result-line"><Icon aria-hidden="true" />
+        <span><strong>{label}</strong><small>{shape.kind === "change" ? "Hecho" : count}</small></span>
+      </div>
+      <div className="result-body">
+        {shape.kind === "change" ? <Changed items={result.items} select={select} /> :
+          shape.kind === "day" ? <DayBoard date={shape.date} blocks={shape.blocks} select={select} reply={reply} /> :
+            shape.kind === "ticket" ? <Ticket {...shape} select={() => select(shape.item)} reply={reply} /> :
+              shape.kind === "compare" ? <Compare options={shape.options} reply={reply} /> :
+                shape.kind === "number" ? <BigNumber {...shape} select={() => select(shape.item)} /> :
+                  <SeriesNumber series={shape.series} />}
+        {result.omitted > 0 && <small>{result.omitted} más que no caben aquí.</small>}
+        {result.nextPage && <small>Hay más en {label}.</small>}
+        <Technical output={output} />
+      </div>
+      {selected && <AppDialog result={result} item={selected} close={() => select(undefined)} />}
+    </article>
+  );
 }

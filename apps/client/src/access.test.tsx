@@ -13,7 +13,7 @@ import {
   saveDevice
 } from "./access.js";
 import { daemonClient, desktopConnection, localDaemon, type Connection } from "./daemonClient.js";
-import { Settings } from "./Inspectors.js";
+import { Connect } from "./Inspectors.js";
 import { DeviceJoin, DeviceManager } from "./Pairing.js";
 import { readConnection, saveConnection } from "./preferences.js";
 import { readQR } from "./qrReader.js";
@@ -43,14 +43,7 @@ function iphone() {
 function General({ connection }: { connection: Connection }) {
   const w = useWorkspace(connection, false);
   return (
-    <Settings
-      workspace={{ ...w, connecting: false }}
-      connection={connection}
-      remember
-      theme="Light"
-      setTheme={vi.fn()}
-      connect={vi.fn()}
-    />
+    <Connect workspace={{ ...w, connecting: false }} connection={connection} remember connect={vi.fn()} />
   );
 }
 
@@ -108,12 +101,12 @@ describe("Pairing", () => {
   it("never fills the manual form from a paired connection", () => {
     vi.stubGlobal("localStorage", storage());
     const html = renderToStaticMarkup(<General connection={paired} />);
-    expect(html).toContain("Forget Mac");
+    expect(html).toContain("Olvidar este Mac");
     expect(html).not.toContain(token);
-    expect(html).not.toContain("Bearer token");
+    expect(html).not.toContain("Clave de acceso");
     const manual = renderToStaticMarkup(<General connection={localDaemon} />);
-    expect(manual).toContain("Scan Mac QR code");
-    expect(manual).toContain("Choose a photo");
+    expect(manual).toContain("Escanear el código del Mac");
+    expect(manual).toContain("Elegir una foto");
   });
   it("discards browser-only pairing on reload even when remember was set", async () => {
     const store = storage();
@@ -124,7 +117,7 @@ describe("Pairing", () => {
     expect(readConnection(store)).toEqual(localDaemon);
     store.setItem("requena.daemon", JSON.stringify(paired));
     expect(readConnection(store)).toEqual(localDaemon);
-    await expect(desktopConnection({ ...paired, token: "" })).rejects.toThrow("ended");
+    await expect(desktopConnection({ ...paired, token: "" })).rejects.toThrow("ha terminado");
   });
   it("binds native persistence and restoration to the selected Mac and forgets via Keychain", async () => {
     const invoke = iphone();
@@ -154,11 +147,11 @@ describe("Pairing", () => {
     await forgetDevice(device);
     expect(invoke).toHaveBeenCalledTimes(1);
     const hint = { ...paired, token: "" };
-    await expect(desktopConnection(hint)).rejects.toThrow("Unlock");
+    await expect(desktopConnection(hint)).rejects.toThrow("Desbloquea");
     await expect(forgetDevice(hint)).rejects.toThrow();
     for (const value of [null, "bad"]) {
       invoke.mockResolvedValueOnce(value);
-      await expect(desktopConnection(hint)).rejects.toThrow("missing");
+      await expect(desktopConnection(hint)).rejects.toThrow("no está en el llavero");
     }
     invoke.mockResolvedValueOnce(token);
     expect(await desktopConnection(hint)).toEqual(paired);
@@ -168,7 +161,7 @@ describe("Pairing", () => {
       Response.json({ error: { code: "unauthorized", message: token } }, { status: 401 })
     );
     expect(api.localOwner).toBe(false);
-    await expect(api.health()).rejects.toThrow("Access expired or revoked");
+    await expect(api.health()).rejects.toThrow("El acceso ha caducado");
     expect(daemonClient({ ...localDaemon, token }).localOwner).toBe(true);
   });
 });
@@ -219,7 +212,7 @@ describe("Google Workspace", () => {
     await expect(openGoogle(async () => "https://invalid.example")).rejects.toThrow();
     expect(popup.close).toHaveBeenCalledOnce();
     open.mockReturnValueOnce(null);
-    await expect(openGoogle(start)).rejects.toThrow("Allow pop-ups");
+    await expect(openGoogle(start)).rejects.toThrow("ventanas emergentes");
   });
 });
 
@@ -365,7 +358,7 @@ describe("Tailscale setup", () => {
         : Response.json(next);
     });
     const view = await mount(<DeviceManager api={daemonClient({ ...localDaemon, token: "owner" }, undefined, transport)} />);
-    await view.until(() => expect(view.container.text).not.toContain("Checking"));
+    await view.until(() => expect(view.container.text).not.toContain("Mirando Tailscale"));
     const qr = () => view.find((node) => node.attributes.get("class") === "pair-qr");
     function scanned() {
       const path = qr()?.all().find((node) => node.nodeName === "path")?.attributes.get("d") ?? "";
@@ -391,38 +384,38 @@ describe("Tailscale setup", () => {
 
   it("uses the ready address without typing and turns off only a background session", async () => {
     const view = await manager(on, on, off);
-    expect(view.container.text).toContain("Remote access ready" + url);
+    expect(view.container.text).toContain("Listo para emparejar" + url);
     expect(view.find((node) => node.nodeName === "details")?.attributes.has("open")).toBe(false);
-    await view.click("Turn off remote access");
+    await view.click("Apagar el acceso desde fuera");
     expect(view.calls).toEqual(["pairing/tailscale/disable"]);
-    await view.click("Create pairing code");
+    await view.click("Crear código");
     expect(view.qr()).toBeUndefined();
     expect(view.calls).toHaveLength(1);
-    expect(view.button("Enable remote access")).toBeDefined();
+    expect(view.button("Permitirlo y crear el código")).toBeDefined();
 
     const foreground = await manager({ ...on, serveMode: "foreground" });
-    expect(foreground.button("Turn off")).toBeUndefined();
-    expect(foreground.container.text).toContain("terminal keeps this address open");
-    await foreground.click("Create pairing code");
+    expect(foreground.button("Apagar el acceso desde fuera")).toBeUndefined();
+    expect(foreground.container.text).toContain("terminal con Tailscale Serve mantiene abierta");
+    await foreground.click("Crear código");
     expect(foreground.scanned()).toEqual({ url, ticket: token });
   });
   it("enables remote access and shows the QR code in one click", async () => {
     const view = await manager(off, on);
-    expect(view.button("Create pairing code")).toBeUndefined();
-    await view.click("Enable remote access & create QR");
+    expect(view.button("Crear código")).toBeUndefined();
+    await view.click("Permitirlo y crear el código");
     expect(view.calls).toEqual(["pairing/tailscale/enable", "pairing/start"]);
     expect(view.scanned()).toEqual({ url, ticket: token });
   });
   it("creates no invitation when enabling does not end in ready", async () => {
     const detail = "Tailscale Serve did not start. Try again from this Mac.";
     const view = await manager(off, { ...off, status: "error", detail });
-    await view.click("Enable remote access & create QR");
+    await view.click("Permitirlo y crear el código");
     expect(view.calls).toEqual(["pairing/tailscale/enable"]);
     expect(view.qr()).toBeUndefined();
-    expect(view.container.text).toContain(detail);
+    expect(view.container.text).toContain("Tailscale Serve no ha arrancado. Prueba otra vez desde este Mac.");
     await view.submit(url);
     expect(view.calls).toHaveLength(1);
-    expect(view.container.text).toContain("not ready at this address");
+    expect(view.container.text).toContain("aún no responde en esa dirección");
   });
   it.each(["serve_wrong_target", "not_installed", "https_disabled", "logged_out", "not_running", "error"])(
     "shows the daemon guidance for %s and checks again",
@@ -430,10 +423,10 @@ describe("Tailscale setup", () => {
       const detail = "Guidance for " + status;
       const view = await manager({ ...off, status, detail }, on);
       expect(view.container.text).toContain(detail);
-      expect(view.button("Create pairing code")).toBeUndefined();
-      expect(view.button("Enable remote access")).toBeUndefined();
-      await view.click("Check again");
-      expect(view.button("Create pairing code")).toBeDefined();
+      expect(view.button("Crear código")).toBeUndefined();
+      expect(view.button("Permitirlo y crear el código")).toBeUndefined();
+      await view.click("Mirar otra vez");
+      expect(view.button("Crear código")).toBeDefined();
       expect(view.calls).toEqual([]);
     }
   );
@@ -464,7 +457,7 @@ describe("Live scanner", () => {
   async function aimed() {
     const device = camera();
     const view = await join();
-    await view.click("Scan Mac QR code");
+    await view.click("Escanear el código del Mac");
     await view.until(() => expect(video(view)?.srcObject).toBeTruthy());
     return { ...device, view };
   }
@@ -476,10 +469,10 @@ describe("Live scanner", () => {
       audio: false
     });
     view.screen.frame = pixelsOf("https://example.com");
-    await view.until(() => expect(view.container.text).toContain("Not a Requena Bots pairing code"));
+    await view.until(() => expect(view.container.text).toContain("Ese no es. Apunta al código de tu Mac."));
     expect(track.stop).not.toHaveBeenCalled();
     view.screen.frame = pixelsOf(pairingPayload(url, token));
-    await view.until(() => expect(view.button("Request access")).toBeDefined());
+    await view.until(() => expect(view.button("Pedir acceso")).toBeDefined());
     expect(view.container.text).toContain(url);
     expect(video(view)).toBeUndefined();
     expect(track.stop).toHaveBeenCalled();
@@ -487,9 +480,9 @@ describe("Live scanner", () => {
   });
   it("stops the camera on cancel, when hidden and on unmount", async () => {
     const cancelled = await aimed();
-    await cancelled.view.click("Cancel");
+    await cancelled.view.click("Cancelar");
     expect(cancelled.track.stop).toHaveBeenCalled();
-    expect(cancelled.view.button("Scan Mac QR code")).toBeDefined();
+    expect(cancelled.view.button("Escanear el código del Mac")).toBeDefined();
 
     const hidden = await aimed();
     hidden.view.doc.visibilityState = "hidden";
@@ -509,29 +502,29 @@ describe("Live scanner", () => {
       return { getTracks: () => [track] };
     });
     const view = await join();
-    await view.click("Scan Mac QR code");
+    await view.click("Escanear el código del Mac");
     await view.until(() => expect(getUserMedia).toHaveBeenCalled());
-    await view.click("Cancel");
+    await view.click("Cancelar");
     expect(track.stop).not.toHaveBeenCalled();
     open();
     await view.until(() => expect(track.stop).toHaveBeenCalled());
   });
   it.each([
-    ["NotAllowedError", "Camera permission denied"],
-    ["NotFoundError", "No camera found"]
+    ["NotAllowedError", "No hay permiso para la cámara"],
+    ["NotFoundError", "no tiene cámara"]
   ])("explains %s and promotes the photo fallback", async (name, message) => {
     camera(new DOMException("", name));
     const view = await join();
-    expect(view.button("Choose a photo")?.attributes.get("class")).toBe("pill");
-    await view.click("Scan Mac QR code");
+    expect(view.button("Elegir una foto")?.attributes.get("class")).toBe("pill");
+    await view.click("Escanear el código del Mac");
     await view.until(() => expect(view.container.text).toContain(message));
-    expect(view.button("Choose a photo")?.attributes.get("class")).toBe("primary");
+    expect(view.button("Elegir una foto")?.attributes.get("class")).toBe("primary");
   });
   it("explains a missing camera API", async () => {
     vi.stubGlobal("navigator", { userAgent: "iPhone" });
     const view = await join();
-    await view.click("Scan Mac QR code");
-    await view.until(() => expect(view.container.text).toContain("Live scanning is unavailable"));
+    await view.click("Escanear el código del Mac");
+    await view.until(() => expect(view.container.text).toContain("Aquí no se puede escanear"));
   });
   it("reads a photo and tells its failures apart", async () => {
     camera();
@@ -548,15 +541,15 @@ describe("Live scanner", () => {
     );
     async function choose(frame: ImageData, message: string) {
       view.screen.frame = frame;
-      const input = view.find((node) => node.attributes.get("aria-label") === "Saved QR image");
+      const input = view.find((node) => node.attributes.get("aria-label") === "Foto del código");
       if (input) input.files = [new File(["image"], "photo.png", { type: "image/png" })];
       await view.dispatch(input, "change");
       await view.until(() => expect(view.container.text).toContain(message));
     }
     decode.mockRejectedValueOnce(new DOMException("", "EncodingError"));
-    await choose(blank, "image cannot be read");
-    await choose(blank, "No QR code found");
-    await choose(pixelsOf("https://example.com"), "not a Requena Bots pairing code");
-    await choose(pixelsOf(pairingPayload(url, token)), "Request access");
+    await choose(blank, "no se puede leer");
+    await choose(blank, "No se ve ningún código");
+    await choose(pixelsOf("https://example.com"), "no es de Requena Bots");
+    await choose(pixelsOf(pairingPayload(url, token)), "Pedir acceso");
   });
 });

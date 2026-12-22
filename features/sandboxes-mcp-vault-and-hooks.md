@@ -36,9 +36,9 @@
 
 ## MCP integrations in v1.2-B
 
-Open **Settings → Plugins** to connect Google Workspace, Sheets, Composio, GitHub, Linear or Notion. Enter a new key inline or choose a Vault credential matching the host, header and prefix. For Google Sheets, use a Composio Tool Router with Sheets tools enabled and its project key. Sheets is separate from direct Google sign-in. On paired devices, the other Google templates also use Tool Router setup.
+Open **Ajustes → Apps** to connect Google Workspace, Sheets, Composio, GitHub, Linear or Notion. Enter a new key inline or choose a Vault credential matching the host, header and prefix. For Google Sheets, use a Composio Tool Router with Sheets tools enabled and its project key. Sheets is separate from direct Google sign-in. On paired devices, the other Google templates also use Tool Router setup.
 
-**Settings → General → Advanced → Plugins & Security** keeps custom endpoints, stdio, discovery, tool tests, Vault and Hooks. The daily list marks a template connected when its default server is registered. Check connectivity in MCP Servers.
+**Ajustes → Servidores y permisos de apps** keeps custom endpoints, stdio, discovery and tool tests. **Claves** and **Hooks firmados** are next to it. The daily list marks a template connected when its default server is registered. Check connectivity in MCP Servers.
 
 The daemon exposes three routes that require a verified bearer token even on loopback.
 
@@ -54,7 +54,7 @@ Newly discovered tools enter as `write` or `destructive`. A server's `readOnlyHi
 
 ## Direct Google connection
 
-On the Mac, open Settings → Plugins → Google Workspace. Import the OAuth JSON for a Desktop app once. Connect opens the system browser for read access to Gmail, Calendar and Drive. Use **Choose services** first to narrow that selection. The daemon encrypts the client and account credentials. Keep the downloaded JSON private. A warning after an account switch or disconnect means the previous grant may still need removal in [Google Account connections](https://myaccount.google.com/connections). Every `/api/google` route needs the owner token of the daemon itself.
+On the Mac, open **Ajustes → Apps → Google Workspace**. Import the OAuth JSON for a Desktop app once. Connect opens the system browser for read access to Gmail, Calendar and Drive. Use **Qué quieres conectar** first to narrow that selection. The daemon encrypts the client and account credentials. Keep the downloaded JSON private. A warning after an account switch or disconnect means the previous grant may still need removal in [Google Account connections](https://myaccount.google.com/connections). Every `/api/google` route needs the owner token of the daemon itself.
 
 | Route | Behavior |
 | --- | --- |

@@ -25,8 +25,8 @@ function draftBot() {
   const id = crypto.randomUUID();
   return BotProfileSchema.parse({
     id,
-    name: "New Bot",
-    roleTitle: "Personal assistant",
+    name: "Bot nuevo",
+    roleTitle: "Ayuda personal",
     provider: "codex",
     securityZoneId: "Bot-" + id
   });
@@ -141,8 +141,8 @@ export function Studio({
       {creating ? (
         <input
           className="name"
-          aria-label="Bot name"
-          placeholder="Name your bot"
+          aria-label="Nombre del bot"
+          placeholder="Ponle nombre"
           required
           maxLength={64}
           value={name}
@@ -157,11 +157,11 @@ export function Studio({
       ) : <CharacterPicker character={character} onCharacterChange={selectCharacter} />}
       <div className="avatar-picker">
         <div className="row">
-          <h3>2D avatar</h3>
-          <small>{portrait ? "Character portrait" : variant === "ralsei" ? "Ralsei-Bot" : variant.replace("-", " ")}</small>
+          <h3>Avatar</h3>
+          <small>{portrait ? "Su retrato" : variant === "ralsei" ? "Ralsei-Bot" : variant.replace("-", " ")}</small>
         </div>
-        <div className="avatar-grid" role="group" aria-label="2D avatar">
-          <button type="button" title="Character portrait" aria-pressed={portrait}
+        <div className="avatar-grid" role="group" aria-label="Avatar">
+          <button type="button" title="Su retrato" aria-pressed={portrait}
             onClick={() => choose(variant, true)}>
             <BotMark appearance={appearance} character={resolved} mood={mood} />
           </button>
@@ -186,10 +186,10 @@ export function Studio({
         </div>
       </div>
       <details className="customize" open={creating || !!done}>
-        <summary>Customize</summary>
+        <summary>Detalles</summary>
         <div className="stack">
           <label>
-            Role
+            A qué se dedica
             <input
               required
               maxLength={120}
@@ -198,9 +198,9 @@ export function Studio({
             />
           </label>
           {bot.providerEndpointId || bot.fallbackChain?.length ? (
-            <small>Manage the primary provider and backups in Settings → Fallback.</small>
+            <small>Quién contesta y su reserva se eligen en Ajustes, Reserva de modelos.</small>
           ) : (
-            <div role="group" aria-label="Provider" className="segment">
+            <div role="group" aria-label="Quién contesta" className="segment">
               {SubscriptionProviderSchema.options.map((provider) => (
                 <button
                   type="button"
@@ -220,8 +220,8 @@ export function Studio({
               ))}
             </div>
           )}
-          <h3>SVG avatar colors</h3>
-          {portrait && <small>Pick an SVG avatar to use these colors.</small>}
+          <h3>Colores del avatar</h3>
+          {portrait && <small>Elige un avatar dibujado para usar estos colores.</small>}
           <div className="row">
             <div className="segment" role="group" aria-label={labels.variant}>
               {(["light", "shadow"] as const).map((furVariant) => (
@@ -259,23 +259,23 @@ export function Studio({
             ))}
           </div>
           <button type="button" className="pill" onClick={() => paint(restoreTarget)}>
-            Restore preset
+            Volver a los de serie
           </button>
           <details>
-            <summary>Model, context & activity</summary>
+            <summary>Modelo, contexto e iniciativa</summary>
             <div className="stack">
               <label>
-                Model hint
+                Modelo
                 <input
                   value={bot.modelHint ?? ""}
-                  placeholder="Provider default"
+                  placeholder="El de siempre"
                   maxLength={128}
                   pattern="[A-Za-z0-9][A-Za-z0-9._:\/@\[\]\-]*"
                   onChange={(e) => edit({ ...bot, modelHint: e.target.value || undefined })}
                 />
               </label>
               <label>
-                Auto-compact at (tokens)
+                Resumir al llegar a (tokens)
                 <input
                   type="number"
                   min={CONTEXT_COMPACTION_MIN_TOKENS}
@@ -286,18 +286,18 @@ export function Studio({
                 />
               </label>
               <small>
-                Proactivity ·{" "}
+                Iniciativa:{" "}
                 {creating
-                  ? "Off"
+                  ? "apagada"
                   : w.bot.proactivity.rejectedAtIso
-                    ? "Rejected"
+                    ? "rechazada"
                     : w.bot.proactivity.enabled
-                      ? "Read-only"
-                      : "Off"}{" "}
-                · Manage in Settings
+                      ? "solo mira"
+                      : "apagada"}
+                . Se cambia en Ajustes, Iniciativa propia.
               </small>
               <label>
-                Preview mood
+                Ver cómo está
                 <select
                   value={demo}
                   disabled={!creating && w.mood !== "idle"}
@@ -310,13 +310,13 @@ export function Studio({
                   ))}
                 </select>
               </label>
-              <small>Workspace · {bot.securityZoneId}</small>
+              <small>Zona · {bot.securityZoneId}</small>
             </div>
           </details>
           <div className="row actions">
             <button
               type="button"
-              title="Restore original settings"
+              title="Dejar como estaba"
               className="icon"
               onClick={() => {
                 edit(original);
@@ -332,13 +332,12 @@ export function Studio({
               <RotateCcw />
             </button>
             <button className="primary" disabled={w.busy || !name.trim() || !bot.roleTitle.trim()}>
-              {creating ? "Create" : saved ? "Saved" : "Save changes"}
+              {creating ? "Crear" : saved ? "Guardado" : "Guardar cambios"}
             </button>
           </div>
           {!w.api && (
             <small>
-              Avatar and character settings stay on this device. Other preview changes last until you connect or
-              reload.
+              El personaje y el avatar se guardan en este aparato. Lo demás dura hasta que conectes o cierres.
             </small>
           )}
         </div>

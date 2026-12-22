@@ -10,174 +10,73 @@ import {
   type ReviewKnowledgeRequest
 } from "@requena-bots/shared";
 import { daemonOrigin, type Connection, type Daemon } from "./daemonClient.js";
-import { themes, type Theme } from "./preferences.js";
-import { describe, providers, type Workspace } from "./useWorkspace.js";
-import { BotMark } from "./Avatar.js";
+import { describe, type Workspace } from "./useWorkspace.js";
 import { ShortcutCard } from "./ShortcutCard.js";
-import { UpdatesCard } from "./UpdatesCard.js";
 import { DeviceJoin, DeviceManager } from "./Pairing.js";
-import { Plugins } from "./Plugins.js";
-import { Providers, Routing } from "./Providers.js";
-import { Automations } from "./Automations.js";
 import { SchedulerStatus, Tabs, useResource, Confirm, Editor, text } from "./Controls.js";
+import { SplitButton, Switch } from "./look/controls.js";
+import { Siesta } from "./look/Siesta.js";
+import { Doll, dollOf, roleOf } from "./look/cast.js";
+import { countOf, longWhen } from "./look/when.js";
+import { auditText } from "./auditWords.js";
+import { say } from "./labels.js";
 import { tokenLabel } from "./preview.js";
 
-export interface SettingsProps {
-  children?: ReactNode;
-  workspace: Workspace;
-  connection: Connection;
-  remember: boolean;
-  connect: (value: Connection, remember: boolean) => void;
-  theme: Theme;
-  setTheme: (theme: Theme) => void;
-}
-
-export function Settings({ workspace: w, connection, remember, connect, theme, setTheme, children }: SettingsProps) {
-  const tabs = ["General", "Plugins", "Automations", "Memory", "Providers", "Fallback"] as const;
-  const [tab, select] = useState<(typeof tabs)[number]>("General");
-  const props = { w, settings: () => select("General") };
+export function Connect({ workspace: w, connection, remember, connect }: {
+  workspace: Workspace; connection: Connection; remember: boolean; connect: (value: Connection, remember: boolean) => void;
+}) {
   const [url, setUrl] = useState(connection.url);
   const [token, setToken] = useState(connection.paired ? "" : connection.token);
   const [save, setSave] = useState(remember);
   const [error, setError] = useState("");
-  const content = (
-    <div className="stack settings-content">
-      {tab !== "General" && w.connecting ? (
-        <small role="status">Connecting…</small>
-      ) : tab === "Automations" ? (
-        <Automations {...props} />
-      ) : tab === "Memory" ? (
-        <Online workspace={w} settings={props.settings}>
-          {(api) => <Memory api={api} workspace={w} />}
-        </Online>
-      ) : tab === "Plugins" ? (
-        <Plugins {...props} />
-      ) : tab === "Providers" ? (
-        <Providers {...props} />
-      ) : tab === "Fallback" ? (
-        <Routing {...props} />
-      ) : (
-        <>
-          {!w.connecting &&
-            (w.api?.localOwner ? (
-              <DeviceManager api={w.api} />
-            ) : (
-              <DeviceJoin connection={connection} connect={connect} />
-            ))}
-          {!w.connecting && <ShortcutCard api={w.api} url={w.connected?.url ?? connection.url} />}
-          <UpdatesCard />
-          <details className="advanced">
-            <summary>Advanced</summary>
-            {children}
-            {w.api && <SchedulerStatus scheduler={w.scheduler} />}
-          </details>
-          <h3>Appearance</h3>
-          <div className="segment">
-            {themes.map((t) => (
-              <button key={t} aria-pressed={t === theme} onClick={() => setTheme(t)}>
-                {t}
-              </button>
-            ))}
-          </div>
-          {!connection.paired && (
-            <form
-              className="stack"
-              autoComplete="off"
-              onSubmit={(e) => {
-                e.preventDefault();
-                try {
-                  setError("");
-                  connect({ url: daemonOrigin(url.trim()), token: token.trim() }, save);
-                } catch (failure) {
-                  setError(describe(failure));
-                }
-              }}
-            >
-              <label>
-                Daemon URL
-                <input
-                  type="url"
-                  required
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  value={url}
-                  onChange={(e) => {
-                    setUrl(e.target.value);
-                    setToken("");
-                    setSave(false);
-                  }}
-                />
-              </label>
-              <label>
-                Bearer token
-                <input
-                  type="password"
-                  autoComplete="off"
-                  placeholder="Optional"
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                />
-              </label>
-              <label className="switch">
-                Remember token on this device
-                <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
-              </label>
-              <small>
-                The URL is saved locally. Remembered tokens are stored in plain text in this browser. Use your
-                daemon’s HTTPS address over Tailscale on iPhone.
-              </small>
-              {(error || w.connectionError) && <p role="alert">{error || w.connectionError}</p>}
-              <button className="primary" disabled={w.connecting || w.deciding}>
-                <RefreshCw />
-                {w.connecting
-                  ? "Connecting…"
-                  : url === connection.url && token === connection.token && save === remember
-                    ? "Retry connection"
-                    : "Save and connect"}
-              </button>
-            </form>
-          )}
-          {connection.paired && w.connectionError && (
-            <>
-              <p role="alert">{w.connectionError}</p>
-              <button
-                type="button"
-                className="primary"
-                disabled={w.connecting || w.deciding}
-                onClick={() => connect({ ...connection }, false)}
-              >
-                <RefreshCw /> Retry connection
-              </button>
-            </>
-          )}
-          <h3>Local subscriptions</h3>
-          {w.providers.map((p) => (
-            <div key={p.provider} className="item">
-              <div className="row">
-                <b>{providers[p.provider]}</b>
-                <span>{p.available ? "Ready" : "Unavailable"}</span>
-              </div>
-              <small>{p.detail}</small>
-            </div>
-          ))}
-          {!w.api && <small>Connect to view provider health. Preview messages stay on this device.</small>}
-        </>
-      )}
-    </div>
-  );
+  const unchanged = url === connection.url && token === connection.token && save === remember;
   return (
-    <div className="stack connection-settings">
-      <Tabs active={tab} items={tabs} select={select} />
-      {content}
+    <div className="stack">
+      {!w.connecting && (w.api?.localOwner ? <DeviceManager api={w.api} /> : <DeviceJoin connection={connection} connect={connect} />)}
+      {!connection.paired && (
+        <form className="card stack" autoComplete="off" onSubmit={(event) => {
+          event.preventDefault();
+          try {
+            setError("");
+            connect({ url: daemonOrigin(url.trim()), token: token.trim() }, save);
+          } catch (failure) {
+            setError(describe(failure));
+          }
+        }}>
+          <h3>Dirección</h3>
+          <label>Dirección de tu Mac
+            <input type="url" required autoCapitalize="none" spellCheck={false} value={url} onChange={(event) => {
+              setUrl(event.target.value);
+              setToken("");
+              setSave(false);
+            }} />
+          </label>
+          <label>Clave de acceso
+            <input type="password" autoComplete="off" placeholder="Opcional" value={token} onChange={(event) => setToken(event.target.value)} />
+          </label>
+          <Switch label="Recordar la clave en este aparato" detail="Queda guardada sin cifrar." checked={save} change={setSave} />
+          <small>En el iPhone usa la dirección HTTPS de tu Mac en Tailscale.</small>
+          {(error || w.connectionError) && <p role="alert">{error || w.connectionError}</p>}
+          <button className="primary" disabled={w.connecting || w.deciding}><RefreshCw />
+            {w.connecting ? "Conectando" : unchanged ? "Volver a conectar" : "Guardar y conectar"}
+          </button>
+        </form>
+      )}
+      {connection.paired && w.connectionError && <>
+        <p role="alert">{w.connectionError}</p>
+        <button type="button" className="primary" disabled={w.connecting || w.deciding} onClick={() => connect({ ...connection }, false)}>
+          <RefreshCw />Volver a conectar
+        </button>
+      </>}
+      {!w.connecting && <ShortcutCard api={w.api} url={w.connected?.url ?? connection.url} />}
+      {w.api && <SchedulerStatus scheduler={w.scheduler} />}
     </div>
   );
 }
 
-const layers = { long_term: "Long-term", daily: "Daily" };
-
 function LayerSelect({ value }: { value: MemoryLayer }) {
-  return <label>Layer<select name="layer" defaultValue={value}>
-    {MemoryLayerSchema.options.map((item) => <option key={item} value={item}>{layers[item]}</option>)}
+  return <label>Cuánto dura<select name="layer" defaultValue={value}>
+    {MemoryLayerSchema.options.map((item) => <option key={item} value={item}>{say(item)}</option>)}
   </select></label>;
 }
 
@@ -206,14 +105,14 @@ function MemorySearch({ api, layer, version }: {
     };
   }, [q, api, layer, version]);
   return <>
-    <input type="search" aria-label="Search memory" placeholder="Search memory" maxLength={500}
+    <input type="search" aria-label="Buscar en la memoria" placeholder="Buscar en la memoria" maxLength={500}
       value={query} onInput={(e) => setQuery(e.currentTarget.value)} />
-    {q && <section className="stack" aria-label="Memory matches">
+    {q && <section className="stack" aria-label="Lo que ha encontrado">
       {error ? <small role="alert">{error}</small> :
-        <small role="status">{results ? results.length + " matches" : "Searching…"}</small>}
+        <small role="status">{results ? countOf(results.length, "resultado", "resultados") : "Buscando"}</small>}
       {results?.map((item) => <article key={JSON.stringify([item.scope, item.botId, item.id])} className="item">
-        <small>{item.scope === "account" ? "About you · " + item.key :
-          item.botId + " · " + layers[item.layer ?? "long_term"]}</small>
+        <small>{item.scope === "account" ? "Sobre ti · " + item.key :
+          item.botId + " · " + say(item.layer ?? "long_term")}</small>
         <p>{item.snippet}</p>
       </article>)}
     </section>}
@@ -225,14 +124,14 @@ export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspac
     const [memory, proposals] = await Promise.all([api.memory(w.bot.id), api.memoryProposals().catch(() => null)]);
     return { ...memory, proposals: proposals?.filter((p) => p.status === "pending") };
   }, api, w.bot.id);
-  const [filter, setFilter] = useState<"All" | "Long-term" | "Daily">("All");
-  const layer = filter === "All" ? undefined : filter === "Daily" ? "daily" : "long_term";
+  const [filter, setFilter] = useState<"Todo" | "De siempre" | "Del día">("Todo");
+  const layer = filter === "Todo" ? undefined : filter === "Del día" ? "daily" : "long_term";
   const [report, setReport] = useState<DistillMemoryResult>();
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   const [category, setCategory] = useState<BotMemoryCategory>("preference");
   const [content, setContent] = useState("");
-  const [tab, setTab] = useState("About you");
+  const [tab, setTab] = useState("Sobre ti");
   const pending = data?.knowledge.filter((k) => k.status === "pending_review") ?? [];
   function review(id: string, status: ReviewKnowledgeRequest["status"]) {
     void change(() => api.review(id, status));
@@ -242,45 +141,45 @@ export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspac
       <MemorySearch api={api} layer={tab === "Bot" ? layer : undefined} version={version} />
       {feedback}
       {data && !data.proposals && <div className="row">
-        <small role="alert">Memory proposals unavailable.</small>
-        <button className="pill" onClick={reload} disabled={loading}>Retry</button>
+        <small role="alert">No se pueden ver las propuestas de memoria.</small>
+        <button className="pill" onClick={reload} disabled={loading}>Volver a probar</button>
       </div>}
       {!!data?.proposals?.length && <section className="stack">
-        <h3>Memory proposals</h3>
+        <h3>Quieren recordar esto</h3>
         {data.proposals.map((proposal) => <article key={proposal.id} className="widget stack">
-          <small>{proposal.scope === "account" ? "About you · " + proposal.key :
-            proposal.botId + " · " + layers[proposal.layer]}</small>
+          <small>{proposal.scope === "account" ? "Sobre ti · " + proposal.key :
+            proposal.botId + " · " + say(proposal.layer)}</small>
           <p>{proposal.content}</p>
           <div className="actions">
             <button className="primary" disabled={loading}
-              onClick={() => change(() => api.acceptMemoryProposal(proposal.id))}>Save</button>
+              onClick={() => change(() => api.acceptMemoryProposal(proposal.id))}>Guardar</button>
             <button className="pill" disabled={loading}
-              onClick={() => change(() => api.dismissMemoryProposal(proposal.id))}>Dismiss</button>
+              onClick={() => change(() => api.dismissMemoryProposal(proposal.id))}>Descartar</button>
           </div>
         </article>)}
       </section>}
       <article className="widget stack evening">
         <div className="actions">
-          <BotMark appearance={w.bot.appearance} character="azusa-sleepy" />
-          <div><h3>Evening check-in</h3><small>Move {w.bot.name}’s daily notes into long-term memory.</small></div>
+          <Doll id={dollOf(w, w.bot.id)} tint={roleOf(w.bot).tint} mood="sleep" size={52} />
+          <div><h3>Repaso de la noche</h3><small>Pasa lo del día de {w.bot.name} a su memoria de siempre.</small></div>
         </div>
         <button className="pill" disabled={loading} onClick={() => change(async () => {
           setReport(undefined);
           setReport(await api.distillMemory({ botId: w.bot.id, mode: "commit" }));
           void w.refreshToday();
-        })}>Distill daily notes</button>
-        {report && <div role="status"><b>Notes distilled · {report.distilledDailyCount}</b><p>{report.summary}</p></div>}
+        })}>Hacer el repaso</button>
+        {report && <div role="status"><b>Notas repasadas: {report.distilledDailyCount}</b><p>{report.summary}</p></div>}
       </article>
       <div className="segment">
-        {["About you", "Bot", "Knowledge"].map((t) => (
+        {["Sobre ti", "Bot", "Para revisar"].map((t) => (
           <button key={t} onClick={() => setTab(t)} aria-pressed={tab === t}>
             {t}
           </button>
         ))}
       </div>
-      {tab === "About you" && (
+      {tab === "Sobre ti" && (
         <>
-          <h3>Level 1 · Shared across bots</h3>
+          <h3>Lo saben todos los bots</h3>
           {data?.account.map((fact) => (
             <article key={fact.key} className="item stack">
             <button className="fact"
@@ -313,17 +212,17 @@ export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspac
             }}
           >
             <label>
-              Fact name
+              Qué es
               <input
                 required
                 value={key}
-                placeholder="Time zone"
+                placeholder="Zona horaria"
                 maxLength={128}
                 onChange={(e) => setKey(e.target.value)}
               />
             </label>
             <label>
-              Value
+              Valor
               <textarea
                 required
                 value={value}
@@ -333,28 +232,28 @@ export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspac
               />
             </label>
             <button className="primary" disabled={loading || !key.trim() || !value.trim()}>
-              Save fact
+              Guardar
             </button>
           </form>
         </>
       )}
       {tab === "Bot" && (
         <>
-          <h3>Level 2 · {w.bot.name}</h3>
-          <Tabs items={["All", "Long-term", "Daily"]} active={filter} select={setFilter} />
+          <h3>Lo que sabe {w.bot.name}</h3>
+          <Tabs items={["Todo", "De siempre", "Del día"]} active={filter} select={setFilter} />
           {data?.bots.filter((m) => !layer || (m.layer ?? "long_term") === layer).map((m) => (
             <article key={m.id} className="item stack">
               <div className="row">
-                <small>{m.category.replace("_", " ")}</small>
-                <span className="badge">{layers[m.layer ?? "long_term"]}</span>
+                <small>{say(m.category)}</small>
+                <span className="badge">{say(m.layer ?? "long_term")}</span>
               </div>
               <p>{m.content}</p>
               <div className="actions wrap">
-                <Editor title="Edit" submit={(form) => change(() => api.patchBotMemory(w.bot.id, m.id, {
+                <Editor title="Cambiar" submit={(form) => change(() => api.patchBotMemory(w.bot.id, m.id, {
                   content: text(form, "content"), layer: MemoryLayerSchema.parse(form.get("layer"))
                 }))}>
                   <LayerSelect value={m.layer ?? "long_term"} />
-                  <label>Memory<textarea name="content" required maxLength={4000} defaultValue={m.content} /></label>
+                  <label>Memoria<textarea name="content" required maxLength={4000} defaultValue={m.content} /></label>
                 </Editor>
                 <Confirm onConfirm={() => change(() => api.deleteBotMemory(w.bot.id, m.id))} />
               </div>
@@ -373,20 +272,20 @@ export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspac
           >
             <LayerSelect key={filter} value={layer ?? "long_term"} />
             <label>
-              Category
+              Tipo
               <select
                 value={category}
                 onChange={(e) => setCategory(BotMemoryCategorySchema.parse(e.target.value))}
               >
                 {BotMemoryCategorySchema.options.map((c) => (
                   <option key={c} value={c}>
-                    {c.replace("_", " ")}
+                    {say(c)}
                   </option>
                 ))}
               </select>
             </label>
             <label>
-              Memory
+              Memoria
               <textarea
                 required
                 maxLength={4000}
@@ -395,15 +294,15 @@ export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspac
               />
             </label>
             <button className="primary" disabled={loading || !content.trim()}>
-              Add memory
+              Añadir
             </button>
           </form>
         </>
       )}
-      {tab === "Knowledge" && (
+      {tab === "Para revisar" && (
         <>
-          <h3>Level 3 · To review</h3>
-          {data && !pending.length && <small>No pending proposals.</small>}
+          <h3>Por revisar</h3>
+          {data && !pending.length && <Siesta doll={dollOf(w, w.bot.id)} tint={roleOf(w.bot).tint} title="Nada por revisar">Lo que propongan recordar saldrá aquí.</Siesta>}
           {pending.map((k) => (
             <article key={k.id} className="item stack">
               <small>
@@ -412,21 +311,21 @@ export function Memory({ api, workspace: w }: { api: Daemon; workspace: Workspac
               <p>{k.content}</p>
               <div className="row">
                 <button className="primary" disabled={loading} onClick={() => review(k.id, "approved")}>
-                  Approve
+                  Aceptar
                 </button>
                 <button className="pill" disabled={loading} onClick={() => review(k.id, "rejected")}>
-                  Reject
+                  Rechazar
                 </button>
               </div>
             </article>
           ))}
-          <h3>Reviewed</h3>
+          <h3>Ya revisado</h3>
           {data?.knowledge
             .filter((k) => k.status !== "pending_review")
             .map((k) => (
               <div className="item" key={k.id}>
                 <small>
-                  {k.status} · {k.botId}
+                  {say(k.status)} · {k.botId}
                 </small>
                 <p>{k.content}</p>
               </div>
@@ -450,10 +349,10 @@ export function Audit({ api }: { api: Daemon }) {
     <div className="stack">
       <button className="primary" disabled={loading} onClick={() => change(download)}>
         <Download />
-        Export CSV
+        Descargar CSV
       </button>
       {feedback}
-      {data?.length === 0 && <small>No events yet.</small>}
+      {data?.length === 0 && <Siesta doll="mihari" title="El registro está vacío">Todo lo que hagan se apunta aquí.</Siesta>}
       {data
         ?.slice()
         .reverse()
@@ -461,9 +360,9 @@ export function Audit({ api }: { api: Daemon }) {
           <details key={event.id} className="item">
             <summary>
               <small>
-                {new Date(event.timestampIso).toLocaleString()} · {event.eventType.replaceAll("_", " ")}
+                {longWhen(event.timestampIso)} · {say(event.eventType)}
               </small>
-              <p>{event.summary}</p>
+              <p title={event.summary}>{auditText(event.summary)}</p>
             </summary>
             {Object.entries(event.correlation).map(([key, value]) => (
               <p key={key}>
@@ -480,7 +379,6 @@ export function Context({ workspace: w, close }: { workspace: Workspace; close: 
   const { session, bot } = w;
   const limit = bot.compaction.autoCompactAtTokens;
   const count = session?.activeTokens ?? 0;
-  const [confirm, ask] = useState(false);
   async function apply(action: "new" | "reset" | "compact") {
     if (await w.context(action)) close();
   }
@@ -488,37 +386,30 @@ export function Context({ workspace: w, close }: { workspace: Workspace; close: 
     <div className="stack">
       <div className="row">
         <b>
-          {count.toLocaleString()} / {tokenLabel(limit)}
+          {count.toLocaleString("es")} / {tokenLabel(limit)}
         </b>
-        <small>{session?.compactionCount ?? 0} compactions</small>
+        <small>{countOf(session?.compactionCount ?? 0, "resumen hecho", "resúmenes hechos")}</small>
       </div>
-      <meter value={count} max={limit} aria-label="Active context" />
+      <meter value={count} max={limit} aria-label="Contexto en uso" />
       <small>
-        Auto-compaction starts at {limit.toLocaleString()} tokens. Reset clears active context and keeps the
-        transcript and memories.
+        Al llegar a {limit.toLocaleString("es")} tokens, resume lo anterior para seguir. Vaciar borra lo que tiene presente, pero no la conversación ni la memoria.
       </small>
       {session?.compactedSummary && (
         <details>
-          <summary>Current summary</summary>
+          <summary>Resumen actual</summary>
           <p>{session.compactedSummary}</p>
         </details>
       )}
       <div className="row wrap">
         <button className="pill" disabled={w.busy || !count} onClick={() => apply("compact")}>
-          Compact
+          Resumir ahora
         </button>
-        <button
-          className="pill"
-          disabled={w.busy || !count}
-          onClick={() => (confirm ? apply("reset") : ask(true))}
-        >
-          {confirm ? "Confirm reset" : "Reset context"}
-        </button>
+        <SplitButton yes="Sí, vaciar" disabled={w.busy || !count} onConfirm={() => void apply("reset")}>Vaciar</SplitButton>
       </div>
       <button className="primary" disabled={w.busy} onClick={() => apply("new")}>
-        New session
+        Chat nuevo
       </button>
-      <h3>Sessions</h3>
+      <h3>Chats anteriores</h3>
       {w.sessions
         .filter((s) => s.botIds.includes(bot.id))
         .map((s) => (
@@ -533,7 +424,7 @@ export function Context({ workspace: w, close }: { workspace: Workspace; close: 
             <span>
               {s.title}
               <small>
-                {new Date(s.updatedAtIso).toLocaleString()} · {tokenLabel(s.activeTokens)} tokens
+                {longWhen(s.updatedAtIso)} · {tokenLabel(s.activeTokens)} tokens
               </small>
             </span>
             {s.id === session?.id && <Check />}
@@ -555,11 +446,9 @@ export function Online({
   return w.api ? (
     children(w.api)
   ) : (
-    <div className="stack">
-      <p>Connect to your daemon to view this data.</p>
-      <button className="primary" onClick={settings}>
-        Open settings
-      </button>
-    </div>
+    <Siesta doll={dollOf(w, w.bot.id)} tint={roleOf(w.bot).tint} title="Falta tu Mac"
+      action={<button className="primary" onClick={settings}>Conectar</button>}>
+      Conecta tu Mac para ver esto.
+    </Siesta>
   );
 }

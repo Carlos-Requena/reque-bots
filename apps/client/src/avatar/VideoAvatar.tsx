@@ -22,7 +22,7 @@ export interface VideoAvatarProps extends Partial<AvatarSignal> {
   emotion: AvatarSignal["emotion"];
   idleCooldownMs?: number;
   paused?: boolean;
-  variant?: "dock" | "call";
+  variant?: "dock" | "call" | "stage";
   containerStyle?: "framed" | "floating";
   hairClipSide?: "none" | "left" | "right" | "both";
   label?: string;

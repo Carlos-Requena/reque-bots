@@ -6,9 +6,10 @@ Materialized memory linking user-visible features to code entry points, verifica
 
 | Feature | Map |
 | :--- | :--- |
-| Daily navigation, phone PiP, file sharing and Shortcut setup | [client-and-avatars.md](client-and-avatars.md) |
+| Look, motion, navigation, controls and results by kind of data | [interface.md](interface.md) |
+| Today, panels, files, approvals and Shortcut setup in the client | [client-and-avatars.md](client-and-avatars.md) |
 | Streaming chat, 55K–60K context compaction & manual session reset | [chat-and-compaction.md](chat-and-compaction.md) |
-| Literal Grok Bot 1.0 UI (Light/Dark), 9+1 animated 2D bots & 3D Ralsei-Bot | [ralsei-3d-and-animated-bots.md](ralsei-3d-and-animated-bots.md) |
+| Video companions, animated 2D avatars & 3D Studio | [ralsei-3d-and-animated-bots.md](ralsei-3d-and-animated-bots.md) |
 | Deterministic approvals (`ask_first`), group-chat limits & immutable Audit Log | [governance-approvals-and-audit.md](governance-approvals-and-audit.md) |
 | 3-level stratified memory, local subscription adapters (`codex`, `claude`, `antigravity`), HTTP endpoints & fallback | [memory-and-providers.md](memory-and-providers.md) |
 | Zone-isolated sandboxes, MCP Gateway, Write-Only Vault & HMAC Inference Hooks | [sandboxes-mcp-vault-and-hooks.md](sandboxes-mcp-vault-and-hooks.md) |
@@ -17,5 +18,5 @@ Materialized memory linking user-visible features to code entry points, verifica
 | One-use QR pairing, device credentials & revocation | [device-pairing.md](device-pairing.md) |
 | Shared contracts, SQLite state, daemon, client and Tauri shells | [runtime-core.md](runtime-core.md) |
 | App updates from GitHub Releases, signed macOS installs and the release workflow | [updates.md](updates.md) |
-| Voice calls and dictation with local whisper.cpp and VOICEVOX | [voice-and-calls.md](voice-and-calls.md) |
+| Voice calls (Directo) and dictation with local whisper.cpp and VOICEVOX | [voice-and-calls.md](voice-and-calls.md) |
 | poteto-mode developer workflow: vendored pstack, milestone gate and cross-provider audit | [poteto-mode.md](poteto-mode.md) |

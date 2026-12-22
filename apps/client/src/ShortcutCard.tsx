@@ -7,7 +7,7 @@ import { describe } from "./useWorkspace.js";
 type Template = Awaited<ReturnType<Daemon["shortcutTemplate"]>>;
 const MiB = 1024 * 1024;
 const preview: Template = {
-  name: "Send to Azusa",
+  name: "Mandar a Azusa",
   endpoint: "/api/inbox",
   method: "POST",
   limits: {
@@ -46,37 +46,37 @@ export function ShortcutCard({ api, url }: { api: Daemon | null; url: string }) 
     confirm("");
     try {
       await navigator.clipboard.writeText(text);
-      confirm(name + " copied");
+      confirm(name + " copiado");
     } catch {
-      report("Clipboard unavailable. Select the text in the template below.");
+      report("No se puede copiar solo. Selecciona el texto de abajo.");
     }
   }
   return (
     <article className="card shortcut">
-      <h3><Share />iPhone Share Sheet</h3>
-      <small>iOS Shortcut · Send photos, PDFs and links to Azusa{!api && " · Preview"}</small>
+      <h3><Share />Menú Compartir del iPhone</h3>
+      <small>Atajo de iOS. Manda fotos, PDF y enlaces a Azusa{!api && " · De muestra"}</small>
       {template && <>
-        <small>Up to {template.limits.maxAttachments} files · {template.limits.maxAttachmentBytes / MiB} MiB each · {template.limits.maxTotalAttachmentBytes / MiB} MiB total</small>
+        <small>Hasta {template.limits.maxAttachments} archivos de {template.limits.maxAttachmentBytes / MiB} MiB cada uno y {template.limits.maxTotalAttachmentBytes / MiB} MiB en total</small>
         <div className="actions wrap">
-          <button className="pill" onClick={() => copy(endpoint, "Endpoint")}><Copy />Copy Endpoint</button>
-          <button className="pill" onClick={() => copy(payload, "JSON payload")}><Copy />Copy JSON Payload</button>
+          <button className="pill" onClick={() => copy(endpoint, "Dirección")}><Copy />Copiar dirección</button>
+          <button className="pill" onClick={() => copy(payload, "Contenido JSON")}><Copy />Copiar contenido</button>
         </div>
         {copied && <small role="status">{copied}</small>}
         <details>
-          <summary>Setup guide and template</summary>
+          <summary>Cómo se monta</summary>
           <ol>
-            <li>In Shortcuts, create “{template.name}”. Enable Show in Share Sheet for text, URLs, images and PDFs.</li>
-            <li>For files, add Base64 Encode with line breaks set to None. Keep the encoded JSON request within {template.limits.maxRequestBodyBytes / MiB} MiB.</li>
-            <li>Add Get Contents of URL. POST to the endpoint below with Content-Type application/json and Authorization Bearer &lt;token&gt;. Use a paired device token and keep it private.</li>
-            <li>Set the body to JSON. Replace placeholders with Shortcut Input and encoded files, including their names and MIME types. Omit unused fields. Set runTurn to true for a reply.</li>
+            <li>En Atajos, crea «{template.name}». Actívalo en la hoja de compartir para texto, enlaces, imágenes y PDF.</li>
+            <li>Para los archivos, añade Codificar en Base64 sin saltos de línea. Todo junto no puede pasar de {template.limits.maxRequestBodyBytes / MiB} MiB.</li>
+            <li>Añade Obtener contenido de URL. Haz un POST a la dirección de abajo con Content-Type application/json y Authorization Bearer &lt;clave&gt;. Usa la clave de un aparato emparejado y no la compartas.</li>
+            <li>Pon el cuerpo en JSON. Cambia los huecos por la entrada del atajo y los archivos codificados, con su nombre y su tipo MIME. Quita lo que no uses. Con runTurn en true, contesta.</li>
           </ol>
           <code>{endpoint}</code>
-          {!remote && <small>On iPhone, replace the loopback origin with your Mac’s reachable HTTPS address.</small>}
+          {!remote && <small>En el iPhone, cambia esa dirección por la HTTPS de tu Mac.</small>}
           <pre>{payload}</pre>
         </details>
       </>}
       {error && <small role="alert">{error}</small>}
-      {!template && !error && <small role="status">Loading shortcut…</small>}
+      {!template && !error && <small role="status">Preparando el atajo</small>}
     </article>
   );
 }

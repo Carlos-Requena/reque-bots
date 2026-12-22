@@ -138,9 +138,9 @@ describe("3D Studio", () => {
     const file = (magic: number, version: number, size: number) =>
       new File([new Uint32Array([magic, version, size, 4, 0x4e4f534a]), "{}  "], "test.glb");
     await expect(validateGlb(file(0x46546c67, 2, 24))).resolves.toBeUndefined();
-    await expect(validateGlb(file(0, 2, 24))).rejects.toThrow("Invalid GLB");
-    await expect(validateGlb(file(0x46546c67, 1, 24))).rejects.toThrow("Invalid GLB");
-    await expect(validateGlb(file(0x46546c67, 2, 40))).rejects.toThrow("Invalid GLB");
+    await expect(validateGlb(file(0, 2, 24))).rejects.toThrow("Ese GLB no vale");
+    await expect(validateGlb(file(0x46546c67, 1, 24))).rejects.toThrow("Ese GLB no vale");
+    await expect(validateGlb(file(0x46546c67, 2, 40))).rejects.toThrow("Ese GLB no vale");
     await expect(validateGlb(new File([], "x.gltf"))).rejects.toThrow(".glb");
     const large = Object.defineProperty(new File([], "x.glb"), "size", { value: 40 * 1024 * 1024 + 1 });
     await expect(validateGlb(large)).rejects.toThrow("40 MB");

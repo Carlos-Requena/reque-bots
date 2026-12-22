@@ -18,6 +18,6 @@ export function ChatLink({ href, children }: { href: string; children: ReactNode
       setFailed(false);
       void bridge.invoke("open_chat_url", { url }).catch(() => setFailed(true));
     }}>{children}</button>
-    {failed && <span role="alert"> Could not open link.</span>}
+    {failed && <span role="alert"> No se ha podido abrir el enlace.</span>}
   </>;
 }

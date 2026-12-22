@@ -1,6 +1,6 @@
 # App Updates
 
-The app finds new versions in the public GitHub Releases of `Carlos-Requena/reque-bots`. Settings → General → Updates shows the installed version, the newer version, and its notes.
+The app finds new versions in the public GitHub Releases of `Carlos-Requena/reque-bots`. **Ajustes → Actualizaciones** shows the installed version, the newer version, and its notes.
 
 | Where | How it checks | What the user gets |
 | :--- | :--- | :--- |
@@ -12,7 +12,7 @@ The app finds new versions in the public GitHub Releases of `Carlos-Requena/requ
 ## Entry Points
 
 - **Contract**: `packages/shared/src/updates.ts` (version order, URL allowlist, `latest.json`, GitHub API release, update states)
-- **Client**: `apps/client/src/updates.ts` (check, install, open), `apps/client/src/UpdatesCard.tsx` (Settings card and dismissible notice)
+- **Client**: `apps/client/src/updates.ts` (check, install, open), `apps/client/src/UpdatesCard.tsx` (card in **Ajustes** and offer for the island)
 - **Tauri**: `apps/client/src-tauri/src/updater.rs`
 - **Release**: `scripts/release-manifest.mjs`, `apps/client/src-tauri/tauri.release.conf.json`, and the workflow `.github/workflows/release.yml`
 

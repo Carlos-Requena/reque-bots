@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { BarChart3, CalendarDays, CheckSquare, FileText, ListChecks, Star, X } from "lucide-react";
 import { PageBlockSchema, type PageBlock, type ToggleChecklistItemRequest } from "@requena-bots/shared";
 import { text } from "./Controls.js";
+import { own } from "./labels.js";
 
 type Checklist = Extract<PageBlock, { kind: "checklist" }>;
 type Chart = Extract<PageBlock, { kind: "chart" }>;
@@ -12,6 +13,10 @@ const icons = new Map([
   ["calendar", CalendarDays], ["chart", BarChart3], ["check", CheckSquare], ["list", ListChecks], ["star", Star]
 ]);
 
+const iconNames: Readonly<Record<string, string>> = {
+  calendar: "Calendario", chart: "Gráfica", check: "Casilla", list: "Lista", star: "Estrella"
+};
+
 export function PageIcon({ name }: { name: string | undefined }) {
   const Glyph = icons.get(name ?? "") ?? FileText;
   return <Glyph aria-hidden="true" />;
@@ -20,21 +25,21 @@ export function PageIcon({ name }: { name: string | undefined }) {
 export function IconField({ value }: { value?: string | undefined }) {
   const options = [...icons.keys()];
   if (value && !icons.has(value)) options.push(value);
-  return <label>Icon
+  return <label>Icono
     <select name="icon" defaultValue={value ?? ""}>
-      <option value="">Document</option>
-      {options.map((name) => <option key={name} value={name}>{name}</option>)}
+      <option value="">Documento</option>
+      {options.map((name) => <option key={name} value={name}>{own(iconNames, name) ?? name}</option>)}
     </select>
   </label>;
 }
 
 export function QueueHeading({ count }: { count: number }) {
-  return <div className="queue-heading"><h3>Needs your OK</h3><span className="badge">{count}</span></div>;
+  return <div className="queue-heading"><h3>Necesitan tu permiso</h3><span className="badge">{count}</span></div>;
 }
 
 export function ChecklistView({ block, toggle }: { block: Checklist; toggle: ToggleItem | undefined }) {
   return <div className="checklist">
-    <div className="row"><h3>{block.title ?? "Checklist"}</h3>
+    <div className="row"><h3>{block.title ?? "Lista"}</h3>
       <span className="badge">{block.items.filter((item) => item.done).length}/{block.items.length}</span>
     </div>
     {block.items.map((item) => (
@@ -50,8 +55,8 @@ export function ChecklistView({ block, toggle }: { block: Checklist; toggle: Tog
   </div>;
 }
 
-const palette = ["#6f7bff", "#e5b94c", "#7c8ba1", "#4b5563"];
-const tones = { accent: palette[0], warning: palette[1], neutral: palette[2], positive: "var(--success)" };
+const palette = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)"];
+const tones = { accent: palette[0], warning: palette[1], neutral: palette[2], positive: "var(--on)" };
 
 function useChartFocus() {
   const [hover, point] = useState<number>();
@@ -78,7 +83,7 @@ function Donut({ block }: { block: Chart }) {
   const total = parts.reduce((a, b) => a + b, 0);
   const amount = series.reduce((sum, p) => sum + Math.abs(p.value), 0);
   const displayTotal = Number.isFinite(amount)
-    ? new Intl.NumberFormat(undefined, { maximumSignificantDigits: 12, useGrouping: false }).format(amount)
+    ? new Intl.NumberFormat("es", { maximumSignificantDigits: 12, useGrouping: false }).format(amount)
     : "—";
   let start = 0;
   const slices = series.map((p, i) => {
@@ -98,7 +103,7 @@ function Donut({ block }: { block: Chart }) {
     <div className="ring-layout">
       <div className="ring">
         <svg viewBox="0 0 120 120" fill="none" strokeWidth="18" aria-hidden="true">
-          <title>{(block.title ?? "Series") + " · donut chart"}</title>
+          <title>{(block.title ?? "Datos") + " · gráfica circular"}</title>
           <g transform="rotate(-90 60 60)">
             {!total && <circle cx="60" cy="60" r="45" stroke="var(--line)" />}
             {slices.map((p, i) => p.length > 0 && <circle key={i} {...pointer(i)} cx="60" cy="60" r="45"
@@ -110,7 +115,7 @@ function Donut({ block }: { block: Chart }) {
         <div className="ring-readout" aria-hidden="true">
           <strong>{current?.display ?? displayTotal}</strong>
           {current && <b>{current.percent}</b>}
-          <small>{current?.label ?? (unit ? "Total · " + unit : "Total")}</small>
+          <small>{current?.label ?? (unit ? "Total, " + unit : "Total")}</small>
         </div>
       </div>
       <div className="ring-key">
@@ -120,7 +125,7 @@ function Donut({ block }: { block: Chart }) {
         </div>)}
       </div>
     </div>
-    {series.some((p) => p.value < 0) && <small>Slice sizes show absolute values.</small>}
+    {series.some((p) => p.value < 0) && <small>El tamaño no distingue si es negativo.</small>}
   </>;
 }
 
@@ -149,8 +154,8 @@ function Plot({ block }: { block: Chart }) {
     const mid = p.x - step / 2;
     return previous ? `C${mid} ${previous.lineY} ${mid} ${p.lineY} ${p.x} ${p.lineY}` : `M${p.x} ${p.lineY}`;
   }).join(" ");
-  const first = primaryLabel ?? (combo ? "Series A" : "Value");
-  const second = secondaryLabel ?? "Series B";
+  const first = primaryLabel ?? (combo ? "Serie A" : "Valor");
+  const second = secondaryLabel ?? "Serie B";
   const current = active === undefined ? undefined : points[active];
   const stride = Math.ceil(points.length / 8);
   return <>
@@ -159,10 +164,10 @@ function Plot({ block }: { block: Chart }) {
     </div>
     <div className="plot">
       <svg viewBox="0 0 360 152" preserveAspectRatio="none" role="group">
-        <title>{(block.title ?? "Series") + " · " + chartType + " chart"}</title>
+        <title>{(block.title ?? "Datos") + " · gráfica"}</title>
         {[12, 44.5, 77, 109.5, 142].map((v) => <line key={v} x2="360" y1={v} y2={v}
           stroke="var(--line)" strokeDasharray="4 4" />)}
-        {bottom < 0 && top > 0 && <line x2="360" y1={y(0)} y2={y(0)} stroke="var(--muted)" />}
+        {bottom < 0 && top > 0 && <line x2="360" y1={y(0)} y2={y(0)} stroke="var(--dim)" />}
         {!line && points.map((p, i) => <rect key={i} x={p.x - step * .29} y={Math.min(y(0), p.y)}
           width={step * .58} height={Math.abs(y(0) - p.y)} rx="4" fill={p.color}
           opacity={current && active !== i ? .52 : 1} />)}
@@ -199,7 +204,7 @@ function PageTabs({ block }: { block: TabBlock }) {
   const active = block.tabs.find((tab) => tab.id === selected) ?? block.tabs[0];
   return <div className="stack">
     {block.title && <h3>{block.title}</h3>}
-    <div className="segment page-tabs" role="group" aria-label={block.title ?? "Tabs"}>
+    <div className="segment page-tabs" role="group" aria-label={block.title ?? "Pestañas"}>
       {block.tabs.map((tab) => <button type="button" key={tab.id} aria-pressed={tab === active}
         onClick={() => select(tab.id)}>{tab.label}</button>)}
     </div>
@@ -228,11 +233,11 @@ function Entries<T>({ prefix, items, limit, label, children, minimum = 1 }: {
         <input type="hidden" name={prefix} value={key} />
         {children(prefix + key, item)}
         {entries.length > minimum && <button type="button" className="pill"
-          onClick={() => set(entries.filter((entry) => entry.key !== key))}><X />Remove {label}</button>}
+          onClick={() => set(entries.filter((entry) => entry.key !== key))}><X />Quitar {label}</button>}
       </div>
     ))}
     <button type="button" className="pill" disabled={entries.length >= limit}
-      onClick={() => set([...entries, { key: crypto.randomUUID(), item: undefined }])}>Add {label}</button>
+      onClick={() => set([...entries, { key: crypto.randomUUID(), item: undefined }])}>Añadir {label}</button>
   </>;
 }
 
@@ -242,12 +247,12 @@ export function InteractiveFields({ kind, id, initial }: {
   const prefix = id + "entries";
   const [combo, setCombo] = useState(initial?.kind === "chart" && initial.chartType === "combo");
   if (kind === "checklist") return (
-    <Entries prefix={prefix} items={initial?.kind === kind ? initial.items : []} limit={200} label="item" minimum={0}>
+    <Entries prefix={prefix} items={initial?.kind === kind ? initial.items : []} limit={200} label="cosa" minimum={0}>
       {(key, item) => <>
         <input type="hidden" name={key + "id"} value={item?.id ?? ""} />
-        <label>Item<input name={key + "text"} required maxLength={400} defaultValue={item?.text} /></label>
-        <label>Note<input name={key + "note"} maxLength={400} defaultValue={item?.note} /></label>
-        <label className="switch">Done<input type="checkbox" name={key + "done"} defaultChecked={item?.done} /></label>
+        <label>Cosa<input name={key + "text"} required maxLength={400} defaultValue={item?.text} /></label>
+        <label>Nota<input name={key + "note"} maxLength={400} defaultValue={item?.note} /></label>
+        <label className="switch">Hecha<input type="checkbox" name={key + "done"} defaultChecked={item?.done} /></label>
       </>}
     </Entries>
   );
@@ -255,32 +260,32 @@ export function InteractiveFields({ kind, id, initial }: {
     const chart = initial?.kind === kind ? initial : undefined;
     return <>
       <div className="field-pair">
-        <label>Chart type<select name={id + "chartType"} defaultValue={chart?.chartType ?? "bar"}
+        <label>Tipo de gráfica<select name={id + "chartType"} defaultValue={chart?.chartType ?? "bar"}
           onChange={(event) => setCombo(event.target.value === "combo")}>
-          <option value="combo">Combo (bars + line)</option><option value="bar">Bar</option><option value="line">Line</option><option value="donut">Donut</option>
+          <option value="combo">Barras y línea</option><option value="bar">Barras</option><option value="line">Línea</option><option value="donut">Circular</option>
         </select></label>
-        <label>Unit<input name={id + "unit"} maxLength={32} defaultValue={chart?.unit} /></label>
+        <label>Unidad<input name={id + "unit"} maxLength={32} defaultValue={chart?.unit} /></label>
       </div>
       <div className="field-pair">
-        <label>Primary label<input name={id + "primaryLabel"} maxLength={60} defaultValue={chart?.primaryLabel} /></label>
-        <label hidden={!combo}>Secondary label<input disabled={!combo} name={id + "secondaryLabel"} maxLength={60}
+        <label>Nombre de la primera<input name={id + "primaryLabel"} maxLength={60} defaultValue={chart?.primaryLabel} /></label>
+        <label hidden={!combo}>Nombre de la segunda<input disabled={!combo} name={id + "secondaryLabel"} maxLength={60}
           defaultValue={chart?.secondaryLabel} /></label>
       </div>
-      <Entries prefix={prefix} items={chart?.series.map((point, i) => ({ ...point, other: chart.secondarySeries?.[i] })) ?? []} limit={60} label="point">
+      <Entries prefix={prefix} items={chart?.series.map((point, i) => ({ ...point, other: chart.secondarySeries?.[i] })) ?? []} limit={60} label="punto">
         {(key, point) => <>
-          <label>Label<input required name={key + "label"} maxLength={80} defaultValue={point?.label} /></label>
+          <label>Nombre<input required name={key + "label"} maxLength={80} defaultValue={point?.label} /></label>
           <div hidden={!combo}>
             <input type="hidden" name={key + "secondaryTone"} value={point?.other?.tone ?? ""} />
-            <label>Secondary value<input disabled={!combo} required={combo} type="number" step="any" name={key + "secondaryValue"}
+            <label>Segundo valor<input disabled={!combo} required={combo} type="number" step="any" name={key + "secondaryValue"}
               defaultValue={point?.other?.value} /></label>
-            <label>Secondary point label<input name={key + "secondaryPoint"} maxLength={80}
-              placeholder="Use primary label" defaultValue={point?.other?.label === point?.label ? "" : point?.other?.label} /></label>
+            <label>Nombre del segundo punto<input name={key + "secondaryPoint"} maxLength={80}
+              placeholder="El mismo que el primero" defaultValue={point?.other?.label === point?.label ? "" : point?.other?.label} /></label>
           </div>
           <div className="field-pair">
-            <label>Value<input required type="number" step="any" name={key + "value"} defaultValue={point?.value} /></label>
-            <label>Tone<select name={key + "tone"} defaultValue={point?.tone}>
-              <option value="">Auto</option><option>accent</option><option>neutral</option>
-              <option>positive</option><option>warning</option>
+            <label>Valor<input required type="number" step="any" name={key + "value"} defaultValue={point?.value} /></label>
+            <label>Tono<select name={key + "tone"} defaultValue={point?.tone}>
+              <option value="">Automático</option><option value="accent">Principal</option><option value="neutral">Neutro</option>
+              <option value="positive">Bueno</option><option value="warning">Atención</option>
             </select></label>
           </div>
         </>}
@@ -288,15 +293,15 @@ export function InteractiveFields({ kind, id, initial }: {
     </>;
   }
   if (kind !== "tabs") return null;
-  return <Entries prefix={prefix} items={initial?.kind === kind ? initial.tabs : []} limit={12} label="tab">
+  return <Entries prefix={prefix} items={initial?.kind === kind ? initial.tabs : []} limit={12} label="pestaña">
     {(key, tab) => <>
       <input type="hidden" name={key + "id"} value={tab?.id ?? ""} />
-      <label>Tab label<input name={key + "label"} required maxLength={60} defaultValue={tab?.label} /></label>
-      <label>Summary<textarea name={key + "summary"} maxLength={1000} defaultValue={tab?.summary} /></label>
-      <Entries prefix={key + "rows"} items={tab?.rows ?? []} limit={60} minimum={0} label="row">
+      <label>Nombre de la pestaña<input name={key + "label"} required maxLength={60} defaultValue={tab?.label} /></label>
+      <label>Resumen<textarea name={key + "summary"} maxLength={1000} defaultValue={tab?.summary} /></label>
+      <Entries prefix={key + "rows"} items={tab?.rows ?? []} limit={60} minimum={0} label="fila">
         {(rowKey, row) => <div className="field-pair">
-          <label>Key<input required name={rowKey + "label"} maxLength={200} defaultValue={row?.label} /></label>
-          <label>Value<input required name={rowKey + "value"} maxLength={400} defaultValue={row?.value} /></label>
+          <label>Nombre<input required name={rowKey + "label"} maxLength={200} defaultValue={row?.label} /></label>
+          <label>Valor<input required name={rowKey + "value"} maxLength={400} defaultValue={row?.value} /></label>
         </div>}
       </Entries>
     </>}

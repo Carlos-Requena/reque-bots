@@ -69,7 +69,7 @@ describe("governed controls", () => {
     expect(JSON.stringify(await api.vaultSecrets())).not.toContain("test-value");
     field.value = "bad";
     await expect(
-      api.createSecret({ name: "Rejected", value: takePassword(field), allowedHosts: [] })
+      api.createSecret({ name: "Rechazada", value: takePassword(field), allowedHosts: [] })
     ).rejects.toThrow();
     expect(field.value).toBe("");
   });
@@ -103,14 +103,14 @@ describe("native dashboard", () => {
     const blocks: PageBlock[] = [
       { kind: "metric", id: "a", label: "Views", value: payload },
       { kind: "chart", id: "e", chartType: "donut", series: [{ label: payload, value: 0 }] },
-      { kind: "checklist", id: "f", items: [{ text: "Item", done: false, note: payload, id: "one" }] },
+      { kind: "checklist", id: "f", items: [{ text: "Cosa", done: false, note: payload, id: "one" }] },
       { kind: "tabs", id: "g", tabs: [{ label: "Tab", id: "one", summary: payload }] },
       {
         kind: "markdown",
         id: "b",
         markdown: "Summary\n- " + payload + "\n![image](https://invalid.example)"
       },
-      { kind: "table", id: "c", columns: ["Title"], rows: [[payload]] },
+      { kind: "table", id: "c", columns: ["Título"], rows: [[payload]] },
       {
         kind: "action_button",
         id: "d",
@@ -140,7 +140,7 @@ describe("native dashboard", () => {
       comment: "Correct count",
       edit: "on",
       replieskind: "metric",
-      replieslabel: "Replies",
+      replieslabel: "Respuestas",
       repliesvalue: "56",
       repliestone: "positive"
     }))
@@ -160,7 +160,7 @@ describe("native dashboard", () => {
     data.set("xcolumns", "A | B");
     data.set("xrows", "1");
     const targets = { routines: [], tools: [] };
-    expect(() => buildBlock(data, "x", targets)).toThrow(/cell per column/);
+    expect(() => buildBlock(data, "x", targets)).toThrow(/celda por columna/);
     data.set("xrows", "1 | 2");
     expect(buildBlock(data, "x", targets)).toMatchObject({ rows: [["1", "2"]] });
     data.set("xkind", "markdown");
@@ -239,7 +239,7 @@ it("preserves checklist and tab identities through surgical edits and validates 
 it("keeps preview pins and completed items in the same in-memory workspace", async () => {
   const api = previewControls();
   const page = await api.createPage({
-    botId: "azusa", title: "Local", icon: "list",
+    botId: "azusa", title: "En tu Mac", icon: "list",
     blocks: [{ kind: "checklist", id: "b", items: [{ id: "i", text: "Finish", done: false }] }]
   });
   expect((await previewToday(api)).activeChecklists).toHaveLength(2);
@@ -250,19 +250,19 @@ it("keeps preview pins and completed items in the same in-memory workspace", asy
   expect(snapshot.pinnedPages[0]?.id).toBe(page.id);
   await api.patchPage(page.id, { pinnedToToday: false });
   expect((await previewToday(api)).activeChecklists).toHaveLength(1);
-  expect((await previewToday(previewControls())).pinnedPages.map((p) => p.title)).toEqual(["Needs you"]);
+  expect((await previewToday(previewControls())).pinnedPages.map((p) => p.title)).toEqual(["Te necesita"]);
 });
 
 it("renders completed checklist items as plain text beside a checked box", () => {
   const html = renderToStaticMarkup(<BlockView block={{
     kind: "checklist", id: "b", items: [
-      { id: "a", text: "Review the landing page", done: true }, { id: "b", text: "Update shipping FAQs", done: false }
+      { id: "a", text: "Revisar la web", done: true }, { id: "b", text: "Actualizar las preguntas de envíos", done: false }
     ]
   }} toggle={vi.fn()} />);
   expect(html).not.toMatch(/<(s|del|strike)[ >]/);
-  expect(html).toContain("<span>Review the landing page</span>");
-  expect(html).toMatch(/<input[^>]*aria-label="Review the landing page"[^>]*checked=""/);
-  expect(html).not.toMatch(/<input[^>]*aria-label="Update shipping FAQs"[^>]*checked=""/);
+  expect(html).toContain("<span>Revisar la web</span>");
+  expect(html).toMatch(/<input[^>]*aria-label="Revisar la web"[^>]*checked=""/);
+  expect(html).not.toMatch(/<input[^>]*aria-label="Actualizar las preguntas de envíos"[^>]*checked=""/);
   expect(html.match(/<path /g)).toHaveLength(2);
 });
 
@@ -271,19 +271,19 @@ it("round-trips combo fields and action descriptions through validated panel edi
   const data = new FormData();
   for (const [name, value] of Object.entries({
     comment: "Compare replies", edit: "on", xkind: "chart", xchartType: "combo", xentries: "1",
-    xprimaryLabel: "Sent", xsecondaryLabel: "Received", xentries1label: "Mon", xentries1value: "4",
+    xprimaryLabel: "Sent", xsecondaryLabel: "Received", xentries1label: "Lun", xentries1value: "4",
     xentries1secondaryValue: "0", xentries1secondaryTone: "warning", xentries1secondaryPoint: "Monday"
   })) data.set(name, value);
   expect(commentRequest(data, "x", targets).updatedBlock).toMatchObject({
     kind: "chart", chartType: "combo", primaryLabel: "Sent", secondaryLabel: "Received",
-    series: [{ label: "Mon", value: 4 }], secondarySeries: [{ label: "Monday", value: 0, tone: "warning" }]
+    series: [{ label: "Lun", value: 4 }], secondarySeries: [{ label: "Monday", value: 0, tone: "warning" }]
   });
   data.delete("xentries1secondaryValue");
   expect(() => buildBlock(data, "x", targets)).toThrow();
   data.set("xkind", "action_button");
   data.set("xaction", "run_routine");
   data.set("xroutine", "digest");
-  data.set("xlabel", "Run");
+  data.set("xlabel", "Hacer");
   data.set("xdescription", "Review coverage");
   expect(buildBlock(data, "x", targets)).toMatchObject({ description: "Review coverage" });
   data.set("xdescription", "<script>");

@@ -4,10 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import { Approval, Chat } from "./Chat.js";
 import { NewGroup } from "./Groups.js";
 import { groupRequest, localSession, previewGroup, sampleConversation } from "./conversation.js";
-import { Settings } from "./Inspectors.js";
+import { Connect } from "./Inspectors.js";
 import { Studio } from "./Studio.js";
 import { localDaemon } from "./daemonClient.js";
 import { avatarStyles, controls, type Model } from "./preferences.js";
+import { useDesk } from "./useDesk.js";
 import { latest, useWorkspace } from "./useWorkspace.js";
 
 function Surface({
@@ -16,6 +17,7 @@ function Surface({
   panel: "create" | "customize" | "chat" | "settings" | "group" | "newGroup" | "approval";
 }) {
   const preview = useWorkspace(localDaemon, false);
+  const desk = useDesk();
   const workspace = { ...preview, connecting: false, busy: true, stop: vi.fn(), mood: "thinking" as const };
   if (panel === "newGroup") return <NewGroup workspace={workspace} done={vi.fn()} />;
   if (panel === "approval")
@@ -27,27 +29,21 @@ function Surface({
     return (
       <Chat
         workspace={{ ...workspace, current, session: current.session, pending: [], mood: "idle" }}
+        desk={desk}
         mobile
-        studio={false}
         open={vi.fn()}
-        domain="localhost"
+        call={vi.fn()}
+        enter={vi.fn()}
       />
     );
   }
   if (panel === "chat")
     return (
-      <Chat workspace={workspace} mobile studio={false} open={vi.fn()} domain="localhost" />
+      <Chat workspace={workspace} desk={desk} mobile open={vi.fn()} call={vi.fn()} enter={vi.fn()} back={vi.fn()} />
     );
   if (panel === "settings")
     return (
-      <Settings
-        workspace={workspace}
-        connection={localDaemon}
-        remember={false}
-        connect={vi.fn()}
-        theme="Light"
-        setTheme={vi.fn()}
-      />
+      <Connect workspace={workspace} connection={localDaemon} remember={false} connect={vi.fn()} />
     );
   return <Studio workspace={workspace} creating={panel === "create"} paused />;
 }
@@ -69,7 +65,7 @@ describe("workspace controls", () => {
     (sessionKind) => {
       const chat = localSession("azusa", "Routine: Planning");
       const automation = { ...localSession("azusa", "Planning"), sessionKind };
-      const sessions = [automation, previewGroup().session, localSession("mihari", "Notes")];
+      const sessions = [automation, previewGroup().session, localSession("mihari", "Notas")];
       expect(latest(sessions, "azusa")).toBeUndefined();
       expect(latest([...sessions, chat], "azusa")).toBe(chat);
     }
@@ -82,61 +78,59 @@ describe("workspace controls", () => {
     expect(groupRequest(ids.slice(0, 2), "  ").title).toBeUndefined();
     const form = render("newGroup");
     expect(form.match(/type="checkbox"/g)).toHaveLength(3);
-    expect(form).toMatch(/disabled=""[^>]*>Create group/);
+    expect(form).toMatch(/disabled=""[^>]*>Crear la sala/);
   });
   it("renders group mentions, three speaking avatars and persisted handoffs", () => {
     const markup = render("group");
-    expect(markup).toContain("Launch room");
+    expect(markup).toContain("Sala de lanzamiento");
     expect(markup.match(/class="speaker"/g)).toHaveLength(3);
-    expect(markup).toContain("Azusa → Mihari · Handoff 1");
+    expect(markup).toContain("Azusa → Mihari · Relevo 1");
     expect(markup).toContain("@Mio");
-    expect(render("approval")).not.toContain(">Always allow</button>");
+    expect(render("approval")).not.toContain("Permitir siempre");
+    expect(render("approval")).toContain("En una sala no se puede permitir para siempre.");
   });
   it.each(["create", "customize"] as const)("offers all fifteen SVG avatars in %s", (panel) => {
     const markup = render(panel);
     for (const style of avatarStyles) expect(markup).toContain(`class="mark ${style}"`);
-    expect(markup).toContain('aria-label="2D avatar"');
+    expect(markup).toContain('aria-label="Avatar"');
     expect(markup).toMatch(/data-character="azusa(-sleepy)?"/);
-    expect(markup).not.toContain("Avatar Debug");
+    expect(markup).not.toContain("Probar los clips");
     expect(markup).toContain('data-variant="dock"');
-    expect(markup).not.toMatch(/3D model|Load local|Preview lip sync/);
-    const picker = markup.match(/Character<select.*?<\/select>/)?.[0] ?? "";
-    expect(picker.match(/<option /g)).toHaveLength(5);
-    for (const name of ["Azusa (Day / Night)", "Azusa", "Azusa Sleepy", "Mihari", "Mio"]) expect(picker).toContain(">" + name + "<");
+    expect(markup).not.toMatch(/Modelo 3D|Cargar archivo/);
+    const picker = markup.match(/class="character-picker".*?<\/div>/)?.[0] ?? "";
+    expect(picker.match(/<button /g)).toHaveLength(5);
+    expect(picker.match(/aria-pressed="true"/g)).toHaveLength(1);
+    for (const name of ["Azusa, día y noche", "Azusa", "Azusa con sueño", "Mihari", "Mio"]) expect(picker).toContain(">" + name + "<");
   });
   it.each(["mihari", "mio", "mahiro"] as const)("migrates %s independently of SVG colors", (model) => {
     const html = render("customize", model);
     expect(html).toContain(`data-character="${model === "mahiro" ? resolveVideoCharacter("azusa-auto") : model}"`);
     expect(html).toContain(controls.azusa.accessory);
     expect(html).toContain(controls.azusa.shadow);
-    expect(html).toContain("Restore preset");
+    expect(html).toContain("Volver a los de serie");
     expect(html.match(/type="color"/g)).toHaveLength(6);
     expect(html).not.toContain("/models/");
     const bean = html.match(/class="mark bean-grin"[\s\S]*?<\/svg>/)?.[0] ?? "";
     expect(bean).toContain("#3b7ff4");
   });
-  it("shows Stop, the switcher and live PiP in mobile chat without the token meter", () => {
+  it("shows Stop, the way back, the fan and the walking doll in a mobile chat that is working", () => {
     const markup = render("chat");
-    expect(markup).toContain('aria-label="Stop"');
-    expect(markup).not.toContain('title="Send message"');
-    expect(markup).not.toContain("18.4K");
-    expect(markup).toContain('title="Bots &amp; Rooms"');
-    expect(markup).toContain('aria-label="Bots &amp; Rooms, Azusa"');
-    expect(markup).not.toContain("sidebar-toggle");
-    expect(markup).toContain('aria-label="Collapse avatar"');
-    expect(markup).toMatch(/<\/header>.*class="pip".*class="chat-body"><section class="stream"/s);
-    expect(markup).toContain('aria-label="Settings"');
-    expect(markup.match(/class="mark character-portrait" data-character="azusa(-sleepy)?" data-mood="thinking"/g)).toHaveLength(2);
+    expect(markup).toContain('aria-label="Parar"');
+    expect(markup).not.toContain('aria-label="Enviar"');
+    expect(markup).toContain('aria-label="Volver"');
+    expect(markup).toContain('aria-label="Azusa, Pensando. Cambiar de chat"');
+    expect(markup).toMatch(/class="walk" role="status".*data-mood="walk".*>Pensando</s);
+    expect(markup).toMatch(/<span data-slot="true"><span class="face" data-character="azusa(-sleepy)?" data-mood="thinking"/);
+    expect(markup).not.toContain("chat-scene");
   });
   it("leaves retry available during an active turn", () => {
     const markup = render("settings");
-    expect(markup).toContain("Retry connection");
-    expect(markup).toContain("iPhone Share Sheet");
-    expect(markup).toContain("4 files · 10 MiB each · 16 MiB total");
-    expect(markup).toContain("encoded JSON request within 24 MiB");
+    expect(markup).toContain("Volver a conectar");
+    expect(markup).toContain("Menú Compartir del iPhone");
+    expect(markup).toContain("4 archivos de 10 MiB cada uno y 16 MiB en total");
+    expect(markup).toContain("no puede pasar de 24 MiB");
     expect(markup).toContain("/api/inbox");
-    expect(markup).toContain("Copy JSON Payload");
-    expect(markup).toContain("<summary>Advanced</summary>");
+    expect(markup).toContain("Copiar contenido");
     expect(markup).not.toContain("disabled");
   });
 });

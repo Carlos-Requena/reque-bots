@@ -156,8 +156,8 @@ export function saveModel(storage: Pick<Storage, "setItem">, id: string, model: 
 }
 
 export async function validateGlb(file: File) {
-  if (!/\.glb$/i.test(file.name)) throw new Error("Choose a .glb file.");
-  if (file.size > 40 * 1024 * 1024) throw new Error("Choose a GLB up to 40 MB.");
+  if (!/\.glb$/i.test(file.name)) throw new Error("Elige un archivo .glb.");
+  if (file.size > 40 * 1024 * 1024) throw new Error("Elige un GLB de hasta 40 MB.");
   const header = new DataView(await file.slice(0, 20).arrayBuffer());
   if (
     header.byteLength !== 20 ||
@@ -168,7 +168,7 @@ export async function validateGlb(file: File) {
     header.getUint32(12, true) < 2 ||
     header.getUint32(12, true) > file.size - 20
   )
-    throw new Error("Invalid GLB. Choose a complete binary glTF 2.0 file.");
+    throw new Error("Ese GLB no vale. Tiene que ser glTF 2.0 binario y completo.");
 }
 
 export type Character = Exclude<Model, "ralsei-classic">;
@@ -252,55 +252,55 @@ export const presets: Record<Model, RalseiAppearanceConfig> = {
 };
 
 const uniformLabels = {
-  robeColor: "Blazer",
-  scarfColor: "Bow",
-  glassesColor: "Eyes",
-  heartColor: "Hair",
+  robeColor: "Chaqueta",
+  scarfColor: "Lazo",
+  glassesColor: "Ojos",
+  heartColor: "Pelo",
   accentGlowColor: "Aura"
 };
 
 export const controls = {
-  "ralsei-classic": { variant: "Fur", light: "Light", shadow: "Shadow", accessory: "Wizard hat", colors },
+  "ralsei-classic": { variant: "Pelaje", light: "Claro", shadow: "Sombra", accessory: "Sombrero de mago", colors },
   megumin: {
-    variant: "Mantle",
-    light: "Dusk",
-    shadow: "Ember",
-    accessory: "Mage hat",
+    variant: "Capa",
+    light: "Ocaso",
+    shadow: "Brasa",
+    accessory: "Sombrero de maga",
     colors: {
       ...uniformLabels,
-      robeColor: "Tunic",
-      hatColor: "Hat",
-      scarfColor: "Trim",
-      glassesColor: "Ruby"
+      robeColor: "Túnica",
+      hatColor: "Sombrero",
+      scarfColor: "Ribete",
+      glassesColor: "Rubí"
     }
   },
   azusa: {
-    variant: "Uniform",
-    light: "School",
-    shadow: "Encore",
-    accessory: "Guitar",
-    colors: { ...uniformLabels, hatColor: "Guitar" }
+    variant: "Uniforme",
+    light: "Instituto",
+    shadow: "Bis",
+    accessory: "Guitarra",
+    colors: { ...uniformLabels, hatColor: "Guitarra" }
   },
   mio: {
-    variant: "Uniform",
-    light: "School",
+    variant: "Uniforme",
+    light: "Instituto",
     shadow: "Jazz",
-    accessory: "Bass",
-    colors: { ...uniformLabels, hatColor: "Bass" }
+    accessory: "Bajo",
+    colors: { ...uniformLabels, hatColor: "Bajo" }
   },
   mihari: {
-    variant: "Outfit",
-    light: "Lab",
-    shadow: "Casual",
-    accessory: "Tablet",
-    colors: { ...uniformLabels, robeColor: "Coat", hatColor: "Tablet", scarfColor: "Bows" }
+    variant: "Ropa",
+    light: "Laboratorio",
+    shadow: "De calle",
+    accessory: "Tableta",
+    colors: { ...uniformLabels, robeColor: "Bata", hatColor: "Tableta", scarfColor: "Lazos" }
   },
   mahiro: {
-    variant: "Outfit",
-    light: "Home",
-    shadow: "Lazy day",
-    accessory: "Ahoge",
-    colors: { ...uniformLabels, robeColor: "T-shirt", hatColor: "Track pants", scarfColor: "Label" }
+    variant: "Ropa",
+    light: "En casa",
+    shadow: "Día vago",
+    accessory: "Mechón",
+    colors: { ...uniformLabels, robeColor: "Camiseta", hatColor: "Chándal", scarfColor: "Nombre" }
   }
 };
 

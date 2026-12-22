@@ -8,7 +8,7 @@ function collection<T extends { id: string }>(items: T[]) {
   const values = new Map(items.map((item) => [item.id, item]));
   function get(id: string) {
     const value = values.get(id);
-    if (!value) throw new Error("Preview item unavailable.");
+    if (!value) throw new Error("Eso ya no está en la muestra.");
     return value;
   }
   function save(item: T) {
@@ -45,9 +45,9 @@ export async function previewToday(controls: Controls): Promise<S.TodaySnapshot>
   const time = Date.now();
   const recentNotifications = (["routine", "web_watch", "proactive", "routine", "web_watch", "routine"] as const)
     .map((kind, i) => ({
-      id: "preview-" + i, kind, title: ["Weekly report ready", "Shipping dates changed", "New questions about battery life",
-        "Press digest ready", "FAQ updated", "Release checklist ready"][i] ?? kind,
-      body: "Launch report", read: i >= 2, createdAtIso: new Date(time - i * 3600000).toISOString()
+      id: "preview-" + i, kind, title: ["Informe semanal listo", "Han cambiado las fechas de envío", "Preguntas nuevas sobre la batería",
+        "Resumen de prensa listo", "Preguntas frecuentes al día", "Lista del lanzamiento lista"][i] ?? kind,
+      body: "Panel del lanzamiento", read: i >= 2, createdAtIso: new Date(time - i * 3600000).toISOString()
     }));
   return {
     generatedAtIso: new Date(time).toISOString(), unreadNotifications: 2,
@@ -80,13 +80,13 @@ export function previewControls(): Controls {
   );
   const zone = (id: string) => {
     const found = zones.find((z) => z.zoneId === id);
-    if (!found) throw new Error("Unknown zone.");
+    if (!found) throw new Error("Esa zona no existe.");
     return found;
   };
   const secrets = collection<S.VaultSecretMetadata>([
     {
       id: "news",
-      name: "News API",
+      name: "API de noticias",
       allowedHosts: ["news.example.org"],
       injectionHeader: "authorization",
       injectionPrefix: "Bearer ",
@@ -98,7 +98,7 @@ export function previewControls(): Controls {
     S.McpServerRecordSchema.parse({
       ...dates(),
       id: "briefs",
-      name: "Press room",
+      name: "Sala de prensa",
       transport: "streamable_http",
       endpointUrl: "https://news.example.org/mcp",
       networkPolicy: "allowlist",
@@ -119,7 +119,7 @@ export function previewControls(): Controls {
       lastProbeStatus: "healthy",
       lastProbeLatencyMs: 38,
       ...S.CreateInferenceHookRequestSchema.parse({
-        name: "Review drafts",
+        name: "Revisar borradores",
         stage: "post_response",
         shadowMode: true,
         endpointUrl: "https://review.example.org/check"
@@ -131,16 +131,16 @@ export function previewControls(): Controls {
       ...dates(),
       id: "brief",
       scope: "team",
-      title: "Morning brief",
+      title: "Resumen de la mañana",
       version: 3,
       isPublished: true,
       contentHash: "sha256:" + "c41f3d9b".repeat(8),
-      whenToApply: "Before the morning stand-up",
-      inputsAndAccess: "Approved headlines",
-      stepsAndDecisionRules: "Group similar stories. Keep the three most relevant.",
-      validation: "Check each source and publication date.",
-      deliveryFormat: "Three bullets in the team chat",
-      approvalActions: "Ask before sharing externally."
+      whenToApply: "Antes de la reunión de la mañana",
+      inputsAndAccess: "Titulares aprobados",
+      stepsAndDecisionRules: "Junta las noticias parecidas. Deja las tres más importantes.",
+      validation: "Comprueba la fuente y la fecha.",
+      deliveryFormat: "Tres puntos en la sala del equipo",
+      approvalActions: "Pregunta antes de compartirlo fuera."
     }
   ]);
   const routines = collection<S.RoutineRecord>(
@@ -148,9 +148,9 @@ export function previewControls(): Controls {
       ...dates(),
       id: b.id,
       botId: b.id,
-      name: "Daily digest",
+      name: "Resumen del día",
       skillId: "brief",
-      instructions: "Prepare today's three most important updates.",
+      instructions: "Prepara las tres novedades más importantes de hoy.",
       enabled: true,
       triggers: [
         {
@@ -172,8 +172,8 @@ export function previewControls(): Controls {
       id: b.id,
       botId: b.id,
       pinnedToToday: false,
-      title: "Launch report",
-      summary: "First 24 hours",
+      title: "Panel del lanzamiento",
+      summary: "Las primeras 24 horas",
       version: 2,
       lastRefreshedAtIso: now(),
       comments: [],
@@ -181,68 +181,68 @@ export function previewControls(): Controls {
         {
           kind: "metric",
           id: "replies",
-          label: "Replies",
+          label: "Respuestas",
           value: "42",
-          delta: "+18% today",
+          delta: "+18 % hoy",
           tone: "positive"
         },
         {
           kind: "markdown",
           id: "intro",
-          markdown: "Top questions\n- How long does the battery last?\n- When does shipping start?"
+          markdown: "Lo más preguntado\n- ¿Cuánto dura la batería?\n- ¿Cuándo empiezan los envíos?"
         },
         {
           kind: "table",
           id: "topics",
-          columns: ["Topic", "Mentions"],
+          columns: ["Tema", "Menciones"],
           rows: [
-            ["Battery", "28"],
-            ["Shipping", "14"]
+            ["Batería", "28"],
+            ["Envíos", "14"]
           ]
         },
         {
           kind: "action_button",
           id: "run",
-          label: "Prepare digest",
+          label: "Preparar resumen",
           action: { kind: "run_routine", routineId: b.id }
         },
         {
           kind: "action_button",
           id: "news",
-          label: "Check headlines",
+          label: "Mirar titulares",
           action: { kind: "invoke_mcp", serverId: "briefs", toolName: "headlines" }
         }
       ]
     }))
   );
-  const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const weekdays = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
   pages.save(S.PageRecordSchema.parse({
-    ...dates(), id: "needs-you", botId: "azusa", title: "Needs you", icon: "chart",
+    ...dates(), id: "needs-you", botId: "azusa", title: "Te necesita", icon: "chart",
     pinnedToToday: true, version: 3, lastRefreshedAtIso: now(), comments: [],
-    summary: "Two launch tasks are ready for review. Shipping and battery life lead the customer questions.",
+    summary: "Dos tareas del lanzamiento esperan tu visto bueno. La gente pregunta sobre todo por los envíos y la batería.",
     blocks: [
-      { id: "waiting", kind: "metric", label: "Waiting for you", value: "2", delta: "Ready for review", tone: "warning" },
-      { id: "replies", kind: "metric", label: "Replies", value: "142", delta: "+18% this week", tone: "positive" },
-      { id: "open", kind: "metric", label: "Open items", value: "2", delta: "2 of 4 done" },
-      { id: "response", kind: "metric", label: "Response time", value: "24m", delta: "8m faster", tone: "positive" },
-      { kind: "action_button", id: "digest", label: "Prepare digest", description: "Summarize the three biggest launch updates.",
+      { id: "waiting", kind: "metric", label: "Te esperan", value: "2", delta: "Listas para revisar", tone: "warning" },
+      { id: "replies", kind: "metric", label: "Respuestas", value: "142", delta: "+18 % esta semana", tone: "positive" },
+      { id: "open", kind: "metric", label: "Por hacer", value: "2", delta: "2 de 4 hechas" },
+      { id: "response", kind: "metric", label: "Tiempo de respuesta", value: "24m", delta: "8 min menos", tone: "positive" },
+      { kind: "action_button", id: "digest", label: "Preparar resumen", description: "Resume las tres novedades del lanzamiento.",
         action: { kind: "run_routine", routineId: "azusa" } },
-      { kind: "action_button", id: "news", label: "Check headlines", description: "Review the latest press coverage.",
+      { kind: "action_button", id: "news", label: "Mirar titulares", description: "Repasa lo último que ha salido en prensa.",
         action: { kind: "invoke_mcp", serverId: "briefs", toolName: "headlines" } },
-      { kind: "checklist", id: "week", title: "Done this week", items: [
-        { id: "copy", text: "Review the landing page", done: true },
-        { id: "brief", text: "Draft the launch brief", done: true },
-        { id: "faq", text: "Update shipping FAQs", done: false },
-        { id: "schedule", text: "Confirm the release schedule", done: false }
+      { kind: "checklist", id: "week", title: "Hecho esta semana", items: [
+        { id: "copy", text: "Revisar la web", done: true },
+        { id: "brief", text: "Escribir las notas del lanzamiento", done: true },
+        { id: "faq", text: "Actualizar las preguntas de envíos", done: false },
+        { id: "schedule", text: "Confirmar las fechas", done: false }
       ] },
-      { id: "trend", kind: "chart", title: "Conversations", chartType: "combo",
-        primaryLabel: "Replies", secondaryLabel: "Questions",
+      { id: "trend", kind: "chart", title: "Conversaciones", chartType: "combo",
+        primaryLabel: "Respuestas", secondaryLabel: "Preguntas",
         series: [14, 22, 16, 27, 20, 18, 25].map((value, i) => ({ label: weekdays[i], value })),
         secondarySeries: [8, 10, 15, 13, 17, 9, 16].map((value, i) => ({ label: weekdays[i], value })) },
-      { id: "topics", kind: "chart", title: "Questions by topic", chartType: "donut",
-        series: [{ label: "Shipping", value: 39 }, { label: "Battery", value: 26 },
-          { label: "Pricing", value: 14 }, { label: "Other", value: 9 }] },
-      { id: "notes", kind: "markdown", title: "Notes", markdown: "Add delivery dates to the FAQ before Friday’s announcement." }
+      { id: "topics", kind: "chart", title: "Preguntas por tema", chartType: "donut",
+        series: [{ label: "Envíos", value: 39 }, { label: "Batería", value: 26 },
+          { label: "Precio", value: 14 }, { label: "Otros", value: 9 }] },
+      { id: "notes", kind: "markdown", title: "Notas", markdown: "Añadir las fechas de entrega antes del anuncio del viernes." }
     ]
   }));
   const history: S.RoutineRunRecord[] = [];
@@ -271,7 +271,7 @@ export function previewControls(): Controls {
     status: "completed",
     toolClass: "read",
     traceparent: "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01",
-    result: { preview: "Launch coverage continues with 6 new stories." }
+    result: { preview: "Siguen saliendo noticias del lanzamiento: 6 nuevas." }
   };
   function changePage(id: string, patch: S.PatchPageRequest) {
     return pages.save(
@@ -286,7 +286,7 @@ export function previewControls(): Controls {
     );
   }
   return {
-    sandboxes: async () => ({ runtime: { runtime: "orbstack", available: true, detail: "Preview" }, zones }),
+    sandboxes: async () => ({ runtime: { runtime: "orbstack", available: true, detail: "Ver" }, zones }),
     wake: async (id) => Object.assign(zone(id), { status: "running" as const }),
     hibernate: async (id) => Object.assign(zone(id), { status: "hibernated" as const }),
     updatePolicy: async (id, input) =>
@@ -344,7 +344,7 @@ export function previewControls(): Controls {
     },
     installSkillTemplate: async (id) => {
       const template = S.DAILY_SKILL_TEMPLATES.find((t) => t.id === id);
-      if (!template) throw new Error("Missing template.");
+      if (!template) throw new Error("Falta la plantilla.");
       const syncedFromSkillId = "template:" + id;
       const existing = (await skills.list()).find((s) => s.syncedFromSkillId === syncedFromSkillId);
       const { summary: _summary, ...fields } = template;
@@ -420,7 +420,7 @@ export function previewControls(): Controls {
         language,
         source,
         scriptHash: await scriptDigest({ language, source }),
-        notes: "Sample only. Connect to draft a script from the saved instructions."
+        notes: "Es de muestra. Conecta tu Mac para que escriba uno de verdad."
       });
     },
     deleteRoutine: routines.remove,
@@ -437,7 +437,7 @@ export function previewControls(): Controls {
     },
     rotateTrigger: async (id, tid) => {
       const trigger = routines.get(id).triggers.find((t) => t.id === tid);
-      if (!trigger) throw new Error("Missing trigger.");
+      if (!trigger) throw new Error("Falta cuándo hacerla.");
       return { trigger, webhookSecret: webhookSecret() };
     },
     deleteTrigger: async (id, tid) => {
@@ -501,7 +501,7 @@ export function previewControls(): Controls {
     },
     triggerBlock: async (id, blockId) => {
       const block = pages.get(id).blocks.find((b) => b.id === blockId);
-      if (block?.kind !== "action_button") throw new Error("Choose an action.");
+      if (block?.kind !== "action_button") throw new Error("Elige una acción.");
       return block.action.kind === "run_routine"
         ? { kind: "run_routine", run: run(block.action.routineId, "page") }
         : { kind: "invoke_mcp", sessionId: uid(), turnId: uid(), toolCallId: uid(), outcome: result };

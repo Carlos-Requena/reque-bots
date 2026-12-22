@@ -27,10 +27,10 @@
 
 ## How to get to it (user POV)
 
-1. Open **Settings → Memory** or **Settings → General → Advanced → Memory** to inspect or add `About you` facts, bot-specific rules, or review `Knowledge -> To review` proposals.
-   Search matches account facts and bot entries. In **Bot**, filter by Daily or Long-term and edit or delete a note. Layer-specific search filters the first 100 matches on the client. Save or dismiss a pending proposal in one tap. **Distill daily notes** commits daily notes for the selected bot to long-term memory and reports how many notes it used.
-2. Open `Settings` to inspect live provider health (`Codex`, `Claude`, `Antigravity`) and manage [paired devices](device-pairing.md).
-3. Select the usage ring at the bottom of the sidebar to see subscription windows and reset times. The chat header switches the selected bot’s model.
+1. Open **Ajustes → Memoria** to inspect or add facts about you and bot-specific rules, or to review proposals.
+   Search matches account facts and bot entries. Filter the notes of a bot by daily or long-term, and edit or delete one. Layer-specific search filters the first 100 matches on the client. Save or dismiss a pending proposal in one tap. **Hacer el repaso** commits daily notes for the selected bot to long-term memory and reports how many notes it used.
+2. Open **Ajustes** to inspect live provider health (`Codex`, `Claude`, `Antigravity`). [Paired devices](device-pairing.md) are in **Conexión con el Mac**.
+3. Select the usage ring in the header of **Equipo** to see subscription windows and reset times. The model button in the composer switches the selected bot’s model.
 
 ## Driving it with requena-ctl
 

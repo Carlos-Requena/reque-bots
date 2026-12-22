@@ -1,8 +1,8 @@
 # Multi-Bot Handoffs, Skills, Routines, Opt-In Proactivity & Pages
 
 ## Entry Points
-- `apps/client/src/BatchActionBar.tsx` queues panel actions and Today decisions. Send processes selected rows in order through the existing governed calls. Local scratch notes (not sent) stay in the browser until the queue closes.
-- Daily UI in `apps/client/src/Today.tsx`, `apps/client/src/PageBlocks.tsx`, `apps/client/src/Automations.tsx` and `apps/client/src/ChatBlocks.tsx`. The client uses `apps/client/src/daemonClient.ts` and `apps/client/src/governed.ts` for authenticated calls and `apps/client/src/previewControls.ts` for local preview.
+- `apps/client/src/BatchActionBar.tsx` queues the actions of a panel. **Enviar** processes the selected rows in order through the existing governed calls. Local scratch notes (not sent) stay in the browser until the queue closes.
+- Daily UI in `apps/client/src/Today.tsx`, `apps/client/src/Day.tsx`, `apps/client/src/PageBlocks.tsx`, `apps/client/src/Automations.tsx` and `apps/client/src/ChatBlocks.tsx`. The client uses `apps/client/src/daemonClient.ts` and `apps/client/src/governed.ts` for authenticated calls and `apps/client/src/previewControls.ts` for local preview.
 - **Multi-bot handoffs**: `packages/control-plane/src/handoff.ts`, `packages/control-plane/src/durable.ts`
 - **Declarative Skills**: `packages/shared/src/skills.ts`, `packages/control-plane/src/skills.ts`
 - **Daily Skills Pack**: `packages/shared/src/daily-skills.ts` (nine templates), installed by `packages/control-plane/src/skills.ts`
@@ -32,9 +32,9 @@
 
 ## Finding pages
 
-Open **Panels** from the [sidebar or phone tabs](client-and-avatars.md). Choose **Panels** for the page grid or **Files** for generated downloads across chats. Select a panel tile to open the full-screen editor. **Pin to Today** updates the daemon’s page record. Preview keeps pins only for the current session. Use **Add block** or **Comment / Surgical edit** for a checklist, chart or tabs. Refresh a linked panel to update its source. If a read needs approval, open Today, allow it and retry Refresh.
+Open [**Paneles**](client-and-avatars.md). Choose **Paneles** for the page grid or **Archivos** for generated downloads across chats. Select a panel tile to open the full-screen editor. **Fijar en Hoy** updates the daemon’s page record. Preview keeps pins only for the current session. Use **Añadir bloque** or **Cambiar solo este bloque** for a checklist, chart or tabs. Refresh a linked panel to update its source. If a read needs approval, allow it in **Hoy** and refresh again.
 
-Open **Settings → Automations** to switch between Routines, Proactivity, Web Watch and Skills. A watch starts with a public HTTPS URL and an interval of at least five minutes. Check now saves the baseline on first use and shows later differences. Skills lists the nine templates and marks installed copies. The original Advanced entries remain available.
+Open **Ajustes → Rutinas y habilidades** to switch between routines, proactivity, watched sites and skills. **Hoy** turns each routine on or off with a switch. A watch starts with a public HTTPS URL and an interval of at least five minutes. **Mirar ahora** saves the baseline on first use and shows later differences. Skills lists the nine templates and marks installed copies. **Ajustes → Biblioteca avanzada** has the complete editor.
 
 ## Verification
 - Client tests in `apps/client/src/handoff.test.tsx`, `apps/client/src/ChatBlocks.test.tsx` and `apps/client/src/Controls.test.tsx` exercise pages, approvals, notifications, watches, templates and artifact provenance.

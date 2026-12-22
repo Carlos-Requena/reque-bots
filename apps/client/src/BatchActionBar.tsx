@@ -63,9 +63,9 @@ export function BatchActionBar({ items, clear, disabled = false }: {
     try {
       for (const item of items) {
         if (!latest.current.some((row) => row.id === item.id && row.label === item.label))
-          return pause("One selected item is no longer available. Review the remaining selection.");
+          return pause("Una de las acciones ya no está. Revisa las que quedan.");
         const result = await item.send();
-        if (result === "stopped") return pause("Stopped — remaining approvals were not sent.");
+        if (result === "stopped") return pause("Parado. Lo que quedaba no se ha enviado.");
         if (result !== true && result !== "decided") return;
         clear(item.id);
       }
@@ -77,30 +77,30 @@ export function BatchActionBar({ items, clear, disabled = false }: {
 
   if (!items.length) return alert ? <div className="row">
     <small role="alert">{alert}</small>
-    <button type="button" className="icon" aria-label="Dismiss status" onClick={() => {
+    <button type="button" className="icon" aria-label="Cerrar aviso" onClick={() => {
       setAlert("");
       show(false);
       clear();
     }}><X /></button>
   </div> : null;
   const showIds = new Set(items.map((item) => item.label)).size < items.length;
-  return <aside className="batch-bar" aria-label="Selected actions">
-    <button type="button" className="icon" disabled={running} aria-label="Clear selection" onClick={() => clear()}><X /></button>
-    <b aria-live="polite">{items.length} selected</b>
-    <small>Review selections before sending</small>
+  return <aside className="batch-bar" aria-label="Acciones elegidas">
+    <button type="button" className="icon" disabled={running} aria-label="Quitar la selección" onClick={() => clear()}><X /></button>
+    <b aria-live="polite">{items.length} elegidas</b>
+    <small>Repásalas antes de enviar</small>
     <button type="button" className="pill" disabled={running} aria-expanded={options}
-      onClick={() => show(!options)}>Options <ChevronUp /></button>
+      onClick={() => show(!options)}>Detalles <ChevronUp /></button>
     <div className="batch-options" hidden={!options} onKeyDown={(e) => {
       if (e.key === "Escape") { e.preventDefault(); show(false); }
     }}>
       {alert && <p role="alert">{alert}</p>}
-      <ul aria-label="Selections to send">{items.map((item) => <li key={item.id}>
+      <ul aria-label="Lo que se va a enviar">{items.map((item) => <li key={item.id}>
         {item.label}{showIds && " · " + item.id}
       </li>)}</ul>
-      <label>Local scratch note (not sent)<textarea rows={2} maxLength={500} placeholder="For this review only" /></label>
+      <label>Nota para ti (no se envía)<textarea rows={2} maxLength={500} placeholder="Solo para este repaso" /></label>
     </div>
     <button type="button" className="primary" disabled={running || disabled} onClick={send}>
-      {running ? "Sending…" : "Send"}
+      {running ? "Enviando" : "Enviar"}
     </button>
   </aside>;
 }

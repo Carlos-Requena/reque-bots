@@ -13,6 +13,7 @@ import {
 import { applyEvent, conversation, localMessage, localSession } from "./conversation.js";
 import { daemonClient, localDaemon } from "./daemonClient.js";
 import { primary as azusa } from "./preview.js";
+import { useDesk } from "./useDesk.js";
 import { effortKey, useWorkspace } from "./useWorkspace.js";
 
 const snapshot: SubscriptionSnapshot = {
@@ -33,10 +34,10 @@ describe("Chat usage", () => {
     ]);
     expect(quotaWindows(snapshot, 6000000)).toEqual([]);
     expect(quotaWindows(undefined, 0)).toEqual([]);
-    expect(remainingTime(0)).toBe("Refresh to check");
-    expect(remainingTime(1)).toBe("1m");
-    expect(remainingTime(3600001)).toBe("1h 1m");
-    expect(remainingTime(25 * 3600000)).toBe("1d 1h");
+    expect(remainingTime(0)).toBe("Actualiza para verlo");
+    expect(remainingTime(1)).toBe("1 min");
+    expect(remainingTime(3600001)).toBe("1 h 1 min");
+    expect(remainingTime(25 * 3600000)).toBe("1 d 1 h");
   });
   it("reads subscription snapshots using the active daemon bearer and rejects invalid percentages", async () => {
     const transport = vi.fn(async (_input: RequestInfo | URL, _options?: RequestInit) =>
@@ -66,12 +67,12 @@ describe("Chat usage", () => {
       messages: [...active, localMessage(session.id, "archived")]
     });
     expect(parts.map(([label, count]) => [label, count])).toEqual([
-      ["System messages", 5],
-      ["Compacted summary", 10],
-      ["Handoffs", 4],
-      ["Tool results", 3],
-      ["Your messages", 1],
-      ["Assistant messages", 2]
+      ["Del sistema", 5],
+      ["Resumen de lo anterior", 10],
+      ["Relevos", 4],
+      ["Resultados de apps", 3],
+      ["Tus mensajes", 1],
+      ["Sus mensajes", 2]
     ]);
     expect(parts.reduce((sum, [, count]) => sum + count, 0)).toBe(session.activeTokens);
   });
@@ -165,28 +166,30 @@ describe("Model selection", () => {
     ])
       expect(key).not.toBe(effortKey("local", { ...bot, ...change }));
   });
-  it("keeps model selection in the header and context out of the mobile composer", () => {
+  it("keeps model and context in the tray of the composer and the call in the header", () => {
     function Mobile() {
       const w = useWorkspace(localDaemon, false);
       return (
         <Chat
           workspace={{ ...w, connecting: false, busy: false }}
+          desk={useDesk()}
           mobile
-          studio={false}
           open={vi.fn()}
-          domain="localhost"
+          call={vi.fn()}
+          enter={vi.fn()}
         />
       );
     }
     vi.stubGlobal("localStorage", { getItem: () => null });
     try {
       const html = renderToStaticMarkup(<Mobile />);
-      const [header, composer] = html.split('<form class="composer">');
-      expect(header).toContain('aria-label="Change model"');
-      expect(header).toContain('aria-label="Call"');
-      expect(html).not.toContain("context-trigger");
+      const [header, composer] = html.split('<form class="composer"');
+      expect(header).toContain('aria-label="Llamar"');
+      expect(header).not.toContain("Cambiar de modelo");
+      expect(composer).toContain('aria-label="Cambiar de modelo"');
+      expect(composer).toMatch(/aria-label="Contexto, \d+ de \d+ tokens"/);
+      expect(composer).toMatch(/class="composer-tray" inert=""/);
       expect(composer).toContain("dictate");
-      expect(composer).not.toContain("model-trigger");
     } finally {
       vi.unstubAllGlobals();
     }

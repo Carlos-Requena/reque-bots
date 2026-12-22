@@ -7,28 +7,29 @@ import { Proactivity } from "./Computer.js";
 import { Confirm, Editor, stamp, Tabs, text, Toggle, useResource, type ToolProps } from "./Controls.js";
 import type { Daemon } from "./daemonClient.js";
 import { Routines, Skills } from "./Library.js";
+import { Siesta } from "./look/Siesta.js";
 
-const tabs = ["Routines", "Proactivity", "Web Watch", "Skills"] as const;
+const tabs = ["Rutinas", "Iniciativa", "Webs", "Habilidades"] as const;
 
 export function Automations(props: ToolProps) {
-  const [tab, select] = useState<(typeof tabs)[number]>("Routines");
+  const [tab, select] = useState<(typeof tabs)[number]>("Rutinas");
   return <>
     <Tabs active={tab} items={tabs} select={select} />
-    {tab === "Routines" && <Routines {...props} />}
-    {tab === "Proactivity" && <Proactivity {...props} />}
-    {tab === "Skills" && <Skills {...props} />}
-    {tab === "Web Watch" && (props.w.api ? <Watches w={props.w} api={props.w.api} /> :
-      <small>Connect a daemon to watch public HTTPS pages.</small>)}
+    {tab === "Rutinas" && <Routines {...props} />}
+    {tab === "Iniciativa" && <Proactivity {...props} />}
+    {tab === "Habilidades" && <Skills {...props} />}
+    {tab === "Webs" && (props.w.api ? <Watches w={props.w} api={props.w.api} /> :
+      <Siesta doll="mihari" title="Aún no hay nada que vigilar">Conecta tu Mac para vigilar webs públicas.</Siesta>)}
   </>;
 }
 
 function WatchFields({ watch }: { watch?: WebWatchRecord }) {
   return <>
-    <label>Title<input name="title" required maxLength={200} defaultValue={watch?.title} /></label>
-    <label>HTTPS URL<input name="url" type="url" pattern="https://.+" required maxLength={2048}
+    <label>Título<input name="title" required maxLength={200} defaultValue={watch?.title} /></label>
+    <label>Dirección (HTTPS)<input name="url" type="url" pattern="https://.+" required maxLength={2048}
       placeholder="https://example.org/news" defaultValue={watch?.url} /></label>
-    {watch && <small>Changing the URL resets the baseline and allowed hosts.</small>}
-    <label>Interval in minutes<input name="interval" type="number" required
+    {watch && <small>Si cambias la dirección, empieza de cero y olvida los sitios permitidos.</small>}
+    <label>Cada cuántos minutos<input name="interval" type="number" required
       min={MIN_WEB_WATCH_INTERVAL_MINUTES} max={MAX_WEB_WATCH_INTERVAL_MINUTES}
       defaultValue={watch?.intervalMinutes ?? DEFAULT_WEB_WATCH_INTERVAL_MINUTES} /></label>
   </>;
@@ -51,36 +52,36 @@ function Watches({ api, w }: { api: Daemon; w: ToolProps["w"] }) {
   return <>
     {feedback}
     <fieldset className="controls stack" disabled={loading}>
-      <Editor title="New watch" save="Create watch" primary submit={(form) => save(() =>
+      <Editor title="Vigilar una web" save="Empezar a vigilar" primary submit={(form) => save(() =>
         api.createWatch({ ...fields(form), botId: text(form, "bot"), url: text(form, "url") }))}>
         <label>Bot<select name="bot" defaultValue={w.selected}>
           {w.bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
         </select></label>
         <WatchFields />
       </Editor>
-      {data?.length === 0 && <small>The first check saves a baseline. Changes then appear in Today.</small>}
+      {data?.length === 0 && <Siesta doll="mihari" title="Ninguna web vigilada">La primera vez guarda cómo es. Los cambios saldrán en Hoy.</Siesta>}
       {data?.map((watch) => (
         <article key={watch.id} className="card stack">
           <h3>{watch.title}</h3>
           <small>{watch.url}</small>
           <Toggle label={(w.bots.find((b) => b.id === watch.botId)?.name ?? watch.botId) +
-            " · Every " + watch.intervalMinutes + " min"} checked={watch.enabled}
+            " · cada " + watch.intervalMinutes + " min"} checked={watch.enabled}
             change={(enabled) => save(() => api.patchWatch(watch.id, { enabled }))} />
-          <small>Last checked · {stamp(watch.lastCheckedAtIso)}</small>
+          <small>Última vez: {stamp(watch.lastCheckedAtIso)}</small>
           {watch.lastError && <small role="alert">{watch.lastError}</small>}
           {result?.id === watch.id ? <div role="status">
             <b>{result.message}</b>{result.detail && <pre>{result.detail}</pre>}
-          </div> : watch.lastDiff && <details><summary>Last change</summary><pre>{watch.lastDiff}</pre></details>}
+          </div> : watch.lastDiff && <details><summary>Último cambio</summary><pre>{watch.lastDiff}</pre></details>}
           <div className="actions wrap">
             <button className="pill" onClick={() => save(async () => {
               const check = await api.checkWatch(watch.id);
               show({
                 id: watch.id,
-                message: check.changed ? "Change detected" : watch.lastHash ? "No changes" : "Baseline saved",
+                message: check.changed ? "Ha cambiado" : watch.lastHash ? "Sigue igual" : "Guardada para comparar",
                 detail: check.changed ? check.diff ?? check.watch.lastDiff : check.watch.lastExcerpt
               });
-            })}>Check now</button>
-            <Editor title="Edit watch" submit={(form) => save(() => {
+            })}>Mirar ahora</button>
+            <Editor title="Cambiar" submit={(form) => save(() => {
               const url = text(form, "url");
               return api.patchWatch(watch.id, { ...fields(form), ...(url === watch.url ? {} : { url }) });
             })}><WatchFields watch={watch} /></Editor>

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent } from "@requena-bots/shared";
 import { createVad, encodeWav, fromBase64, resample, toBase64 } from "./audio.js";
-import { createCall, createDictation, MAX_DICTATION_SECONDS, type CallState } from "./call.js";
+import { createCall, createDictation, INITIAL_CALL, MAX_DICTATION_SECONDS, type CallDeps, type CallState } from "./call.js";
 import { createPlayer, openMicrophone, type Player } from "./devices.js";
-import { callMood, preloadCallVoice, resolveCallVoiceCharacter, voiceFor } from "./useVoice.js";
+import { append, beatAt, createTape, cutAt, endOf, progressAt, type Beat } from "./timeline.js";
+import { callMood, preloadCallVoice, resolveCallVoiceCharacter, voiceFor, waitForMac } from "./useVoice.js";
 
 const RATE = 48_000;
 const frame = (amplitude: number, size = 2048) =>
@@ -411,13 +412,14 @@ describe("dictation and mapping", () => {
     expect(voiceFor("mahiro")).toBe("mahiro");
     expect(voiceFor("megumin")).toBe("azusa");
     expect(callMood(null)).toBe("idle");
-    const base: CallState = { phase: "thinking", lines: [], emotion: "neutral", muted: false, level: 0, error: "" };
+    const base: CallState = { ...INITIAL_CALL, phase: "thinking" };
     expect(callMood(base)).toBe("thinking");
     expect(callMood({ ...base, phase: "speaking", emotion: "happy" })).toBe("happy");
     expect(callMood({ ...base, phase: "speaking", emotion: "celebrate" })).toBe("happy");
     expect(callMood({ ...base, phase: "speaking", emotion: "furious" })).toBe("working");
     expect(callMood({ ...base, phase: "speaking", emotion: "cry" })).toBe("idle");
     expect(callMood({ ...base, phase: "listening", emotion: "love" })).toBe("idle");
+    expect(callMood({ ...base, phase: "lost" })).toBe("error");
   });
 });
 
@@ -702,6 +704,241 @@ describe("browser devices", () => {
       expect(player.playing).toBe(false);
     } finally {
       globals.AudioContext = saved;
+    }
+  });
+});
+
+describe("timeline of a call", () => {
+  const beat = (id: number, line: number, seconds: number, kind: Beat["kind"] = "bot", spoken = "はい") =>
+    ({ id, line, seconds, kind, spoken, peaks: [0.1, 0.2, 0.3, 0.4] });
+  const beats = [beat(1, 1, 1, "you"), beat(2, 2, 0.8, "wait", ""), beat(3, 2, 2), beat(4, 2, 2)]
+    .reduce<readonly Beat[]>(append, []);
+
+  it("lays the stretches one after another with a breath between lines", () => {
+    expect(beats.map(({ at }) => at)).toEqual([0, 1.25, 2.05, 4.05]);
+    expect(endOf(beats)).toBeCloseTo(6.05);
+    expect(endOf([])).toBe(0);
+  });
+  it("finds what is heard at a moment and never a wait", () => {
+    expect([0, 1.5, 2.05, 9].map((time) => beatAt(beats, time)?.id)).toEqual([1, 1, 3, 4]);
+    expect(beatAt([], 1)).toBeUndefined();
+  });
+  it("tells how much of a subtitle has been said", () => {
+    const total = 4;
+    expect([1, 3.05, 4.05, 6.05].map((time) => progressAt(beats, 2, time, total))).toEqual([0, 0.25, 0.5, 1]);
+    expect(progressAt(beats, 9, 3, 0)).toBe(1);
+  });
+  it("cuts the stretch that was interrupted and forgets the rest", () => {
+    const cut = cutAt(beats, 3.05);
+    expect(cut.map(({ id }) => id)).toEqual([1, 2, 3]);
+    expect(cut[2]).toMatchObject({ seconds: expect.closeTo(1), peaks: [0.1, 0.2] });
+    expect(endOf(cut)).toBeCloseTo(3.05);
+  });
+  it("keeps the newest audio within its limit", () => {
+    const tape = createTape(5);
+    const wav = new Uint8Array(1);
+    for (const id of [1, 2, 3]) tape.keep(id, wav, 2);
+    expect([1, 2, 3].map((id) => tape.get(id) !== undefined)).toEqual([false, true, true]);
+    tape.keep(4, wav, 60);
+    expect(tape.get(4)).toBe(wav);
+    tape.erase();
+    expect(tape.get(4)).toBeUndefined();
+  });
+});
+
+describe("a call that can go back, go on and come back", () => {
+  interface Clip { text: string; from: number; started: () => void; finished: () => void }
+
+  function stage(deps: Partial<CallDeps> = {}) {
+    const decks: { clips: Clip[]; idle: () => void; stopped: number }[] = [];
+    let feed: (event: ChatStreamEvent) => void = () => {};
+    let finish: () => void = () => {};
+    const call = createCall({
+      openMicrophone: async () => ({ rate: RATE, level: 0, stop: () => {} }),
+      createPlayer(onIdle) {
+        const deck = { clips: [] as Clip[], idle: onIdle, stopped: 0 };
+        decks.push(deck);
+        return {
+          analyser: null,
+          get playing() { return deck.clips.length > 0; },
+          async enqueue(wav, cue) {
+            deck.clips.push({
+              text: new TextDecoder().decode(wav), from: cue?.from ?? 0,
+              started: cue?.started ?? (() => {}), finished: cue?.finished ?? (() => {})
+            });
+          },
+          stop() { deck.stopped++; deck.clips = []; },
+          close() {}
+        };
+      },
+      transcribe: async () => "hola",
+      speak: async (text) => new TextEncoder().encode(text),
+      async send(_text, onEvent) {
+        feed = onEvent;
+        await new Promise<void>((resolve) => { finish = resolve; });
+      },
+      onState: () => {},
+      ...deps
+    });
+    const say = (text: string) => feed({ type: "text_delta", text } as ChatStreamEvent);
+    const complete = () => { feed({ type: "turn_completed" } as ChatStreamEvent); finish(); };
+    const live = () => decks[0]?.clips ?? [];
+    const drain = () => { if (decks[0]) decks[0].clips = []; decks[0]?.idle(); };
+    return { call, decks, say, complete, live, drain };
+  }
+  const THREE = "[EMOTION]: happy\n[JP]: 一つ。二つ。三つ。\n[ES]: Uno. Dos. Tres.";
+
+  it("goes on from the sentence that was cut, with what arrived after the cut", async () => {
+    const { call, say, complete, live, drain } = stage();
+    await call.start();
+    void call.ask("cuenta");
+    await settle();
+    say("[EMOTION]: happy\n[JP]: 一つ。二つ。三");
+    await settle();
+    live()[0]?.started();
+    live()[0]?.finished();
+    live()[1]?.started();
+    expect(call.state.phase).toBe("speaking");
+    call.interrupt();
+    expect(call.state).toMatchObject({ phase: "listening", canCarryOn: true, playing: null });
+    say("つ。\n[ES]: Uno. Dos. Tres.");
+    complete();
+    await settle();
+    expect(live()).toEqual([]);
+    expect(call.state.lines.at(-1)?.text).toBe("Uno. Dos. Tres.");
+    call.carryOn();
+    expect(call.state).toMatchObject({ phase: "thinking", canCarryOn: false });
+    await settle();
+    expect(live().map(({ text }) => text)).toEqual(["二つ。", "三つ。"]);
+    drain();
+    expect(call.state.phase).toBe("listening");
+  });
+
+  it("offers nothing to go on with after a reply that was heard whole, and forgets it on a new turn", async () => {
+    const { call, say, complete, live, drain } = stage();
+    await call.start();
+    void call.ask("cuenta");
+    await settle();
+    say(THREE);
+    complete();
+    await settle();
+    for (const clip of live()) { clip.started(); clip.finished(); }
+    drain();
+    call.interrupt();
+    expect(call.state.canCarryOn).toBe(false);
+    void call.ask("otra");
+    await settle();
+    say("[JP]: 四つ。五");
+    await settle();
+    call.interrupt();
+    expect(call.state.canCarryOn).toBe(true);
+    void call.ask("y otra");
+    expect(call.state.canCarryOn).toBe(false);
+  });
+
+  it("replays from a moment, stops on request and leaves the microphone out meanwhile", async () => {
+    const { call, decks, say, complete, live, drain } = stage();
+    await call.start();
+    void call.ask("cuenta");
+    await settle();
+    say(THREE);
+    complete();
+    await settle();
+    for (const clip of live()) clip.started();
+    drain();
+    const [, , first, second] = call.state.beats;
+    if (!first || !second) throw new Error("Missing beats");
+    await call.replay(first.at + 0.1);
+    expect(call.state.replay?.from).toBeCloseTo(first.at + 0.1);
+    expect(decks[1]?.clips.map(({ text }) => text)).toEqual(["一つ。", "二つ。", "三つ。"]);
+    expect(decks[1]?.clips[0]?.from).toBeCloseTo(0.1);
+    decks[1]?.clips[1]?.started();
+    expect(call.state.replay?.from).toBeCloseTo(second.at);
+    call.stopReplay();
+    expect(call.state).toMatchObject({ replay: null, phase: "listening" });
+    await call.replay(first.at);
+    decks[1]?.idle();
+    expect(call.state.replay).toBeNull();
+  });
+
+  it("waits for the Mac and repeats what never reached it, but not a reply that had begun", async () => {
+    const offline = new TypeError("offline");
+    const reconnect = vi.fn(async () => {});
+    const send = vi.fn<CallDeps["send"]>().mockRejectedValueOnce(offline).mockResolvedValue(undefined);
+    const phases: string[] = [];
+    const { call } = stage({ send, reconnect, isOffline: (error) => error === offline, onState: ({ phase }) => phases.push(phase) });
+    await call.start();
+    await call.ask("hola");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(phases).toContain("lost");
+    expect(call.state).toMatchObject({ phase: "listening", error: "" });
+    send.mockImplementationOnce(async (_text, onEvent) => {
+      onEvent({ type: "turn_started" } as ChatStreamEvent);
+      throw offline;
+    });
+    await call.ask("otra");
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(call.state.error).toBe("offline");
+  });
+
+  it("does not repeat anything when the call ends while it waits for the Mac", async () => {
+    const offline = new TypeError("offline");
+    let back: () => void = () => {};
+    const send = vi.fn<CallDeps["send"]>().mockRejectedValue(offline);
+    const { call } = stage({ send, isOffline: () => true, reconnect: () => new Promise((resolve) => { back = resolve; }) });
+    await call.start();
+    const asked = call.ask("hola");
+    await settle();
+    expect(call.state.phase).toBe("lost");
+    call.end();
+    back();
+    await asked;
+    expect(send).toHaveBeenCalledOnce();
+    expect(call.state).toMatchObject({ phase: "ended", error: "" });
+    vi.useFakeTimers();
+    try {
+      const closing = new AbortController();
+      let answer: (value: unknown) => void = () => {};
+      const waiting = waitForMac(() => new Promise((resolve) => { answer = resolve; }), closing.signal);
+      const outcome = expect(waiting).rejects.toThrow("Tu Mac no responde.");
+      await vi.advanceTimersByTimeAsync(1_600);
+      closing.abort();
+      answer({});
+      await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("plays only the last moment that was asked for", async () => {
+    const { call, decks, say, complete, live, drain } = stage();
+    await call.start();
+    void call.ask("cuenta");
+    await settle();
+    say(THREE);
+    complete();
+    await settle();
+    for (const clip of live()) clip.started();
+    drain();
+    const [, , first, , third] = call.state.beats;
+    if (!first || !third) throw new Error("Missing beats");
+    await Promise.all([call.replay(first.at), call.replay(third.at)]);
+    expect(decks[1]?.clips.map(({ text }) => text)).toEqual(["三つ。"]);
+  });
+
+  it("gives up when the Mac does not come back", async () => {
+    vi.useFakeTimers();
+    try {
+      const health = vi.fn().mockRejectedValue(new Error("no"));
+      const waiting = waitForMac(health, new AbortController().signal);
+      const outcome = expect(waiting).rejects.toThrow("Tu Mac no responde.");
+      await vi.advanceTimersByTimeAsync(61_500);
+      await outcome;
+      const back = waitForMac(vi.fn().mockRejectedValueOnce(new Error("no")).mockResolvedValue({}), new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await expect(back).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -70,8 +70,8 @@ import { access, iosKeychain, pairingOrigin, restoreDevice } from "./access.js";
 import { connections, governed } from "./governed.js";
 import { INITIAL_CLIENT_SHELL } from "./index.js";
 
-export const tokenPrompt = "Enter your Daemon Bearer Token in Settings to manage governed features";
-export const rateLimit = "429 · Automation run rate limit exceeded. This run will not be retried.";
+export const tokenPrompt = "Escribe la clave (token) de tu Mac en Ajustes para usar esto";
+export const rateLimit = "Demasiadas rutinas seguidas. Esta no se volverá a intentar.";
 
 export interface Connection {
   url: string;
@@ -109,7 +109,7 @@ export function daemonOrigin(value: string) {
       (url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname))
     )
   ) {
-    throw new Error("Enter an HTTPS daemon origin or a local loopback URL without a path or credentials.");
+    throw new Error("Escribe la dirección HTTPS de tu Mac, o una local, sin ruta ni claves.");
   }
   return url.origin;
 }
@@ -158,17 +158,17 @@ async function errorMessage(response: Response, token: string) {
     Array.isArray(issues) && issues.every((issue) => typeof issue === "string") ? issues.join("; ") : "";
   const message = detail ? error.message + " " + detail : error.message;
   const safe = token ? message.replaceAll(token, "[redacted]") : message;
-  return response.status === 429 ? "429 · " + safe + " · This run will not be retried." : safe;
+  return response.status === 429 ? "429 · " + safe + " · No se volverá a intentar." : safe;
 }
 
 function segment(value: string) {
-  if (value === "." || value === "..") throw new Error("Choose a different identifier.");
+  if (value === "." || value === "..") throw new Error("Elige otro identificador.");
   return encodeURIComponent(value);
 }
 
 function field(value: unknown, key: string): unknown {
   if (value && typeof value === "object" && key in value) return Reflect.get(value, key);
-  throw new Error("Incomplete daemon response. Check the daemon version.");
+  throw new Error("Tu Mac ha contestado a medias. Revisa que esté actualizado.");
 }
 
 function isManagedLoopbackOrigin(value: unknown): value is string {
@@ -230,36 +230,36 @@ function parseScheduler(value: unknown) {
     !Number.isSafeInteger(totalTicks) ||
     totalTicks < 0
   )
-    throw new Error("Invalid scheduler status.");
+    throw new Error("No se entiende el estado del reloj de rutinas.");
   return { enabled, intervalMs, totalTicks, lastTickAtIso };
 }
 
 export type Scheduler = ReturnType<typeof parseScheduler>;
 
 function parseHealth(value: unknown, paired = false) {
-  if (field(value, "status") !== "ok") throw new Error("Daemon health check failed.");
+  if (field(value, "status") !== "ok") throw new Error("Tu Mac no responde como debería.");
   if (field(value, "authenticated") !== true)
     throw new Error(
       paired
-        ? "Access expired or revoked. Forget this Mac and scan a new code."
-        : "Check the bearer token in Settings."
+        ? "El acceso ha caducado. Olvida este Mac y escanea otro código."
+        : "Revisa la clave (token) en Ajustes."
     );
   const providers = field(value, "providers");
-  if (!Array.isArray(providers)) throw new Error("Missing provider health.");
+  if (!Array.isArray(providers)) throw new Error("Falta el estado de los modelos.");
   const statuses = providers.map((item: unknown): ProviderHealthStatus => {
     const provider = SubscriptionProviderSchema.parse(field(item, "provider"));
     const available = field(item, "available");
     const detail = field(item, "detail");
     const binaryOrSdk = field(item, "binaryOrSdk");
     if (typeof available !== "boolean" || typeof detail !== "string" || typeof binaryOrSdk !== "string")
-      throw new Error("Invalid provider health.");
+      throw new Error("No se entiende el estado de los modelos.");
     return { provider, available, detail, binaryOrSdk };
   });
   return { providers: statuses, scheduler: parseScheduler(value) };
 }
 
 const streamTimeout = 45_000;
-const interrupted = "Turn interrupted. Reload the session before retrying.";
+const interrupted = "Se ha cortado. Vuelve a cargar el chat antes de repetir.";
 
 function deadline(ms: number, ...sources: (AbortSignal | undefined)[]) {
   const controller = new AbortController();
@@ -273,7 +273,7 @@ function deadline(ms: number, ...sources: (AbortSignal | undefined)[]) {
   function reset() {
     clearTimeout(timer);
     timer = setTimeout(
-      () => controller.abort(new Error(ms === streamTimeout ? interrupted : "Request timed out.")),
+      () => controller.abort(new Error(ms === streamTimeout ? interrupted : "Tu Mac tarda demasiado en contestar.")),
       ms
     );
   }
@@ -304,7 +304,7 @@ export async function readEvents(
     if (text.startsWith("data:")) lines.push(text.slice(5).replace(/^ /, ""));
     if (text === "" && lines.length) {
       const parsed = ChatStreamEventSchema.safeParse(JSON.parse(lines.join("\n")));
-      if (!parsed.success) throw new Error("Invalid event from daemon.");
+      if (!parsed.success) throw new Error("Tu Mac ha mandado algo que no se entiende.");
       lines = [];
       emit(parsed.data);
     }
@@ -362,21 +362,21 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       });
       if (!response.ok) {
         const message: Record<number, string> = {
-          400: "Check the submitted values.",
+          400: "Revisa los datos.",
           429: rateLimit,
-          503: "Service unavailable. Check the runtime in Computer.",
-          403: "Permission denied. Check the origin and approval owner.",
-          404: "Record unavailable. Refresh the connection.",
-          409: "The session is busy or this record changed. Refresh and retry.",
-          413: "Message too long. Send a shorter message."
+          503: "Ahora no está disponible. Míralo en Ajustes → Ordenador.",
+          403: "No tienes permiso para esto.",
+          404: "Eso ya no está. Vuelve a cargar.",
+          409: "El chat está ocupado o algo ha cambiado. Vuelve a cargar y prueba otra vez.",
+          413: "El mensaje es muy largo. Acórtalo."
         };
         if (connection.paired && response.status === 401)
-          throw new DaemonError("Access expired or revoked. Forget this Mac and scan a new code.", 401);
+          throw new DaemonError("El acceso ha caducado. Olvida este Mac y escanea otro código.", 401);
         if (path.startsWith("google") || path.startsWith("pairing")) {
           if (response.status === 401 || response.status === 403)
-            throw new DaemonError("Access denied. Check the Mac connection or start a new pairing.", response.status);
-          if (response.status === 429) throw new DaemonError("Too many attempts. Please wait and try again.");
-          throw new DaemonError(message[response.status] ?? "Request failed. Check the Mac and try again.");
+            throw new DaemonError("Acceso denegado. Revisa la conexión con tu Mac o empareja otra vez.", response.status);
+          if (response.status === 429) throw new DaemonError("Demasiados intentos. Espera un poco.");
+          throw new DaemonError(message[response.status] ?? "No ha funcionado. Revisa tu Mac y prueba otra vez.");
         }
         const detail = await errorMessage(response, token);
         const credential =
@@ -392,7 +392,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
             ? detail?.replaceAll(credential, "[redacted]")
             : detail;
         throw new DaemonError(
-          safeDetail ?? message[response.status] ?? "Daemon request failed (" + response.status + ").", response.status
+          safeDetail ?? message[response.status] ?? "Tu Mac ha dado un error (" + response.status + ").", response.status
         );
       }
       return await consume(response, timeout);
@@ -411,7 +411,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
   ) {
     return async (response: Response, timeout: ReturnType<typeof deadline>) => {
       if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream"))
-        throw new Error("Expected an event stream from the daemon.");
+        throw new Error("Tu Mac no ha contestado como se esperaba.");
       let turn = resume?.turnId;
       let speaker = resume?.botId;
       let next: string | undefined;
@@ -420,7 +420,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
       let failed = false;
       const seen = new Set(turn ? [turn] : []);
       const unexpected = () => {
-        throw new Error("Unexpected turn event.");
+        throw new Error("La respuesta ha llegado desordenada.");
       };
       await readEvents(
         response.body,
@@ -585,7 +585,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
     deleteFile: async (id: string) => {
       const result = await json("files/" + segment(id), "DELETE");
       if (field(result, "deleted") !== true || field(result, "id") !== id)
-        throw new Error("Could not confirm file deletion. Refresh Files.");
+        throw new Error("No sé si se ha borrado. Actualiza Archivos.");
     },
     attachment: (id: string) => request("attachments/" + segment(id), (response) => response.blob()),
     shortcutTemplate: async () => shortcutTemplate.parse(await json("inbox/shortcut-template")),
@@ -668,7 +668,7 @@ export function daemonClient(connection: Connection, signal?: AbortSignal, trans
     approvals: async () =>
       PendingApprovalRecordSchema.array().parse(field(await json("approvals?status=pending"), "approvals")),
     async decide(record: PendingApprovalRecord, action: ApprovalUserAction) {
-      if (!canDecide(record, action)) throw new Error("This approval action is unavailable.");
+      if (!canDecide(record, action)) throw new Error("Ahora no puedes decidir esto.");
       return PendingApprovalRecordSchema.parse(
         await json(
           "approvals/" + segment(record.id) + "/decide",

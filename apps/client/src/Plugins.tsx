@@ -27,21 +27,22 @@ import {
 
 import { PasswordField, takePassword } from "./Credentials.js";
 import { Catalog, Discover } from "./Catalog.js";
+import { say } from "./labels.js";
 export { PasswordField, takePassword } from "./Credentials.js";
 
-const tabs = ["Catalog", "MCP Servers", "Vault", "Hooks"] as const;
+const tabs = ["Catálogo", "Servidores", "Claves", "Hooks"] as const;
 export function Plugins(props: ToolProps) {
   return <Catalog {...props} />;
 }
 
 export function AdvancedPlugins(props: ToolProps) {
-  const [tab, select] = useState<(typeof tabs)[number]>("Catalog");
+  const [tab, select] = useState<(typeof tabs)[number]>("Catálogo");
   return (
     <div className="stack plugins-view">
       <Tabs items={tabs} active={tab} select={select} />
-      {tab === "Catalog" ? (
-        <Catalog {...props} manage={() => select("MCP Servers")} />
-      ) : tab === "Vault" ? (
+      {tab === "Catálogo" ? (
+        <Catalog {...props} manage={() => select("Servidores")} />
+      ) : tab === "Claves" ? (
         <Vault {...props} />
       ) : tab === "Hooks" ? (
         <Hooks {...props} />
@@ -55,9 +56,9 @@ export function AdvancedPlugins(props: ToolProps) {
 function SecretEditor({ run, id }: { run: Actions["run"]; id?: string }) {
   return (
     <Editor
-      title={id ? "Rotate" : "Add Secret Card"}
+      title={id ? "Cambiar" : "Guardar una clave"}
       primary={!id}
-      save={id ? "Rotate" : "Add secret"}
+      save={id ? "Cambiar" : "Guardar"}
       submit={(data, form) => {
         const input = form.querySelector('input[type="password"]');
         if (!(input instanceof HTMLInputElement)) return Promise.resolve(false);
@@ -78,19 +79,19 @@ function SecretEditor({ run, id }: { run: Actions["run"]; id?: string }) {
       {!id && (
         <>
           <label>
-            Name
+            Nombre
             <input name="name" required maxLength={128} />
           </label>
           <label>
-            Allowed hosts
+            Sitios permitidos
             <input name="hosts" placeholder="api.example.org" required />
           </label>
           <label>
-            Injection header
+            Cabecera
             <input name="header" defaultValue="authorization" required />
           </label>
           <label>
-            Prefix, including trailing space
+            Lo que va delante, con su espacio
             <input name="prefix" defaultValue="Bearer " />
           </label>
         </>
@@ -107,22 +108,22 @@ export function Vault(props: ToolProps) {
         <>
           <div className="actions">
             <KeyRound />
-            <small>Write-only · Value never readable</small>
+            <small>Se guarda y no se puede volver a leer</small>
           </div>
-          {!props.w.api && <small>Use sample values only in Preview.</small>}
+          {!props.w.api && <small>Aquí usa solo claves inventadas: son datos de muestra.</small>}
           <SecretEditor run={run} />
           {items.map((item) => (
             <article className="card stack" key={item.id}>
               <div className="row wrap">
                 <h3>{item.name}</h3>
-                <span className="badge">Write-only · Value never readable</span>
+                <span className="badge">Se guarda y no se puede volver a leer</span>
               </div>
               <p>{item.allowedHosts.join(", ")}</p>
-              <small>Header · {item.injectionHeader}</small>
+              <small>Cabecera · {item.injectionHeader}</small>
               <small>
-                Rotated · {stamp(item.rotatedAtIso)}
+                Cambiada: {stamp(item.rotatedAtIso)}
                 <br />
-                Last used · {stamp(item.lastUsedAtIso)}
+                Último uso: {stamp(item.lastUsedAtIso)}
               </small>
               <div className="actions wrap">
                 <SecretEditor id={item.id} run={run} />
@@ -143,7 +144,7 @@ export function Hooks(props: ToolProps) {
         <>
           <Editor
             primary
-            title="Create hook"
+            title="Nuevo hook"
             submit={(data) =>
               run(async (api) => {
                 const response = await api.createHook({
@@ -161,15 +162,15 @@ export function Hooks(props: ToolProps) {
             }
           >
             <label>
-              Name
+              Nombre
               <input name="name" required maxLength={128} />
             </label>
             <label>
-              HTTPS endpoint
+              Dirección HTTPS
               <input name="url" type="url" placeholder="https://example.org/hook" required />
             </label>
             <label>
-              Stage
+              Momento
               <select name="stage">
                 {InferenceHookStageSchema.options.map((s) => (
                   <option key={s}>{s}</option>
@@ -177,26 +178,26 @@ export function Hooks(props: ToolProps) {
               </select>
             </label>
             <label>
-              Failure policy
+              Si falla
               <select name="policy">
-                <option value="fail_closed">Fail-Closed</option>
-                <option value="fail_open">Fail-Open</option>
+                <option value="fail_closed">No deja pasar</option>
+                <option value="fail_open">Deja pasar</option>
               </select>
             </label>
             <label>
-              Timeout (ms)
+              Espera máxima (ms)
               <input name="timeout" type="number" defaultValue={3000} min={2000} max={5000} required />
             </label>
             <label>
-              Failures to open circuit
+              Fallos para desconectarlo
               <input name="threshold" type="number" defaultValue={3} min={1} max={100} required />
             </label>
             <label>
-              Cooldown (seconds)
+              Descanso (segundos)
               <input name="cooldown" type="number" defaultValue={60} min={1} max={86400} required />
             </label>
             <label className="switch">
-              Shadow mode (logs only, does not block)
+              En pruebas: apunta, pero no bloquea
               <input type="checkbox" name="shadow" />
             </label>
           </Editor>
@@ -204,43 +205,42 @@ export function Hooks(props: ToolProps) {
             <article className="card stack" key={h.id}>
               <div className="row wrap">
                 <h3>{h.name}</h3>
-                <span className="badge">{h.stage}</span>
+                <span className="badge">{say(h.stage)}</span>
               </div>
               <small>{h.endpointUrl}</small>
               <div className="actions wrap">
                 <span className="badge">
-                  {h.failurePolicy === "fail_closed" ? "Fail-Closed" : "Fail-Open"}
+                  {h.failurePolicy === "fail_closed" ? "No deja pasar" : "Deja pasar"}
                 </span>
                 <span className={h.circuitOpenedAtIso ? "badge warn" : "badge"}>
-                  Circuit {h.circuitOpenedAtIso ? "open" : "closed"} · {h.consecutiveFailures}/
-                  {h.failureThreshold}
+                  {h.circuitOpenedAtIso ? "En pausa por fallos" : "Funciona"} · {h.consecutiveFailures} de {h.failureThreshold} fallos
                 </span>
                 <span className={"badge " + (h.lastProbeStatus === "healthy" ? "good" : "")}>
-                  {h.lastProbeStatus ?? "Not probed"}{" "}
+                  {h.lastProbeStatus ? say(h.lastProbeStatus) : "Sin probar"}{" "}
                   {h.lastProbeLatencyMs !== undefined && "· " + h.lastProbeLatencyMs + " ms"}
                 </span>
               </div>
               <Toggle
-                label="Enabled"
+                label="Encendida"
                 checked={h.enabled}
                 change={(enabled) => run((api) => api.patchHook(h.id, { enabled }))}
               />
               <Toggle
-                label="Shadow mode (logs only, does not block)"
+                label="En pruebas: apunta, pero no bloquea"
                 checked={h.shadowMode}
                 change={(shadowMode) => run((api) => api.patchHook(h.id, { shadowMode }))}
               />
               <Toggle
-                label="Kill Switch"
+                label="Apagado de emergencia"
                 checked={h.killSwitch}
                 change={(killSwitch) => run((api) => api.patchHook(h.id, { killSwitch }))}
               />
               <div className="actions wrap">
                 <button className="pill" onClick={() => run((api) => api.probeHook(h.id))}>
-                  Probe
+                  Probar
                 </button>
                 <Confirm
-                  label="Rotate secret"
+                  label="Cambiar la clave"
                   onConfirm={() => run(async (api) => reveal((await api.rotateHook(h.id)).signingSecret))}
                 />
                 <Confirm onConfirm={() => run((api) => api.deleteHook(h.id))} />
@@ -253,7 +253,7 @@ export function Hooks(props: ToolProps) {
   );
 }
 
-const toolLabels = { read: "Read-only", write: "Write", destructive: "Destructive" };
+const toolLabels = { read: "Solo mira", write: "Escribe", destructive: "Puede borrar" };
 
 function ServerEditor({
   secrets,
@@ -267,7 +267,7 @@ function ServerEditor({
   const [stdio, choose] = useState(server?.transport === "stdio");
   return (
     <Editor
-      title={server ? "Edit server" : "Add server"}
+      title={server ? "Cambiar servidor" : "Añadir servidor"}
       primary={!server}
       submit={(data) =>
         run((api) => {
@@ -310,44 +310,44 @@ function ServerEditor({
       }
     >
       <label>
-        Name
+        Nombre
         <input required name="name" defaultValue={server?.name} />
       </label>
       {!server && (
         <label>
-          Transport
+          Conexión
           <select
             value={stdio ? "stdio" : "streamable_http"}
             onChange={(e) => choose(e.target.value === "stdio")}
           >
-            <option>streamable_http</option>
-            <option>stdio</option>
+            <option value="streamable_http">Por internet (streamable_http)</option>
+            <option value="stdio">Un programa del Mac (stdio)</option>
           </select>
         </label>
       )}
       {stdio ? (
         <>
           <label>
-            Command
+            Orden
             <input required name="command" defaultValue={server?.command} />
           </label>
           <label>
-            Arguments · one per line
+            Datos, uno por línea
             <textarea name="argv" defaultValue={server?.args?.join("\n")} />
           </label>
           <label className="switch">
-            Allow unrestricted local network access
+            Dejarle salir a internet sin límite
             <input type="checkbox" required name="policy" value="allow_all" />
           </label>
         </>
       ) : (
         <>
           <label>
-            HTTPS endpoint
+            Dirección HTTPS
             <input name="url" type="url" required defaultValue={server?.endpointUrl} />
           </label>
           <label>
-            Network policy
+            Salida a internet
             <select name="policy" defaultValue={server?.networkPolicy ?? "deny_all"}>
               {McpNetworkPolicySchema.options.map((n) => (
                 <option key={n}>{n}</option>
@@ -355,13 +355,13 @@ function ServerEditor({
             </select>
           </label>
           <label>
-            Allowed hosts · allowlist only
+            Sitios permitidos
             <input name="hosts" defaultValue={server?.allowedHosts.join(", ")} />
           </label>
           <label>
-            Vault secret
+            Clave guardada
             <select name="secret" defaultValue={server?.vaultSecretId ?? ""}>
-              <option value="">None</option>
+              <option value="">Ninguna</option>
               {secrets.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -380,17 +380,17 @@ function ToolFields({ server }: { server: McpServerRecord | undefined }) {
   const [count, set] = useState(server?.tools.length || 1);
   return (
     <>
-      <small>Declare each tool’s access. Leave its name blank to remove it.</small>
+      <small>Di qué puede hacer cada herramienta. Deja el nombre vacío para quitarla.</small>
       {Array.from({ length: count }, (_, i) => {
         const tool = server?.tools[i];
         return (
           <div className="field-pair" key={i}>
             <label>
-              Tool name
+              Nombre de la herramienta
               <input name="tool" defaultValue={tool?.name} />
             </label>
             <label>
-              Access
+              Qué puede hacer
               <select name="class" defaultValue={tool ? classifyMcpTool(tool) : "destructive"}>
                 {Object.entries(toolLabels).map(([v, l]) => (
                   <option key={v} value={v}>
@@ -403,7 +403,7 @@ function ToolFields({ server }: { server: McpServerRecord | undefined }) {
         );
       })}
       <button className="pill" type="button" onClick={() => set(count + 1)}>
-        Add tool
+        Añadir herramienta
       </button>
     </>
   );
@@ -420,8 +420,8 @@ function TestTool({
     <div className="stack">
       {test?.outcome.status !== "approval_required" && (
         <Editor
-          title="Test tool"
-          save="Invoke"
+          title="Probar herramienta"
+          save="Usar"
           submit={(data) =>
             run(async (api) => {
               const values = args(data);
@@ -439,10 +439,10 @@ function TestTool({
           }
         >
           <small>
-            This calls {toolName} as {w.bot.name}. Writes can change external data.
+            Esto usa {toolName} como {w.bot.name}. Si escribe, puede cambiar datos de verdad.
           </small>
           <label>
-            Arguments (JSON)
+            Datos (JSON)
             <textarea name="args" defaultValue="{}" />
           </label>
         </Editor>
@@ -475,12 +475,12 @@ function Servers(props: ToolProps) {
               <small>
                 {s.endpointUrl ?? s.command}
                 <br />
-                {s.networkPolicy} · {s.allowedHosts.join(", ") || "No host list"}
+                {s.networkPolicy} · {s.allowedHosts.join(", ") || "Sin lista de sitios"}
                 <br />
-                Vault · {secrets.find((v) => v.id === s.vaultSecretId)?.name ?? s.vaultSecretId ?? "None"}
+                Clave · {secrets.find((v) => v.id === s.vaultSecretId)?.name ?? s.vaultSecretId ?? "Ninguna"}
               </small>
               <Toggle
-                label="Enabled"
+                label="Encendida"
                 checked={s.enabled}
                 change={(enabled) => run((api) => api.patchServer(s.id, { enabled }))}
               />

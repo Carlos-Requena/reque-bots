@@ -60,7 +60,7 @@ function renderTokens(tokens: Token[]) {
         else if (token.tag === "a") nodes.push(<ChatLink key={key} href={String(token.attrGet("href") ?? "")}>{children}</ChatLink>);
         else if (token.tag === "ol") nodes.push(<ol key={key} start={Number(token.attrGet("start") ?? 1)}>{children}</ol>);
         else if (token.tag === "table") nodes.push(
-          <div className="chat-table" key={key} tabIndex={0} role="region" aria-label="Table">
+          <div className="chat-table" key={key} tabIndex={0} role="region" aria-label="Tabla">
             <table>{children}</table>
           </div>
         );

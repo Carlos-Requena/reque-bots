@@ -5,13 +5,13 @@ import type { Workspace } from "./useWorkspace.js";
 import { useDictation } from "./voice/useVoice.js";
 
 export async function voiceHint(api: Pick<NonNullable<Workspace["api"]>, "voiceStatus"> | null, call: boolean) {
-  if (!api) return "Connect to your Mac in Settings to use voice.";
+  if (!api) return "Conecta tu Mac en Ajustes para usar la voz.";
   const status = await api.voiceStatus().catch(() => null);
-  if (!status) return "Check the connection to your Mac and try again.";
+  if (!status) return "Revisa la conexión con tu Mac y prueba otra vez.";
   const missing = [];
   if (!status.transcription.ready) missing.push("Whisper");
   if (call && !status.speech.ready) missing.push("VOICEVOX");
-  return missing.length ? "Set up " + missing.join(" and ") + " on your Mac to use " + (call ? "calls." : "dictation.") : "";
+  return missing.length ? "Prepara " + missing.join(" y ") + " en tu Mac para " + (call ? "llamar." : "dictar.") : "";
 }
 
 export function VoiceMeter({ level }: { level: number }) {
@@ -70,8 +70,8 @@ export function Dictation({
     if (mic.recording) {
       const text = await mic.stop();
       if (!alive.current) return;
-      if (!text) setHint("No speech detected. Try again.");
-      else if (!insert(text)) setHint("Your draft is too long. Shorten it and try again.");
+      if (!text) setHint("No te he oído. Prueba otra vez.");
+      else if (!insert(text)) setHint("El mensaje es muy largo. Acórtalo y prueba otra vez.");
       onActive(false);
       return;
     }
@@ -95,17 +95,17 @@ export function Dictation({
     if (inert) dismiss(true);
   }, [inert]);
   const pending = opening || mic.transcribing;
-  const label = opening ? "Opening microphone…" : mic.transcribing ? "Transcribing…" :
-    mic.recording ? "Stop dictation" : "Dictate message";
+  const label = opening ? "Abriendo el micrófono" : mic.transcribing ? "Pasándolo a texto" :
+    mic.recording ? "Terminar el dictado" : "Dictar";
   const issue = !dismissed && !pending && !mic.recording && (mic.error || hint);
   return (
     <>
       {(mic.recording || pending || issue) && (
         <div className="dictation-status">
           {mic.recording && <RecordingMeter mic={mic} />}
-          <span role={issue ? "alert" : "status"}>{issue || (mic.recording ? "Recording" : label)}</span>
+          <span role={issue ? "alert" : "status"}>{issue || (mic.recording ? "Grabando" : label)}</span>
           {!pending && (
-            <button type="button" className="icon" aria-label={issue ? "Dismiss" : "Cancel dictation"}
+            <button type="button" className="icon" aria-label={issue ? "Descartar" : "Cancelar el dictado"}
               onClick={() => {
                 if (mic.recording) mic.cancel();
                 onActive(false);

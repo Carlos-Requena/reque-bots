@@ -8,17 +8,17 @@ const code = "flowchart LR\n  A(Review) --> B(Publish)";
 describe("MermaidViewer", () => {
   it("server-renders the card, caption and toolbar without accessing the DOM", () => {
     const html = renderToStaticMarkup(<MermaidViewer title="Release" code={code} caption="Friday" />);
-    for (const text of ["Release", "Flowchart", "Diagram", "Source", "100%", "Fit", "Copy", "Export SVG", "Expand", "Friday"])
+    for (const text of ["Release", "Flujo", "Diagrama", "De dónde", "100%", "Ajustar", "Copiar", "Descargar SVG", "Ampliar", "Friday"])
       expect(html).toContain(text);
-    expect(html).toContain("Drawing diagram");
-    expect(html).toMatch(/class="diagram-expand"[^>]*aria-haspopup="dialog"[^>]*><svg.*?<\/svg><span>Expand<\/span><\/button>/s);
+    expect(html).toContain("Dibujando");
+    expect(html).toMatch(/class="diagram-expand"[^>]*aria-haspopup="dialog"[^>]*><svg.*?<\/svg><span>Ampliar<\/span><\/button>/s);
     expect(html).toMatch(/diagram-bar.*diagram-heading.*diagram-tools.*diagram-canvas.*diagram-zoom/s);
   });
   it("displays rejected source as inert text", () => {
     const html = renderToStaticMarkup(<MermaidViewer code={code + "\n<script>alert(1)</script>"} />);
     expect(html).toContain("diagram-warning");
     expect(html).toContain("&lt;script&gt;");
-    expect(html).not.toMatch(/<script|Export SVG|Drawing diagram/);
+    expect(html).not.toMatch(/<script|Descargar SVG|Dibujando/);
   });
   it.each([false, true])("renders a real strict diagram in dark mode = %s", async (dark) => {
     const svg = decodeURIComponent(await renderDiagram(code, dark));

@@ -8,13 +8,13 @@ export function governed(json: JsonRequest, segment: (id: string) => string) {
   }
   async function list<T>(path: string, key: string, schema: { parse: (raw: unknown) => T }) {
     const data = await json(path);
-    if (!data || typeof data !== "object") throw new Error("Missing daemon records.");
+    if (!data || typeof data !== "object") throw new Error("Faltan datos de tu Mac.");
     return schema.parse(Reflect.get(data, key));
   }
   async function remove(path: string) {
     const result = await json(path, "DELETE");
     if (!result || typeof result !== "object" || !("deleted" in result) || result.deleted !== true)
-      throw new Error("Deletion was not confirmed.");
+      throw new Error("No sé si se ha borrado.");
   }
   const zone = (id: string) => item("sandboxes", id);
   const server = (id: string) => item("mcp/servers", id);
@@ -150,7 +150,7 @@ export function connections(json: JsonRequest, segment: (id: string) => string) 
     endpoints: async () => {
       const result = await json("provider-endpoints");
       if (!result || typeof result !== "object" || !("endpoints" in result))
-        throw new Error("Missing provider endpoints.");
+        throw new Error("Faltan los modelos guardados.");
       return S.ProviderEndpointRecordSchema.array().parse(result.endpoints);
     },
     createEndpoint: async (input: S.CreateProviderEndpointRequest) =>
@@ -164,7 +164,7 @@ export function connections(json: JsonRequest, segment: (id: string) => string) 
     deleteEndpoint: async (id: string) => {
       const result = await json(endpoint(id), "DELETE");
       if (!result || typeof result !== "object" || !("deleted" in result) || result.deleted !== true)
-        throw new Error("Deletion was not confirmed.");
+        throw new Error("No sé si se ha borrado.");
     },
     testEndpoint: async (id: string) =>
       S.ProviderEndpointTestResultSchema.parse(await json(endpoint(id) + "/test", "POST")),
@@ -177,11 +177,11 @@ export function connections(json: JsonRequest, segment: (id: string) => string) 
         !Array.isArray(result.integrations) ||
         !("allowStdioMcpServers" in result)
       )
-        throw new Error("Missing integration catalog.");
+        throw new Error("Falta la lista de apps.");
       const entries: S.IntegrationCatalogView[] = [];
       for (const raw of result.integrations as unknown[]) {
         if (!raw || typeof raw !== "object" || !("id" in raw) || !("installedServerIds" in raw))
-          throw new Error("Invalid catalog entry.");
+          throw new Error("Una app de la lista no se entiende.");
         const template = S.INTEGRATION_CATALOG.find((item) => item.id === raw.id);
         if (template)
           entries.push({
