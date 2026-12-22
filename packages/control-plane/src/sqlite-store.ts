@@ -840,6 +840,15 @@ CREATE TABLE IF NOT EXISTS expense_settings (
 ) STRICT;
 `;
 
+const EXPENSE_PAIRS_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS expense_distinct_pairs (
+  own_id TEXT NOT NULL REFERENCES expenses(id) ON DELETE CASCADE,
+  imported_id TEXT NOT NULL REFERENCES expenses(id) ON DELETE CASCADE,
+  PRIMARY KEY (own_id, imported_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS expenses_by_amount ON expenses (currency, amount_cents, spent_on);
+`;
+
 /** One step per schema version. Released steps never change; add a new one instead. */
 export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applySql(INITIAL_SCHEMA_SQL),
@@ -856,7 +865,8 @@ export const MIGRATIONS: readonly ((database: DatabaseSync) => void)[] = [
   applyDailyApp,
   applyClockRoutines,
   applyProposalStates,
-  applySql(EXPENSES_SCHEMA_SQL)
+  applySql(EXPENSES_SCHEMA_SQL),
+  applySql(EXPENSE_PAIRS_SCHEMA_SQL)
 ];
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -2067,9 +2077,36 @@ export class SqliteStore {
     this.run("DELETE FROM expenses WHERE id = ?", id);
   }
 
-  mergeExpenses(ownId: string, importedId: string, externalId: string): void {
+  mergeExpenses(own: ExpenseRecord, importedId: string, externalId: string): void {
     this.run("DELETE FROM expenses WHERE id = ?", importedId);
-    this.linkExpense(ownId, externalId);
+    this.updateExpense(own);
+    this.linkExpense(own.id, externalId);
+  }
+
+  markDistinctExpenses(ownId: string, importedId: string): void {
+    this.run(
+      "INSERT OR IGNORE INTO expense_distinct_pairs (own_id, imported_id) VALUES (?, ?)",
+      ownId,
+      importedId
+    );
+  }
+
+  listExpensePairs(days: number, newest: number): readonly { ownId: string; importedId: string }[] {
+    return this.rows(
+      `SELECT own.id AS own_id, imported.id AS imported_id
+       FROM (SELECT * FROM expenses WHERE external_id IS NULL ORDER BY spent_on DESC, seq DESC LIMIT ?) AS own
+       JOIN expenses AS imported ON imported.currency = own.currency
+         AND imported.amount_cents = own.amount_cents
+         AND imported.spent_on BETWEEN date(own.spent_on, ?) AND date(own.spent_on, ?)
+         AND imported.external_id IS NOT NULL AND imported.source = 'revolut'
+       WHERE NOT EXISTS (SELECT 1 FROM expense_distinct_pairs AS pair
+         WHERE pair.own_id = own.id AND pair.imported_id = imported.id)
+       ORDER BY own.spent_on DESC, own.seq DESC,
+         ABS(julianday(own.spent_on) - julianday(imported.spent_on)), imported.seq`,
+      newest,
+      `-${days} days`,
+      `+${days} days`
+    ).map((row) => ({ ownId: String(row["own_id"]), importedId: String(row["imported_id"]) }));
   }
 
   listExpenses({ from, to }: { readonly from: string; readonly to: string }): readonly StoredExpense[] {

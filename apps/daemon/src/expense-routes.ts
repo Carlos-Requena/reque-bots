@@ -3,8 +3,8 @@ import {
   AddExpenseRequestSchema,
   ExpenseGoalsInputSchema,
   ImportExpensesRequestSchema,
-  MergeExpensesRequestSchema,
-  PatchExpenseSchema
+  PatchExpenseSchema,
+  SettleExpensePairRequestSchema
 } from "@requena-bots/shared";
 import { json, param, route, type Route } from "./routing.js";
 
@@ -50,8 +50,12 @@ export function createExpenseRoutes(controlPlane: DurableControlPlane): readonly
       )
     ),
     route("POST", "/api/expenses/board/restore", () => json(controlPlane.restoreExpenseBoard())),
-    route("POST", "/api/expenses/merge", async (context) =>
-      json(controlPlane.mergeExpenses(parseInput(MergeExpensesRequestSchema, await context.readBody())))
+    route("POST", "/api/expenses/pairs", async (context) =>
+      json(
+        controlPlane.settleExpensePair(
+          parseInput(SettleExpensePairRequestSchema, await context.readBody())
+        )
+      )
     ),
     route("POST", "/api/expenses/import", async (context) =>
       json(

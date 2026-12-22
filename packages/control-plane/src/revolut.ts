@@ -98,7 +98,7 @@ export function readCents(text: string): number | undefined {
 }
 
 function readMoment(text: string): { readonly date: string; readonly time: string } | undefined {
-  const time = /\b(\d{1,2}:\d{2})/.exec(text)?.[1]?.padStart(5, "0") ?? "";
+  const time = /(?:^|[\sT,])(\d{1,2}:\d{2})/.exec(text)?.[1]?.padStart(5, "0") ?? "";
   const [, year, month, day] = /^(\d{4})-(\d{2})-(\d{2})/.exec(text.trim()) ?? [];
   if (year !== undefined) {
     return { date: `${year}-${month}-${day}`, time };

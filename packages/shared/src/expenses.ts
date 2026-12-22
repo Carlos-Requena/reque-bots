@@ -59,7 +59,7 @@ export const AmountSchema = z
   .finite()
   .min(-MAX_AMOUNT)
   .max(MAX_AMOUNT)
-  .refine((value) => value !== 0, { message: "The amount cannot be zero." })
+  .refine((value) => Math.round(value * 100) !== 0, { message: "The amount cannot be zero." })
   .refine(hasCents, PRECISION);
 
 export const ExpenseSourceSchema = z.enum(["chat", "manual", "revolut"]);
@@ -123,7 +123,7 @@ export const PatchExpenseSchema = z
   });
 export type PatchExpense = z.infer<typeof PatchExpenseSchema>;
 
-const GoalSchema = z.number().finite().positive().max(MAX_AMOUNT).refine(hasCents, PRECISION);
+const GoalSchema = z.number().finite().min(0.01).max(MAX_AMOUNT).refine(hasCents, PRECISION);
 
 /** Monthly goals in units. `null` removes one. */
 export const ExpenseGoalsInputSchema = z
@@ -226,8 +226,14 @@ export const ExpenseSettingsSchema = z
 export type ExpenseSettings = z.output<typeof ExpenseSettingsSchema>;
 
 const SeriesPointSchema = z
-  .object({ key: z.string(), cents: CentsSchema, compareCents: CentsSchema.optional() })
+  .object({
+    key: z.string(),
+    cents: CentsSchema,
+    compareCents: CentsSchema.optional(),
+    refundCents: CentsSchema.positive().optional()
+  })
   .strict();
+/** One value of a chart. `refundCents` is what came back, which `cents` already takes off. */
 export type ExpensePoint = z.infer<typeof SeriesPointSchema>;
 
 /**
@@ -260,7 +266,16 @@ export const ExpenseWidgetDataSchema = z.discriminatedUnion("kind", [
 ]);
 export type ExpenseWidgetData = z.infer<typeof ExpenseWidgetDataSchema>;
 
-/** The board of one month with every number worked out. Amounts are cents of `currency`. */
+/** An imported payment and one logged by hand that may be the same. Only the owner can tell. */
+export const ExpensePairSchema = z
+  .object({ own: ExpenseRecordSchema, imported: ExpenseRecordSchema })
+  .strict();
+export type ExpensePair = z.infer<typeof ExpensePairSchema>;
+
+/**
+ * The board of one month with every number worked out. Amounts are cents of `currency`. `similar` holds the
+ * next pairs that wait for the owner, of any month.
+ */
 export const ExpenseViewSchema = z
   .object({
     currency: CurrencySchema,
@@ -271,6 +286,7 @@ export const ExpenseViewSchema = z
     board: ExpenseBoardSchema,
     canRestoreBoard: z.boolean(),
     data: z.record(ExpenseWidgetDataSchema),
+    similar: z.array(ExpensePairSchema).max(MAX_LISTED_EXPENSES),
     firstMonth: ExpenseMonthSchema.optional()
   })
   .strict();
@@ -284,8 +300,8 @@ export type ImportExpensesRequest = z.infer<typeof ImportExpensesRequestSchema>;
 /**
  * What an import did. `matched` counts the payments that the owner had already logged by hand, `ignored`
  * what is not spending, such as top-ups, exchanges, and declined payments, and `unreadable` the rows with
- * an impossible day or amount. `similar` pairs an imported payment with one logged by hand that may be the
- * same: only the owner can tell.
+ * an impossible day or amount. `similar` counts the added ones that wait for the owner in the panel, because
+ * they look like a payment logged by hand.
  */
 export const ExpenseImportResultSchema = z
   .object({
@@ -294,9 +310,7 @@ export const ExpenseImportResultSchema = z
     matched: z.number().int().nonnegative(),
     ignored: z.number().int().nonnegative(),
     unreadable: z.number().int().nonnegative(),
-    similar: z
-      .array(z.object({ own: ExpenseRecordSchema, imported: ExpenseRecordSchema }).strict())
-      .max(MAX_LISTED_EXPENSES),
+    similar: z.number().int().nonnegative(),
     addedCents: CentsSchema,
     currency: CurrencySchema,
     from: ExpenseDateSchema.optional(),
@@ -305,9 +319,11 @@ export const ExpenseImportResultSchema = z
   .strict();
 export type ExpenseImportResult = z.infer<typeof ExpenseImportResultSchema>;
 
-/** Joins a payment logged by hand and an imported one that are the same. The one by hand stays. */
-export const MergeExpensesRequestSchema = z.object({ ownId: IdSchema, importedId: IdSchema }).strict();
-export type MergeExpensesRequest = z.infer<typeof MergeExpensesRequestSchema>;
+/** What the owner says of a pair in `similar`: one payment, which joins both, or two. */
+export const SettleExpensePairRequestSchema = z
+  .object({ ownId: IdSchema, importedId: IdSchema, isSame: z.boolean() })
+  .strict();
+export type SettleExpensePairRequest = z.infer<typeof SettleExpensePairRequestSchema>;
 
 /** Logs payments of the owner. */
 export const AddExpensesActionSchema = z
@@ -317,7 +333,7 @@ export const AddExpensesActionSchema = z
     allowDuplicates: z.boolean().default(false)
   })
   .strict();
-/** Reads the ledger: where the month stands, one split of a period, and one page of the payments that match. */
+/** Reads the ledger: where the month stands, one split of a period, and the payments that match, 25 at a time. */
 export const QueryExpensesActionSchema = z
   .object({
     kind: z.literal("expense_query"),
@@ -326,7 +342,7 @@ export const QueryExpensesActionSchema = z
     by: ExpenseGroupSchema.default("category"),
     category: CategorySchema.optional(),
     search: plainText(80).optional(),
-    page: z.number().int().min(1).max(10_000).default(1)
+    after: IdSchema.optional()
   })
   .strict();
 /** Corrects one payment with `patch`, or deletes it with `isDeleted`, which the owner approves. */
@@ -386,7 +402,8 @@ export type ExpenseActionKind = (typeof EXPENSE_ACTION_KINDS)[number];
 
 /**
  * The JSON body of the `tool` message that every `expense_*` action stores. Every amount in it is in
- * cents. `items` holds the newest payments that match, or one page of them, and `omitted` counts the rest.
+ * cents. `items` holds the newest payments that match, and `omitted` counts the rest. A query goes on `after` the id in
+ * `next`.
  */
 export const ExpenseArtifactSchema = z
   .object({
@@ -396,8 +413,7 @@ export const ExpenseArtifactSchema = z
     status: ExpenseStatusSchema,
     items: z.array(ExpenseRecordSchema).max(MAX_LISTED_EXPENSES),
     omitted: z.number().int().nonnegative(),
-    page: z.number().int().positive().optional(),
-    pages: z.number().int().positive().optional(),
+    next: IdSchema.optional(),
     skipped: z.array(ExpenseRecordSchema).max(MAX_LISTED_EXPENSES).optional(),
     split: z
       .object({

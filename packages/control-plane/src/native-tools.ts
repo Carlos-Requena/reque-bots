@@ -312,7 +312,7 @@ export const EXPENSE_QUERY_TOOL: NativeTool = builtIn(
       by: { type: "string", enum: ExpenseGroupSchema.options, description: "How to split. Defaults to category." },
       category: text("Only this category."),
       search: text("Only payments with this text."),
-      page: { type: "integer", minimum: 1, description: "Page of 25 payments. Read every one for an export." }
+      after: text("Id in next, for the 25 payments that follow. Go on until there is no next for an export.")
     },
     []
   )

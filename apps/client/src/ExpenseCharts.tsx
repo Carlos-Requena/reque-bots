@@ -148,8 +148,8 @@ const colorOf = (by: ExpenseGroup, key: string, at: number) =>
 
 /** The parts of a whole. Every part says its name, amount, and share beside the ring. */
 export function Ring({ title, by, points, currency }: { title: string; by: ExpenseGroup; points: readonly ExpensePoint[]; currency: string }) {
-  const parts = points.filter(({ cents }) => cents > 0);
-  const back = points.reduce((sum, { cents }) => sum + Math.min(0, cents), 0);
+  const parts = points.map(({ key, cents, refundCents = 0 }) => ({ key, cents: cents + refundCents })).filter(({ cents }) => cents > 0);
+  const back = points.reduce((sum, { refundCents = 0 }) => sum + refundCents, 0);
   const whole = parts.reduce((sum, { cents }) => sum + cents, 0);
   const starts = parts.map((_, at) => parts.slice(0, at).reduce((sum, { cents }) => sum + share(cents, whole), 0));
   return (
@@ -166,7 +166,7 @@ export function Ring({ title, by, points, currency }: { title: string; by: Expen
       <ul>{parts.map(({ key, cents }, at) => (
         <li key={key}><i style={{ background: colorOf(by, key, at) }} /><span dir="auto">{pointName(by, key, true)}</span>
           <small>{Math.round(share(cents, whole))} %</small><b>{money(cents, currency, true)}</b></li>
-      ))}{back < 0 && <li><small>Sin contar {money(-back, currency)} que te devolvieron.</small></li>}</ul>
+      ))}{back > 0 && <li><small>Sin contar {money(back, currency)} que te devolvieron.</small></li>}</ul>
     </figure>
   );
 }

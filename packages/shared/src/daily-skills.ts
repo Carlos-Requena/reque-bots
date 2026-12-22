@@ -129,7 +129,7 @@ export const DAILY_SKILL_TEMPLATES: readonly DailySkillTemplate[] = Object.freez
         "2. Log it with expense_add. Leave out the category if you are not sure: the ledger remembers the one of each merchant.",
         "3. The ledger skips a payment that is already there. Ask the owner before you repeat it with allowDuplicates. Import a Revolut statement with expense_import, never row by row.",
         "4. For a question or a regular report, read the ledger with expense_query and say its numbers as they are. Lead with how the month goes against its goal. To report on its own, propose a routine that reads expenses.",
-        "5. For an export, read every page of expense_query, then use file_create with csv or pdf, or append to the named Google Sheet."
+        "5. For an export, read expense_query until there is no next, then use file_create with csv or pdf, or append to the named Google Sheet."
       ].join("\n"),
       validation:
         "Every total comes from the ledger, never from your own sum. Amounts keep their currency and are never converted without a rate from the owner. If a field is not legible, ask instead of guessing.",

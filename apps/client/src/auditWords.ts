@@ -59,6 +59,7 @@ const LINES: readonly (readonly [RegExp, Write])[] = [
     deed === "goals" ? " cambió tus objetivos de gasto." : deed === "board" ? " cambió tu panel de gastos." : " importó tu extracto de Revolut.")],
   [/^Logged (\d+) expense\(s\) from (?:chat|manual)\.$/, (count) => count === "1" ? "Un gasto nuevo." : count + " gastos nuevos."],
   [/^Changed expense '[^']+': /, () => "Se corrigió un gasto."],
+  [/^Kept expense '[^']+' apart from its row of the statement\.$/, () => "Dijiste que dos pagos parecidos son distintos."],
   [/^Joined expense '[^']+' with its row of the statement\.$/, () => "Se juntaron dos apuntes del mismo pago."],
   [/^Deleted expense '[^']+'\.$/, () => "Se borró un gasto."],
   [/^Changed the expense goals\.$/, () => "Cambiaron tus objetivos de gasto."],

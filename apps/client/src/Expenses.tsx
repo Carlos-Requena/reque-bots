@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { ChevronLeft, ChevronRight, FileUp, Plus, Search, Target, Undo2, Wallet, X } from "lucide-react";
-import type { ExpenseImportResult, ExpenseRecord, ExpenseView, ExpenseWidget } from "@requena-bots/shared";
+import type { ExpensePair, ExpenseRecord, ExpenseView, ExpenseWidget } from "@requena-bots/shared";
 import { text } from "./Controls.js";
 import { PaymentLine } from "./ExpenseCard.js";
 import { Bars, Budgets, Columns, LineChart, MonthBar, Ring } from "./ExpenseCharts.js";
@@ -153,13 +153,11 @@ function Payments({ items, view, act }: { items: readonly ExpenseRecord[]; view:
   ))}</div>;
 }
 
-type Pair = ExpenseImportResult["similar"][number];
-
-function Similar({ pairs, view, settle }: { pairs: readonly Pair[]; view: ExpenseView; settle: (pair: Pair, isSame: boolean) => void }) {
+function Similar({ view, settle }: { view: ExpenseView; settle: (pair: ExpensePair, isSame: boolean) => void }) {
   return (
     <section className="dash-card similar" aria-label="Pagos que se parecen">
       <h3>¿Son el mismo pago?</h3>
-      <ul>{pairs.map((pair) => (
+      <ul>{view.similar.slice(0, 3).map((pair) => (
         <li key={pair.imported.id}>
           <PaymentLine payment={pair.own} today={view.today} />
           <PaymentLine payment={pair.imported} today={view.today} />
@@ -169,6 +167,7 @@ function Similar({ pairs, view, settle }: { pairs: readonly Pair[]; view: Expens
           </div>
         </li>
       ))}</ul>
+      {view.similar.length > 3 && <small>Y {view.similar.length - 3} más después.</small>}
     </section>
   );
 }
@@ -270,7 +269,6 @@ export function ExpensePanel({ w, named }: { w: Workspace; named?: (title: strin
   const [form, setForm] = useState<"add" | "goals">();
   const [find, setFind] = useState<string>();
   const [status, note] = useState("");
-  const [similar, doubt] = useState<ExpenseImportResult["similar"]>([]);
   const file = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const { controls } = w;
@@ -308,9 +306,7 @@ export function ExpensePanel({ w, named }: { w: Workspace; named?: (title: strin
     let result = "";
     return run(async () => {
       if (chosen.size > MAX_CSV_BYTES) throw new Error("Ese archivo es demasiado grande. Exporta menos meses.");
-      const done = await controls.importExpenses(await chosen.text());
-      result = importText(done);
-      doubt(done.similar);
+      result = importText(await controls.importExpenses(await chosen.text()));
     }).then((read) => { if (read) note(result); });
   }
   const toTop = () => root.current?.closest("dialog")?.scrollTo({ top: 0 });
@@ -344,11 +340,8 @@ export function ExpensePanel({ w, named }: { w: Workspace; named?: (title: strin
       </div>
       {w.error && <p role="alert">{w.error}</p>}
       {status && <p className="expense-status" role="status">{status}</p>}
-      {!!similar.length && <Similar pairs={similar} view={view} settle={(pair, isSame) => {
-        const drop = () => doubt((old) => old.filter((item) => item !== pair));
-        if (!isSame) return drop();
-        void run(() => controls.mergeExpenses({ ownId: pair.own.id, importedId: pair.imported.id }), "Juntados en uno.").then((done) => { if (done) drop(); });
-      }} />}
+      {!!view.similar.length && <Similar view={view} settle={({ own, imported }, isSame) => void run(
+        () => controls.settleExpensePair({ ownId: own.id, importedId: imported.id, isSame }), isSame ? "Juntados en uno." : "Quedan los dos.")} />}
       {form === "add" && <div className="dash-card"><PaymentForm view={view} save={act.add} close={() => open(undefined)} /></div>}
       {form === "goals" && <div className="dash-card"><GoalsForm view={view} save={saveGoals} close={() => open(undefined)} /></div>}
       {find !== undefined ? <AllPayments w={w} view={view} act={act} find={find} look={look} back={() => look(undefined)} /> : (

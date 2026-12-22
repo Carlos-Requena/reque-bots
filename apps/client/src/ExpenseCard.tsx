@@ -62,7 +62,6 @@ export function ExpenseCard({ expenses, openPage }: { expenses: ExpenseArtifact;
   const isRead = did === "read" && split !== undefined;
   const isTime = split && split.by !== "category" && split.by !== "merchant";
   const shown = items.slice(0, SHOWN);
-  const { page = 1, pages = 1 } = expenses;
   const more = items.length - shown.length + omitted;
   return (
     <article className="expense-card" aria-label={expenseDeed(expenses)}>
@@ -72,7 +71,7 @@ export function ExpenseCard({ expenses, openPage }: { expenses: ExpenseArtifact;
         <p className="card-sum"><b>{money(split.totalCents, currency)}</b></p>
         {split.points.some(({ cents }) => cents) && (isTime ? <Columns title={GROUPS[split.by]} by={split.by} points={split.points} currency={currency} /> :
           <Bars by={split.by} points={split.points.slice(0, 5)} currency={currency} />)}
-        {!!items.length && <details><summary>{countOf(items.length + omitted, "pago", "pagos")}{pages > 1 && ", parte " + page + " de " + pages}</summary>
+        {!!items.length && <details><summary>{countOf(items.length + omitted, "pago", "pagos")}</summary>
           {items.map((item) => <PaymentLine key={item.id} payment={item} today={today} />)}</details>}
       </>}
       {(did === "added" || did === "changed" || did === "deleted") && !!shown.length && <div>
@@ -81,7 +80,7 @@ export function ExpenseCard({ expenses, openPage }: { expenses: ExpenseArtifact;
       </div>}
       {!!skipped.length && <small>{countOf(skipped.length, "ya estaba y no se repite.", "ya estaban y no se repiten.")}</small>}
       {imported && <p>{importText(imported)}{imported.added > 0 && <> Suman <b>{money(imported.addedCents, currency)}</b>.</>}
-        {imported.similar.length > 0 && <> {countOf(imported.similar.length, "se parece a uno que apuntaste tú, y he dejado los dos.", "se parecen a otros que apuntaste tú, y he dejado todos.")}</>}</p>}
+        {imported.similar > 0 && <> {countOf(imported.similar, "se parece a uno que apuntaste tú. Dime en el panel si es el mismo.", "se parecen a otros que apuntaste tú. Dime en el panel si son los mismos.")}</>}</p>}
       {did === "goals" && goals && !!Object.keys(goals.categoryCents).length &&
         <p>{Object.entries(goals.categoryCents).map(([name, cents]) => visibleText(name) + " " + money(cents, currency, true)).join(" · ")}</p>}
       {did !== "board" && <div className="card-month">

@@ -99,7 +99,7 @@ import {
   type ExpenseView,
   type ImportExpensesRequest,
   type ListExpensesQuery,
-  type MergeExpensesRequest,
+  type SettleExpensePairRequest,
   type PatchExpense,
   type GeneratedFileRecord,
   type InboxCaptureRequest,
@@ -2084,9 +2084,9 @@ export class DurableControlPlane {
         this.store.insertProposedAction(edited.id, { ...proposed, action });
       }
       if (paused !== undefined && checkpoint !== undefined) {
-        const state: SuspendedChatTurnState = { ...paused, approvalId: edited.id, action };
+        const blocks = this.rewriteRequest(paused, action);
+        const state: SuspendedChatTurnState = { ...paused, approvalId: edited.id, action, blocks: [...blocks] };
         this.store.saveCheckpoint({ ...checkpoint, stateJson: JSON.stringify(state), updatedAtIso: nowIso });
-        this.rewriteRequest(paused, action);
       }
       this.audit(
         "approval_decision",
@@ -2098,16 +2098,19 @@ export class DurableControlPlane {
   }
 
   private rewriteRequest(
-    { replyMessageId: messageId, blocks, action }: SuspendedChatTurnState,
+    { replyMessageId: messageId, remaining = [], ...paused }: SuspendedChatTurnState,
     edited: BotAction
-  ): void {
+  ): readonly number[] {
     const message = this.store.getMessage(messageId);
-    const position = blocks?.[0] ?? findRequest(message, action);
+    const found = remaining.length === 0 ? findRequest(message, paused.action) : undefined;
+    const blocks = paused.blocks ?? (found === undefined ? [] : [found]);
+    const [position] = blocks;
     if (message === undefined || position === undefined) {
-      return;
+      return blocks;
     }
     const content = redactActionReply(replaceActionBlock(message.content, position, edited));
     this.store.updateMessageContent(messageId, content);
+    return blocks;
   }
 
   private readSharedLinks(sessionId: string, turnId: string): readonly string[] | undefined {
@@ -2686,6 +2689,7 @@ export class DurableControlPlane {
   tickRoutines(now?: Date): RoutineTickResult {
     const result = this.routines.tick(now);
     this.watches.tick(now);
+    this.expenses.tick();
     return result;
   }
 
@@ -2807,8 +2811,8 @@ export class DurableControlPlane {
     return this.expenses.restoreBoard();
   }
 
-  mergeExpenses({ ownId, importedId }: MergeExpensesRequest): ExpenseRecord {
-    return this.expenses.merge(ownId, importedId);
+  settleExpensePair(input: SettleExpensePairRequest): ExpenseRecord {
+    return this.expenses.settlePair(input);
   }
 
   importExpenses({ text }: ImportExpensesRequest): ExpenseImportResult {

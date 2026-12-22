@@ -44,7 +44,7 @@ function view(now = new Date()): S.ExpenseView {
   }));
   const series = (points: S.ExpensePoint[]) => ({ kind: "series" as const, points, totalCents: points.reduce((sum, { cents }) => sum + cents, 0) });
   return S.ExpenseViewSchema.parse({
-    currency: "EUR", today, categories: [...S.DEFAULT_EXPENSE_CATEGORIES], board: S.DEFAULT_EXPENSE_BOARD, canRestoreBoard: false, firstMonth: month,
+    currency: "EUR", today, categories: [...S.DEFAULT_EXPENSE_CATEGORIES], board: S.DEFAULT_EXPENSE_BOARD, canRestoreBoard: false, similar: [], firstMonth: month,
     goals: { monthlyCents: GOAL, categoryCents: budgets },
     status: {
       month, spentCents, goalCents: GOAL, expectedCents: Math.round(GOAL * day / days), scheduledCents: 0, projectedCents: Math.round(spentCents / day * days),
@@ -66,6 +66,6 @@ export function previewExpenses() {
     expenses: async () => view(),
     expenseItems: async () => sample(new Date()).items,
     addExpense: refuse, patchExpense: refuse, deleteExpense: refuse,
-    setExpenseGoals: refuse, restoreExpenseBoard: refuse, mergeExpenses: refuse, importExpenses: refuse
+    setExpenseGoals: refuse, restoreExpenseBoard: refuse, settleExpensePair: refuse, importExpenses: refuse
   };
 }

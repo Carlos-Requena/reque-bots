@@ -377,7 +377,8 @@ describe("editing before allowing", () => {
       const database = new DatabaseSync(join(directory, "state.sqlite"));
       database.prepare("UPDATE checkpoints SET state_json = json_remove(state_json, '$.blocks') WHERE turn_id = ?").run(approval.turnId);
       database.close();
-      const { id: editedId } = controlPlane.editApproval(approval.id, { data: edited }, "owner");
+      const once = controlPlane.editApproval(approval.id, { data: { ...edited, body: "Primero" } }, "owner");
+      const { id: editedId } = controlPlane.editApproval(once.id, { data: edited }, "owner");
       const written = controlPlane.getSession(id).messages.find(({ role }) => role === "assistant")?.content;
       expect(written).toBe(`${ask(SEND)}\n${ask(isFound ? { ...SEND, arguments: edited } : SEND)}`);
       controlPlane.decideApproval(editedId, "deny", "owner");

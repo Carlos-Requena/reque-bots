@@ -139,7 +139,7 @@ describe("the ledger", () => {
       matched: 1,
       ignored: 3,
       unreadable: 0,
-      similar: [],
+      similar: 0,
       addedCents: 8200,
       currency: "EUR",
       from: "2026-12-02",
@@ -160,26 +160,41 @@ describe("the ledger", () => {
     controlPlane.importExpenses({ text: STATEMENT });
     const [zara] = controlPlane.listExpenses({ search: "zara" });
     controlPlane.deleteExpense(zara?.id ?? "");
-    const later = STATEMENT.replaceAll(/COMPLETED,.*$/gm, "COMPLETED,1.00").replaceAll("Card Payment", "Pago con tarjeta");
+    const later = STATEMENT.replaceAll(/COMPLETED,.*$/gm, "COMPLETED,1.00").replaceAll("Card Payment", "Pago con tarjeta").replaceAll(/(2026-12-\d\d) (\d\d)/g, "$1T$2");
     expect(controlPlane.importExpenses({ text: later })).toMatchObject({ added: 0, known: 8 });
     expect(controlPlane.listExpenses({ search: "uber" })).toHaveLength(2);
   });
 
-  it("only joins what surely is the same payment, and asks about the rest", () => {
+  it("only joins what surely is the same payment, and keeps asking about the rest until the owner says", () => {
     const controlPlane = open();
-    const mine = (merchant: string, amount: number, category?: string) =>
-      controlPlane.addExpense({ merchant, amount, date: "2026-12-04", ...(category === undefined ? {} : { category }) });
-    mine("cenar", 18.5, "Restaurantes");
-    const doubt = mine("Regalo de Leo", 9);
-    const result = controlPlane.importExpenses({ text: STATEMENT });
-    expect(result).toMatchObject({ added: 7, matched: 1, similar: [{ own: { merchant: "Regalo de Leo" }, imported: { merchant: "Uber" } }] });
-    const imported = result.similar[0]?.imported.id ?? "";
-    const other = controlPlane.listExpenses({ search: "zara" })[0]?.id ?? "";
-    expect(() => controlPlane.mergeExpenses({ ownId: doubt.id, importedId: other })).toThrow("not the same");
-    expect(controlPlane.mergeExpenses({ ownId: doubt.id, importedId: imported })).toMatchObject({ merchant: "Regalo de Leo" });
-    expect(() => controlPlane.mergeExpenses({ ownId: doubt.id, importedId: imported })).toThrow("not there");
-    expect(controlPlane.listExpenses({ search: "uber" })).toHaveLength(1);
-    expect(controlPlane.importExpenses({ text: STATEMENT })).toMatchObject({ added: 0, known: 8, similar: [] });
+    const mine = (merchant: string, amount: number, extra: object = {}) =>
+      controlPlane.addExpense({ merchant, amount, date: "2026-12-04", ...extra });
+    mine("cenar", 18.5, { category: "Restaurantes" });
+    const gift = mine("Regalo de Leo", 9, { note: "cumple" });
+    const lunch = [mine("Mercadona", 42.1, { note: "una" }), mine("Mercadona", 42.1, { note: "otra", allowDuplicates: true })];
+    expect(controlPlane.importExpenses({ text: STATEMENT })).toMatchObject({ added: 7, matched: 1, similar: 2 });
+    const pairs = () => controlPlane.getExpenses("2026-01").similar;
+    expect(pairs().map(({ own, imported }) => [own.merchant, imported.merchant])).toEqual([["Mercadona", "Mercadona"], ["Regalo de Leo", "Uber"]]);
+    const zara = controlPlane.listExpenses({ search: "zara" })[0]?.id ?? "";
+    expect(() => controlPlane.settleExpensePair({ ownId: gift.id, importedId: zara, isSame: true })).toThrow("not alike");
+    const [, uber] = pairs();
+    controlPlane.updateExpense(uber?.imported.id ?? "", { note: "taxi", category: "Transporte" });
+    const settled = { ownId: gift.id, importedId: uber?.imported.id ?? "", isSame: true };
+    expect(controlPlane.settleExpensePair(settled)).toMatchObject({ merchant: "Regalo de Leo", note: "cumple · taxi", category: "Transporte" });
+    expect(() => controlPlane.settleExpensePair(settled)).toThrow("not alike");
+    for (let left = pairs()[0]; left !== undefined; left = pairs()[0]) {
+      controlPlane.settleExpensePair({ ownId: left.own.id, importedId: left.imported.id, isSame: false });
+    }
+    expect(lunch.map(({ id }) => controlPlane.listExpenses({}).some((item) => item.id === id))).toEqual([true, true]);
+    expect(controlPlane.importExpenses({ text: STATEMENT })).toMatchObject({ added: 0, known: 8, similar: 0 });
+  });
+
+  it("does not ask about payments of the same amount that are far apart", () => {
+    const controlPlane = open();
+    const { id } = controlPlane.addExpense({ merchant: "Regalo", amount: 9, date: "2026-12-10" });
+    expect(controlPlane.importExpenses({ text: STATEMENT })).toMatchObject({ matched: 0, similar: 0 });
+    const uber = controlPlane.listExpenses({ search: "uber" })[0]?.id ?? "";
+    expect(() => controlPlane.settleExpensePair({ ownId: id, importedId: uber, isSame: true })).toThrow("not alike");
   });
 
   it("reports rows with an impossible day or amount instead of storing them", () => {
@@ -190,16 +205,19 @@ describe("the ledger", () => {
     expect(() => controlPlane.addExpense({ amount: 1, merchant: "x", date: "2026-02-30" })).toThrow();
   });
 
-  it("imports thousands of payments of one day in little time", () => {
+  it("imports thousands of payments of one day in little time, also next to thousands by hand", () => {
     const controlPlane = open();
-    for (let index = 1; index <= 30; index += 1) {
-      controlPlane.addExpense({ amount: index, merchant: `A mano ${index}`, date: "2026-12-05" });
-    }
+    controlPlane.addExpense({ amount: 1, merchant: "Mi pago", date: "2026-12-05" });
+    const database = new DatabaseSync(join(directory, "state.sqlite"));
+    database.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
+      INSERT INTO expenses (id, spent_on, amount_cents, currency, merchant, category, source, created_at_iso)
+      SELECT 'e' || i, spent_on, amount_cents, currency, merchant, category, source, created_at_iso FROM expenses, n`);
+    database.close();
     const rows = Array.from({ length: 4000 }, (_, index) =>
-      `Card Payment,Current,2026-12-05 10:00:00,2026-12-05 10:00:01,Shop ${index},-${(index + 100) / 100},0.00,EUR,COMPLETED,1.00`);
+      `Card Payment,Current,2026-12-05 10:00:00,2026-12-05 10:00:01,Shop ${index},-${index < 2000 ? "1.00" : (index + 100) / 100},0.00,EUR,COMPLETED,1.00`);
     const startedAt = performance.now();
-    expect(controlPlane.importExpenses({ text: [HEADER, ...rows].join("\n") }).added).toBe(4000);
-    expect(performance.now() - startedAt).toBeLessThan(3000);
+    expect(controlPlane.importExpenses({ text: [HEADER, ...rows].join("\n") })).toMatchObject({ added: 4000, similar: 500 });
+    expect(performance.now() - startedAt).toBeLessThan(4000);
   });
 
   it("counts a later payment as scheduled until its day comes", () => {
@@ -211,9 +229,15 @@ describe("the ledger", () => {
     expect(status).toMatchObject({ spentCents: -1000, scheduledCents: 15000, projectedCents: 14000, count: 1 });
     expect(data["categories"]).toMatchObject({ totalCents: -1000 });
     expect(controlPlane.listExpenses({})).toHaveLength(2);
+    controlPlane.addExpense({ amount: 5, currency: "USD", merchant: "Later", date: "2026-12-30" });
+    controlPlane.addExpense({ amount: 7, merchant: "Enero", date: "2027-01-01" });
+    expect(controlPlane.getExpenses().status.others).toEqual([]);
+    expect(controlPlane.getExpenses("2027-01")).toMatchObject({ status: { spentCents: 0, day: 0 }, data: { pace: { points: [], totalCents: 0 } } });
+    controlPlane.tickRoutines();
     expect(controlPlane.listNotifications()).toEqual([]);
     clock = new Date("2026-12-30T11:00:00.000Z");
-    controlPlane.addExpense({ amount: 1, merchant: "Kiosko" });
+    controlPlane.tickRoutines();
+    controlPlane.tickRoutines();
     expect(controlPlane.listNotifications()).toMatchObject([{ title: "Expenses: over" }]);
   });
 
@@ -253,7 +277,9 @@ describe("the ledger", () => {
     expect(controlPlane.getExpenses().status).toMatchObject({ spentCents: 600, count: 2 });
     expect(() => controlPlane.addExpense({ amount: 0.001, merchant: "x" })).toThrow("two decimals");
     expect(() => controlPlane.addExpense({ amount: 1.005, merchant: "x" })).toThrow("two decimals");
-    expect(() => controlPlane.setExpenseGoals({ monthly: 0.001 })).toThrow("two decimals");
+    expect(() => controlPlane.addExpense({ amount: 0.000000001, merchant: "x" })).toThrow("cannot be zero");
+    expect(() => controlPlane.setExpenseGoals({ monthly: 0.000000001 })).toThrow();
+    expect(() => controlPlane.setExpenseGoals({ monthly: 1.005 })).toThrow("two decimals");
     expect(controlPlane.addExpense({ amount: 1.1 + 2.2, merchant: "y" }).amountCents).toBe(330);
     controlPlane.deleteExpense(controlPlane.listExpenses({ search: "y" })[0]?.id ?? "");
     expect(() => controlPlane.addExpense({ amount: 1, merchant: "x", date: "2036-01-01" })).toThrow("too far");
@@ -345,7 +371,7 @@ describe("the ledger", () => {
         { key: "Transferencias", cents: 2050 },
         { key: "Restaurantes", cents: 1850 },
         { key: "Transporte", cents: 1800 },
-        { key: "Compras", cents: -1500 }
+        { key: "Compras", cents: -1500, refundCents: 1500 }
       ]
     });
     expect(data["budgets"]).toMatchObject({ points: [{ key: "Restaurantes", compareCents: 2000 }, { key: "Transporte" }] });
@@ -387,16 +413,21 @@ describe("the expense actions of a bot", () => {
     expect(controlPlane.listApprovals()).toEqual([]);
   });
 
-  it("gives every payment page by page", async () => {
+  it("gives every payment part by part, also if one is added in between", async () => {
     const controlPlane = open();
     for (let index = 1; index <= 27; index += 1) {
       controlPlane.addExpense({ amount: index, merchant: `m${index}` });
     }
     const { id } = controlPlane.createSession({ botIds: ["azusa"] });
-    replies = [`${ask({ kind: "expense_query" })}\n${ask({ kind: "expense_query", page: 2 })}`, "Hecho."];
-    await collect(controlPlane.sendMessage(id, { content: "Expórtalo", acceptToolEvents: true }));
-    const [one, two] = artifacts(controlPlane, id);
-    expect([one?.items.length, one?.page, one?.pages, two?.items.length, two?.page]).toEqual([25, 1, 2, 2, 2]);
+    const read = async (after?: string) => {
+      replies = [ask({ kind: "expense_query", ...(after === undefined ? {} : { after }) }), "Hecho."];
+      await collect(controlPlane.sendMessage(id, { content: "Expórtalo", acceptToolEvents: true }));
+      return artifacts(controlPlane, id).at(-1);
+    };
+    const one = await read();
+    controlPlane.addExpense({ amount: 99, merchant: "Entre medias" });
+    const two = await read(one?.next);
+    expect([one?.items.length, two?.items.length, two?.next]).toEqual([25, 2, undefined]);
     expect(new Set([...(one?.items ?? []), ...(two?.items ?? [])].map((item) => item.id)).size).toBe(27);
   });
 

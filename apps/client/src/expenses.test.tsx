@@ -78,7 +78,7 @@ describe("the words of the month", () => {
   });
 
   it("tells what an import did", () => {
-    const none = { added: 0, known: 0, matched: 0, ignored: 0, unreadable: 0, similar: [], addedCents: 0, currency: "EUR" };
+    const none = { added: 0, known: 0, matched: 0, ignored: 0, unreadable: 0, similar: 0, addedCents: 0, currency: "EUR" };
     expect(importText({ ...none, added: 12, known: 1, matched: 2, ignored: 1 })).toBe(
       "12 pagos nuevos, 2 que ya habías apuntado tú, 1 que ya estaba. 1 movimiento no era un gasto."
     );
@@ -119,8 +119,9 @@ describe("the charts", () => {
     expect(columns).toContain('data-back="true"');
     const line = renderToStaticMarkup(<LineChart title="x" by="month" points={back} currency="EUR" />);
     expect(line).not.toContain("NaN");
-    const ring = renderToStaticMarkup(<Ring title="x" by="category" points={[{ key: "Casa", cents: 10_000 }, { key: "Compras", cents: -2000 }]} currency="EUR" />);
+    const ring = renderToStaticMarkup(<Ring title="x" by="category" points={[{ key: "Casa", cents: 10_000 }, { key: "Compras", cents: 3000, refundCents: 2000 }]} currency="EUR" />);
     expect(clean(ring)).toContain("Sin contar 20 € que te devolvieron.");
+    expect(clean(ring)).toContain("150 €");
   });
 
   it("survive a month without data, a single day, and a goal that is over", () => {
