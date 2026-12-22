@@ -6,6 +6,7 @@ import {
   ExpenseInputSchema,
   ExpenseMonthSchema,
   ImportExpensesRequestSchema,
+  MAX_EXPENSE_NOTE_CHARS,
   MAX_LISTED_EXPENSES,
   PatchExpenseSchema,
   type ExpenseArtifact,
@@ -15,6 +16,7 @@ import {
   type ExpenseGroup,
   type ExpenseImportResult,
   type ExpenseInput,
+  type ExpensePair,
   type ExpensePeriod,
   type ExpensePoint,
   type ExpenseRecord,
@@ -31,7 +33,6 @@ import { controlPlaneCorrelation, newId, type GovernanceContext } from "./contex
 import { ControlPlaneError, parseInput } from "./errors.js";
 import type { NewNotification } from "./notifications.js";
 import { redactSecrets } from "./observability.js";
-import { cutChars } from "./text.js";
 import { parseRevolutStatement, type StatementRow } from "./revolut.js";
 
 const DAY_MS = 86_400_000;
@@ -39,8 +40,6 @@ const DEFAULT_CURRENCY = "EUR";
 const MATCH_DAYS = 4;
 const SAME_CATEGORY_DAYS = 1;
 const MIN_WORD_CHARS = 3;
-const MAX_PAIR_CANDIDATES = 500;
-const MAX_NOTE_CHARS = 300;
 const MAX_CATEGORIES = 60;
 const MAX_POINTS = 31;
 const OTHER = "Otros";
@@ -92,6 +91,7 @@ const daysBetween = (one: ExpenseRecord, other: ExpenseRecord): number =>
 const isAlike = (one: ExpenseRecord, other: ExpenseRecord): boolean =>
   plain(one.merchant) === plain(other.merchant) &&
   one.category === other.category &&
+  one.date === other.date &&
   one.note === other.note;
 const matchKey = ({ currency, amountCents, date }: Pick<ExpenseRecord, "currency" | "amountCents" | "date">): string =>
   `${currency}:${amountCents}:${date}`;
@@ -272,11 +272,11 @@ export class ExpenseLedger {
     });
   }
 
-  tick(): void {
-    const today = this.today();
+  tick(now?: Date): void {
+    const today = this.today(now);
     if (today !== this.lastTick) {
+      this.store.transaction(() => this.alert(today));
       this.lastTick = today;
-      this.store.transaction(() => this.alert());
     }
   }
 
@@ -344,8 +344,7 @@ export class ExpenseLedger {
         this.store.insertExpense({ record, externalId: row.externalId });
         added.push(record);
       }
-      const addedIds = new Set(added.map(({ id }) => id));
-      const similar = this.pairs().filter(({ importedId }) => addedIds.has(importedId)).length;
+      const similar = added.filter((record) => this.store.hasExpenseTwin(record, MATCH_DAYS)).length;
       const dates = rows.map(({ date }) => date).toSorted();
       const [from] = dates;
       const to = dates.at(-1);
@@ -393,18 +392,20 @@ export class ExpenseLedger {
       const joined: ExpenseRecord = {
         ...own.record,
         category: own.record.category === OTHER ? imported.record.category : own.record.category,
-        ...(notes.length === 0 ? {} : { note: cutChars(notes.join(" · "), MAX_NOTE_CHARS) })
+        ...(notes.length === 0 ? {} : { note: notes.join(" · ") })
       };
+      if ((joined.note?.length ?? 0) > MAX_EXPENSE_NOTE_CHARS) {
+        throw new ControlPlaneError("conflict", "The notes of both do not fit in one. Shorten one first.");
+      }
       this.store.mergeExpenses(joined, importedId, externalId);
       this.audit(`Joined expense '${ownId}' with its row of the statement.`);
       return joined;
     });
   }
 
-  status(month: string = this.today().slice(0, 7)): ExpenseStatus {
+  status(month: string = this.today().slice(0, 7), today = this.today()): ExpenseStatus {
     parseInput(ExpenseMonthSchema, month);
     const { currency, goals } = this.settings();
-    const today = this.today();
     const present = today.slice(0, 7);
     const days = daysIn(month);
     const day = month === present ? Number(today.slice(8)) : month < present ? days : 0;
@@ -480,9 +481,7 @@ export class ExpenseLedger {
       categories: [...this.categories()],
       board,
       canRestoreBoard: previousBoard !== undefined,
-      similar: this.pairs()
-        .slice(0, MAX_LISTED_EXPENSES)
-        .map(({ ownId, importedId }) => ({ own: this.get(ownId), imported: this.get(importedId) })),
+      similar: this.pairs(),
       data: Object.fromEntries(board.widgets.map((widget) => [widget.id, this.dataFor(widget, month)])),
       ...(firstMonth === undefined ? {} : { firstMonth })
     };
@@ -516,7 +515,9 @@ export class ExpenseLedger {
       status: this.status(month),
       items: listed,
       omitted: items.length - listed.length,
-      ...(last === undefined || start + listed.length >= items.length ? {} : { next: last.id }),
+      ...(did !== "read" || last === undefined || start + listed.length >= items.length
+        ? {}
+        : { next: last.id }),
       ...(skipped.length === 0 ? {} : { skipped: skipped.slice(0, MAX_LISTED_EXPENSES) }),
       ...rest
     };
@@ -578,12 +579,16 @@ export class ExpenseLedger {
     };
   }
 
-  private spentByCategory(month?: string): ReadonlyMap<string, number> {
-    const { points } = this.split(
-      { by: "category", period: "month", limit: Number.MAX_SAFE_INTEGER },
-      month
-    );
-    return new Map(points.map(({ key, cents }) => [plain(key), cents]));
+  private spentByCategory(month: string, today = this.today()): ReadonlyMap<string, number> {
+    const { currency } = this.settings();
+    const spent = new Map<string, number>();
+    for (const record of this.list({ from: `${month}-01`, to: `${month}-${daysIn(month)}` })) {
+      if (record.currency === currency && record.date <= today) {
+        const category = plain(record.category);
+        spent.set(category, (spent.get(category) ?? 0) + record.amountCents);
+      }
+    }
+    return spent;
   }
 
   private group(
@@ -673,14 +678,17 @@ export class ExpenseLedger {
     }
   }
 
-  private pairs(): readonly { readonly ownId: string; readonly importedId: string }[] {
+  private pairs(): ExpensePair[] {
     const taken = new Set<string>();
-    return this.store.listExpensePairs(MATCH_DAYS, MAX_PAIR_CANDIDATES).filter(({ ownId, importedId }) => {
-      const isFree = !taken.has(ownId) && !taken.has(importedId);
-      if (isFree) {
-        taken.add(ownId).add(importedId);
+    return this.store.listUnsettledExpenses(MATCH_DAYS, MAX_LISTED_EXPENSES).flatMap((own) => {
+      const imported = this.store
+        .listImportedTwins(own, MATCH_DAYS, MAX_LISTED_EXPENSES)
+        .find(({ id }) => !taken.has(id));
+      if (imported === undefined) {
+        return [];
       }
-      return isFree;
+      taken.add(imported.id);
+      return [{ own, imported }];
     });
   }
 
@@ -729,11 +737,11 @@ export class ExpenseLedger {
     return undefined;
   }
 
-  private alert(): void {
+  private alert(today = this.today()): void {
     const settings = this.settings();
-    const status = this.status();
+    const status = this.status(today.slice(0, 7), today);
     const { categoryCents, monthlyCents } = settings.goals;
-    const spent = this.spentByCategory();
+    const spent = this.spentByCategory(status.month, today);
     const goals = [
       ...(monthlyCents === undefined
         ? []
@@ -826,8 +834,7 @@ export class ExpenseLedger {
     }
   }
 
-  private today(): string {
-    const now = this.deps.context.now();
+  private today(now = this.deps.context.now()): string {
     return toDate(now.getTime() - now.getTimezoneOffset() * 60_000);
   }
 

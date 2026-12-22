@@ -172,7 +172,7 @@ describe("the ledger", () => {
     mine("cenar", 18.5, { category: "Restaurantes" });
     const gift = mine("Regalo de Leo", 9, { note: "cumple" });
     const lunch = [mine("Mercadona", 42.1, { note: "una" }), mine("Mercadona", 42.1, { note: "otra", allowDuplicates: true })];
-    expect(controlPlane.importExpenses({ text: STATEMENT })).toMatchObject({ added: 7, matched: 1, similar: 2 });
+    expect(controlPlane.importExpenses({ text: STATEMENT })).toMatchObject({ added: 7, matched: 1, similar: 3 });
     const pairs = () => controlPlane.getExpenses("2026-01").similar;
     expect(pairs().map(({ own, imported }) => [own.merchant, imported.merchant])).toEqual([["Mercadona", "Mercadona"], ["Regalo de Leo", "Uber"]]);
     const zara = controlPlane.listExpenses({ search: "zara" })[0]?.id ?? "";
@@ -187,6 +187,36 @@ describe("the ledger", () => {
     }
     expect(lunch.map(({ id }) => controlPlane.listExpenses({}).some((item) => item.id === id))).toEqual([true, true]);
     expect(controlPlane.importExpenses({ text: STATEMENT })).toMatchObject({ added: 0, known: 8, similar: 0 });
+  });
+
+  it("keeps both notes whole when it joins, or joins nothing if they do not fit", () => {
+    const controlPlane = open();
+    const own = controlPlane.addExpense({ merchant: "Regalo", amount: 42.1, date: "2026-12-02", note: "a".repeat(300) });
+    controlPlane.importExpenses({ text: STATEMENT });
+    const imported = controlPlane.getExpenses().similar[0]?.imported.id ?? "";
+    controlPlane.updateExpense(imported, { note: "b".repeat(700) });
+    const settle = () => controlPlane.settleExpensePair({ ownId: own.id, importedId: imported, isSame: true });
+    expect(settle).toThrow("do not fit");
+    expect(controlPlane.listExpenses({ search: "mercadona" })).toHaveLength(1);
+    controlPlane.updateExpense(imported, { note: "b".repeat(300) });
+    expect(settle().note).toBe(`${"a".repeat(300)} · ${"b".repeat(300)}`);
+  });
+
+  it("asks which one it is when two fit on different days, and never forgets an old pair", () => {
+    const controlPlane = open();
+    for (const date of ["2026-12-01", "2026-12-03"]) {
+      controlPlane.addExpense({ merchant: "Mercadona", amount: 42.1, date });
+    }
+    expect(controlPlane.importExpenses({ text: STATEMENT })).toMatchObject({ matched: 0, similar: 1 });
+    const database = new DatabaseSync(join(directory, "state.sqlite"));
+    database.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 900)
+      INSERT INTO expenses (id, spent_on, amount_cents, currency, merchant, category, source, created_at_iso)
+      SELECT 'n' || i, '2026-12-20', 777000 + i, 'EUR', 'Otro', 'Otros', 'manual', created_at_iso FROM expenses, n GROUP BY i`);
+    database.close();
+    expect(controlPlane.getExpenses().similar).toMatchObject([{ own: { date: "2026-12-03" }, imported: { merchant: "Mercadona" } }]);
+    const again = STATEMENT.split("\n")[2]?.replace("13:10:00", "18:30:00") ?? "";
+    expect(controlPlane.importExpenses({ text: `${HEADER}\n${again}` })).toMatchObject({ added: 1, similar: 1 });
+    expect(controlPlane.getExpenses().similar).toHaveLength(2);
   });
 
   it("does not ask about payments of the same amount that are far apart", () => {
@@ -216,7 +246,7 @@ describe("the ledger", () => {
     const rows = Array.from({ length: 4000 }, (_, index) =>
       `Card Payment,Current,2026-12-05 10:00:00,2026-12-05 10:00:01,Shop ${index},-${index < 2000 ? "1.00" : (index + 100) / 100},0.00,EUR,COMPLETED,1.00`);
     const startedAt = performance.now();
-    expect(controlPlane.importExpenses({ text: [HEADER, ...rows].join("\n") })).toMatchObject({ added: 4000, similar: 500 });
+    expect(controlPlane.importExpenses({ text: [HEADER, ...rows].join("\n") })).toMatchObject({ added: 4000, similar: 2000 });
     expect(performance.now() - startedAt).toBeLessThan(4000);
   });
 
@@ -235,9 +265,8 @@ describe("the ledger", () => {
     expect(controlPlane.getExpenses("2027-01")).toMatchObject({ status: { spentCents: 0, day: 0 }, data: { pace: { points: [], totalCents: 0 } } });
     controlPlane.tickRoutines();
     expect(controlPlane.listNotifications()).toEqual([]);
-    clock = new Date("2026-12-30T11:00:00.000Z");
-    controlPlane.tickRoutines();
-    controlPlane.tickRoutines();
+    controlPlane.tickRoutines(new Date("2026-12-30T11:00:00.000Z"));
+    controlPlane.tickRoutines(new Date("2026-12-30T11:01:00.000Z"));
     expect(controlPlane.listNotifications()).toMatchObject([{ title: "Expenses: over" }]);
   });
 

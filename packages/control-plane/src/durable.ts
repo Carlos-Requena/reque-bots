@@ -2689,7 +2689,7 @@ export class DurableControlPlane {
   tickRoutines(now?: Date): RoutineTickResult {
     const result = this.routines.tick(now);
     this.watches.tick(now);
-    this.expenses.tick();
+    this.expenses.tick(now);
     return result;
   }
 

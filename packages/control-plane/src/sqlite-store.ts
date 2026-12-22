@@ -2091,22 +2091,62 @@ export class SqliteStore {
     );
   }
 
-  listExpensePairs(days: number, newest: number): readonly { ownId: string; importedId: string }[] {
+  hasExpenseTwin({ id, date, amountCents, currency }: ExpenseRecord, days: number): boolean {
+    return (
+      this.row(
+        `SELECT own.id FROM expenses AS own
+         WHERE own.currency = ? AND own.amount_cents = ? AND own.external_id IS NULL
+           AND own.spent_on BETWEEN date(?, ?) AND date(?, ?)
+           AND NOT EXISTS (SELECT 1 FROM expense_distinct_pairs AS pair
+             WHERE pair.own_id = own.id AND pair.imported_id = ?)
+         LIMIT 1`,
+        currency,
+        amountCents,
+        date,
+        `-${days} days`,
+        date,
+        `+${days} days`,
+        id
+      ) !== undefined
+    );
+  }
+
+  listUnsettledExpenses(days: number, limit: number): readonly ExpenseRecord[] {
     return this.rows(
-      `SELECT own.id AS own_id, imported.id AS imported_id
-       FROM (SELECT * FROM expenses WHERE external_id IS NULL ORDER BY spent_on DESC, seq DESC LIMIT ?) AS own
-       JOIN expenses AS imported ON imported.currency = own.currency
-         AND imported.amount_cents = own.amount_cents
-         AND imported.spent_on BETWEEN date(own.spent_on, ?) AND date(own.spent_on, ?)
-         AND imported.external_id IS NOT NULL AND imported.source = 'revolut'
-       WHERE NOT EXISTS (SELECT 1 FROM expense_distinct_pairs AS pair
-         WHERE pair.own_id = own.id AND pair.imported_id = imported.id)
-       ORDER BY own.spent_on DESC, own.seq DESC,
-         ABS(julianday(own.spent_on) - julianday(imported.spent_on)), imported.seq`,
-      newest,
+      `SELECT own.* FROM expenses AS own
+       WHERE own.external_id IS NULL AND EXISTS (
+         SELECT 1 FROM expenses AS imported
+         WHERE imported.currency = own.currency AND imported.amount_cents = own.amount_cents
+           AND imported.spent_on BETWEEN date(own.spent_on, ?) AND date(own.spent_on, ?)
+           AND imported.external_id IS NOT NULL AND imported.source = 'revolut'
+           AND NOT EXISTS (SELECT 1 FROM expense_distinct_pairs AS pair
+             WHERE pair.own_id = own.id AND pair.imported_id = imported.id))
+       ORDER BY own.spent_on DESC, own.seq DESC LIMIT ?`,
       `-${days} days`,
-      `+${days} days`
-    ).map((row) => ({ ownId: String(row["own_id"]), importedId: String(row["imported_id"]) }));
+      `+${days} days`,
+      limit
+    ).map((row) => toStoredExpense(row).record);
+  }
+
+  listImportedTwins(own: ExpenseRecord, days: number, limit: number): readonly ExpenseRecord[] {
+    return this.rows(
+      `SELECT imported.* FROM expenses AS imported
+       WHERE imported.currency = ? AND imported.amount_cents = ?
+         AND imported.spent_on BETWEEN date(?, ?) AND date(?, ?)
+         AND imported.external_id IS NOT NULL AND imported.source = 'revolut'
+         AND NOT EXISTS (SELECT 1 FROM expense_distinct_pairs AS pair
+           WHERE pair.own_id = ? AND pair.imported_id = imported.id)
+       ORDER BY ABS(julianday(imported.spent_on) - julianday(?)), imported.seq LIMIT ?`,
+      own.currency,
+      own.amountCents,
+      own.date,
+      `-${days} days`,
+      own.date,
+      `+${days} days`,
+      own.id,
+      own.date,
+      limit
+    ).map((row) => toStoredExpense(row).record);
   }
 
   listExpenses({ from, to }: { readonly from: string; readonly to: string }): readonly StoredExpense[] {

@@ -4,6 +4,8 @@ import { IdSchema, IsoTimestampSchema } from "./api.js";
 /** What a routine reads through the expense ledger. */
 export const EXPENSES_READ = "expenses";
 export const MAX_EXPENSES_PER_ACTION = 50;
+/** The longest note of a payment. A new one is shorter, so the notes of two joined payments fit. */
+export const MAX_EXPENSE_NOTE_CHARS = 700;
 /** How many payments one result shows. */
 export const MAX_LISTED_EXPENSES = 25;
 export const MAX_BOARD_WIDGETS = 12;
@@ -48,7 +50,8 @@ const CategorySchema = plainText(40).refine((value) => value !== "__proto__", {
   message: "That name cannot be used."
 });
 const MerchantSchema = plainText(120);
-const NoteSchema = plainText(300);
+const InputNoteSchema = plainText(300);
+const NoteSchema = plainText(MAX_EXPENSE_NOTE_CHARS);
 
 const hasCents = (value: number): boolean => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
 const PRECISION = { message: "Use at most two decimals." };
@@ -89,7 +92,7 @@ export const ExpenseInputSchema = z
     date: ExpenseDateSchema.optional(),
     category: CategorySchema.optional(),
     currency: CurrencySchema.optional(),
-    note: NoteSchema.optional()
+    note: InputNoteSchema.optional()
   })
   .strict();
 export type ExpenseInput = z.infer<typeof ExpenseInputSchema>;

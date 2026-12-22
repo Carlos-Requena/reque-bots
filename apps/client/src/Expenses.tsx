@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { ChevronLeft, ChevronRight, FileUp, Plus, Search, Target, Undo2, Wallet, X } from "lucide-react";
-import type { ExpensePair, ExpenseRecord, ExpenseView, ExpenseWidget } from "@requena-bots/shared";
+import { MAX_EXPENSE_NOTE_CHARS, type ExpensePair, type ExpenseRecord, type ExpenseView, type ExpenseWidget } from "@requena-bots/shared";
 import { text } from "./Controls.js";
 import { PaymentLine } from "./ExpenseCard.js";
 import { Bars, Budgets, Columns, LineChart, MonthBar, Ring } from "./ExpenseCharts.js";
@@ -87,7 +87,7 @@ function PaymentForm({ payment, view, save, remove, close }: {
         </select></label>
         <label>Día<input type="date" name="date" required defaultValue={payment?.date ?? view.today} /></label>
       </div>
-      <label>Nota<input name="note" maxLength={300} defaultValue={payment?.note} placeholder="Si quieres" /></label>
+      <label>Nota<input name="note" maxLength={payment ? MAX_EXPENSE_NOTE_CHARS : 300} defaultValue={payment?.note} placeholder="Si quieres" /></label>
       <div className="actions wrap">
         <button className="primary" disabled={busy}>{payment ? "Guardar" : "Apuntar"}</button>
         <button type="button" className="pill" disabled={busy} onClick={close}>Dejarlo</button>
