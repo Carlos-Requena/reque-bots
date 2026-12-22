@@ -45,7 +45,6 @@
   left: clamp(min(0px, 100cqw - var(--w)), 50cqw - var(--center) * var(--w), max(0px, 100cqw - var(--w)));
   top: calc((100cqh - var(--w) / var(--ratio)) * var(--at, .12));
 }
-.bust[data-character="mio"] { --at: .84; }
 .bust:not([data-character="azusa-sleepy"]) .stand-reel { mask: none; }
 .video-avatar[data-variant="stage"] { background: none; border-radius: 0; --zoom: 1; }
 .video-avatar[data-variant="stage"]::after { display: none; }

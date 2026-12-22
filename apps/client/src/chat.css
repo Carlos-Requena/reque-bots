@@ -419,7 +419,7 @@
   }
   .chat-scene [data-character="azusa"] { --phone: 1.12; }
   .chat-scene [data-character="azusa-sleepy"] { --phone: .72; }
-  .chat-scene [data-character="mio"] { --phone: 1.32; }
+  .chat-scene [data-character="mio"] { --phone: .88; }
   .chat-scene [data-character="mihari"] { --phone: 1.55; }
   .chat-scene .sparks { right: calc(50% + 15px); bottom: 64%; }
 }

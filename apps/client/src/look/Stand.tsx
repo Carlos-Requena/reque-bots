@@ -18,8 +18,8 @@ export interface Framing {
 const FRAMING: Readonly<Record<VideoCharacterId, Framing>> = {
   azusa: { ratio: 982 / 1080, center: 0.487, width: 430, sink: 0, soft: "0% 14% 88% 100%", tone: "#6b4028", ceiling: "2.5%" },
   "azusa-sleepy": { ratio: 718 / 1080, center: 0.59, width: 300, sink: 0, soft: "0% 12% 90% 100%", tone: "#5f6f8d", ceiling: "5%" },
-  mio: { ratio: 1192 / 760, center: 0.4, width: 460, sink: 68, soft: "1% 14% 76% 98%", tone: "#7fb3ab", ceiling: "14%" },
-  mihari: { ratio: 1780 / 640, center: 0.505, width: 580, sink: 68, soft: "15% 25% 74% 86%", tone: "#efe4ea", ceiling: "2.5%" }
+  mio: { ratio: 1192 / 1736, center: 0.4, width: 370, sink: 0, soft: "0% 12% 90% 100%", tone: "#7fb3ab", ceiling: "5%" },
+  mihari: { ratio: 1780 / 1164, center: 0.505, width: 660, sink: 56, soft: "8% 20% 80% 92%", tone: "#efe4ea", ceiling: "2.5%" }
 };
 
 /** The room of the character, much wider than the clip, so that its edges never show. */
