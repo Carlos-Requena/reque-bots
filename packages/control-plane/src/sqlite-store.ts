@@ -846,7 +846,10 @@ CREATE TABLE IF NOT EXISTS expense_distinct_pairs (
   imported_id TEXT NOT NULL REFERENCES expenses(id) ON DELETE CASCADE,
   PRIMARY KEY (own_id, imported_id)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS expenses_by_amount ON expenses (currency, amount_cents, spent_on);
+CREATE INDEX IF NOT EXISTS manual_expenses_by_amount ON expenses (currency, amount_cents, spent_on)
+  WHERE external_id IS NULL;
+CREATE INDEX IF NOT EXISTS imported_expenses_by_amount ON expenses (currency, amount_cents, spent_on)
+  WHERE external_id IS NOT NULL AND source = 'revolut';
 `;
 
 /** One step per schema version. Released steps never change; add a new one instead. */

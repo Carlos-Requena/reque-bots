@@ -315,13 +315,14 @@ export class ExpenseLedger {
 
   importStatement(input: string): ExpenseImportResult {
     const { text } = parseInput(ImportExpensesRequestSchema, { text: input });
-    const { rows, ignored, unreadable } = parseRevolutStatement(text);
+    const { rows, ignored, unreadable: unread } = parseRevolutStatement(text);
     return this.store.transaction(() => {
       const { currency } = this.settings();
       const manual = this.manualPayments(rows);
       const added: ExpenseRecord[] = [];
       let known = 0;
       let matched = 0;
+      let unreadable = unread;
       for (const row of rows) {
         if (this.store.hasExternalExpense(row.externalId)) {
           known += 1;
@@ -329,14 +330,7 @@ export class ExpenseLedger {
         }
         const merchant = cutChars(redactSecrets(row.merchant), MAX_MERCHANT_CHARS);
         const category = this.categoryFor(merchant, { fallback: KIND_CATEGORIES[row.kind] });
-        const same = this.findSame({ ...row, category }, manual);
-        if (same !== undefined) {
-          manual.get(matchKey(same))?.delete(same.id);
-          this.store.linkExpense(same.id, row.externalId);
-          matched += 1;
-          continue;
-        }
-        const record: ExpenseRecord = {
+        const { success, data: record } = ExpenseRecordSchema.safeParse({
           id: newId("expense"),
           date: row.date,
           amountCents: row.amountCents,
@@ -345,7 +339,18 @@ export class ExpenseLedger {
           category,
           source: "revolut",
           createdAtIso: this.nowIso()
-        };
+        });
+        if (!success) {
+          unreadable += 1;
+          continue;
+        }
+        const same = this.findSame({ ...row, category }, manual);
+        if (same !== undefined) {
+          manual.get(matchKey(same))?.delete(same.id);
+          this.store.linkExpense(same.id, row.externalId);
+          matched += 1;
+          continue;
+        }
         this.store.insertExpense({ record, externalId: row.externalId });
         added.push(record);
       }
@@ -807,7 +812,10 @@ export class ExpenseLedger {
 
   private canonicalCategory(name: string): string {
     const wanted = plain(name);
-    return this.categories().find((known) => plain(known) === wanted) ?? redactSecrets(name.trim());
+    return (
+      this.categories().find((known) => plain(known) === wanted) ??
+      parseInput(ExpenseRecordSchema.shape.category, redactSecrets(name.trim()))
+    );
   }
 
   private categories(): readonly string[] {

@@ -177,6 +177,10 @@ export function parseRevolutStatement(text: string): Statement {
     }
     const { date, time } = moment;
     const fee = Math.abs(readCents(read("fee")) ?? 0);
+    if (fee > MAX_ROW_CENTS) {
+      unreadable += 1;
+      continue;
+    }
     const key = [kind, date, time, plain(merchant), amount, currency].join("\n");
     const repeats = seen.get(key) ?? 0;
     seen.set(key, repeats + 1);

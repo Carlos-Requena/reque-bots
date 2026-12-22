@@ -214,6 +214,32 @@ describe("the ledger", () => {
     expect(controlPlane.getExpenses().status.count).toBe(8);
   });
 
+  it("never lets a bad category or one bad row spoil a statement", () => {
+    const controlPlane = open();
+    controlPlane.addExpense({ merchant: "Mercadona", amount: 3 });
+    const category = "token=abcdefgh ".padEnd(40, "a");
+    expect(() => controlPlane.addExpense({ merchant: "Mercadona", amount: 3, category })).toThrow();
+    expect(() => controlPlane.setExpenseGoals({ categories: { [category]: 5 } })).toThrow();
+    const bad = "Card Payment,Current,2026-12-11 10:00:00,2026-12-11 10:00:01,Fee,-1.00,99999999999999999999.00,EUR,COMPLETED,1.00";
+    expect(controlPlane.importExpenses({ text: `${STATEMENT}\n${bad}` })).toMatchObject({ added: 8, unreadable: 1 });
+    expect(controlPlane.listExpenses({ search: "mercadona" }).map((item) => item.category)).toEqual(["Supermercado", "Supermercado"]);
+  });
+
+  it("finds a doubt behind thousands of payments that compete for one row in little time", () => {
+    const controlPlane = open();
+    controlPlane.addExpense({ merchant: "Regalo", amount: 9, date: "2026-12-05" });
+    controlPlane.addExpense({ merchant: "Otro", amount: 40, date: "2026-12-12" });
+    const database = new DatabaseSync(join(directory, "state.sqlite"));
+    database.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
+      INSERT INTO expenses (id, spent_on, amount_cents, currency, merchant, category, source, created_at_iso)
+      SELECT 'e' || i, spent_on, amount_cents, currency, merchant, category, source, created_at_iso FROM expenses, n WHERE merchant = 'Otro'`);
+    database.close();
+    controlPlane.importExpenses({ text: STATEMENT });
+    const startedAt = performance.now();
+    expect(controlPlane.getExpenses().similar.map(({ own }) => own.merchant)).toEqual(["Otro", "Regalo"]);
+    expect(performance.now() - startedAt).toBeLessThan(3000);
+  });
+
   it("shows a doubt that waits behind many others about one same payment", () => {
     const controlPlane = open();
     controlPlane.addExpense({ merchant: "Regalo", amount: 9, date: "2026-12-05" });
